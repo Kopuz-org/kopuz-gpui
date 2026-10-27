@@ -7,14 +7,12 @@ use api::AlbumInfo;
 use config::AlbumSortField;
 use gpui_kit::{AnyElement, Context, IntoElement as _, Pixels, SharedString, Window, px};
 
-use crate::cards::{Frame, album_row, album_tile};
+use crate::cards::{album_row, album_tile};
 use crate::format::t;
 use crate::grid::{GridMode, TileGrid};
 
 // `grid-cols-[repeat(auto-fill,minmax(180px,1fr))]`: GPUI wraps flex children instead, at the column's minimum.
 const TILE: Pixels = px(180.);
-// The tile's cover fills it inside `p-4`.
-const TILE_COVER: Pixels = px(148.);
 
 /// Every album of a listing, drawn in bands of tiles or as rows, built only once on screen.
 pub struct AlbumCollection {
@@ -41,11 +39,8 @@ impl AlbumCollection {
                 albums.len(),
                 TILE,
                 mode,
-                move |_: &mut V, index, _, cx| match mode {
-                    GridMode::Tiles => album_tile(&albums[index])
-                        .size(TILE_COVER)
-                        .frame(Frame::Card)
-                        .into_any_element(),
+                move |_: &mut V, index, width, _, cx| match mode {
+                    GridMode::Tiles => album_tile(&albums[index]).size(width).into_any_element(),
                     GridMode::Rows => album_row(&albums[index])
                         .thumb(store::ConfigModel::global(cx).read(cx).row_images())
                         .into_any_element(),

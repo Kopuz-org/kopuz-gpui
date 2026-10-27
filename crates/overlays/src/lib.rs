@@ -32,8 +32,6 @@ const SCAN_TEXT: f32 = 0.35;
 const DISMISS_TEXT: f32 = 0.40;
 const BANNER_FILL: f32 = 0.15;
 const BANNER_EDGE: f32 = 0.20;
-// The page stays readable behind a disconnect, but not mistakable for live.
-const OFFLINE_SCRIM: f32 = 0.45;
 
 /// Drawn over the routed page, so it paints nothing until it has something to say.
 pub struct Overlays {
@@ -208,8 +206,9 @@ impl Render for Overlays {
             .read(cx)
             .progress(JobKind::Scan)
             .cloned();
-        let error = self.playback_error(cx);
         let offline = ConnectionBanner::is_offline(cx);
+        // The banner is the one place a lost daemon is said; a failed play during it says the same.
+        let error = (!offline).then(|| self.playback_error(cx)).flatten();
         let network = !offline && self.network.read(cx).is_showing(cx);
         let tips = match offline {
             true => None,
@@ -230,16 +229,6 @@ impl Render for Overlays {
         v_flex()
             .absolute()
             .inset_0()
-            // The page stays where it was, dimmed, rather than being replaced by a status screen.
-            .when(offline, |layer| {
-                layer.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .bg(style::black(OFFLINE_SCRIM, cx)),
-                )
-            })
             .child(
                 v_flex()
                     .w_full()

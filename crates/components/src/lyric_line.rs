@@ -25,6 +25,9 @@ const BACKGROUND_DIM: f32 = 0.25;
 // `min(100%, 20rem)`, and `min(90%, 18rem)` once a duet pushes the lines to the edges.
 const LINE_WIDTH: f32 = 20.;
 const TURN_WIDTH: f32 = 18.;
+// The fullscreen pane is several times the side panel's width, so its column widens with it.
+const WIDE_LINE_WIDTH: f32 = 34.;
+const WIDE_TURN_WIDTH: f32 = 30.;
 // `leading-snug` on the small print of a background line.
 const SNUG: f32 = 1.375;
 
@@ -50,6 +53,7 @@ pub struct LyricLine {
     background: bool,
     opposite: bool,
     paired: bool,
+    wide: bool,
     opacity: f32,
     ink: Hsla,
     seek: Option<Seek>,
@@ -67,6 +71,7 @@ impl LyricLine {
             background: false,
             opposite: false,
             paired: false,
+            wide: false,
             opacity: 1.,
             ink: Hsla::default(),
             seek: None,
@@ -102,6 +107,12 @@ impl LyricLine {
         self
     }
 
+    /// Set for a pane with room to spare: a wider column and a size up.
+    pub fn wide(mut self, wide: bool) -> Self {
+        self.wide = wide;
+        self
+    }
+
     /// How far the line has receded from the one being sung.
     pub fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity;
@@ -129,8 +140,13 @@ impl LyricLine {
 
 impl RenderOnce for LyricLine {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (lit, background, opposite, paired) =
-            (self.lit, self.background, self.opposite, self.paired);
+        let (lit, background, opposite, paired, wide) = (
+            self.lit,
+            self.background,
+            self.opposite,
+            self.paired,
+            self.wide,
+        );
         let sung = self.ink;
         let tint = if background { BACKGROUND_ALPHA } else { 1.0 };
         let base = if lit {
@@ -146,7 +162,12 @@ impl RenderOnce for LyricLine {
         let body = div()
             .id(("lyric", self.index))
             .w(if turned { relative(0.9) } else { relative(1.) })
-            .max_w(rems(if turned { TURN_WIDTH } else { LINE_WIDTH }))
+            .max_w(rems(match (turned, wide) {
+                (true, true) => WIDE_TURN_WIDTH,
+                (true, false) => TURN_WIDTH,
+                (false, true) => WIDE_LINE_WIDTH,
+                (false, false) => LINE_WIDTH,
+            }))
             .py_0p5()
             .opacity(self.opacity)
             .text_color(base)
@@ -158,8 +179,15 @@ impl RenderOnce for LyricLine {
             })
             .when(!background, |row| row.font_semibold())
             // The `scale(1.12)` the lit Dioxus line grows by is a transform GPUI has not; a size step stands in.
-            .when(!background && lit, |row| row.text_xl())
-            .when(!background && !lit, |row| row.text_lg())
+            .when(!background && lit, |row| match wide {
+                true => row.text_3xl(),
+                false => row.text_xl(),
+            })
+            .when(!background && !lit, |row| match wide {
+                true => row.text_2xl(),
+                false => row.text_lg(),
+            })
+            .when(background && wide, |row| row.text_base())
             .when(opposite, |row| row.text_right().italic().ml_auto())
             .when(!opposite && paired, |row| row.text_left())
             .when(!opposite && !paired, |row| row.text_center().mx_auto())

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 config = { workspace = true }
+directories = { workspace = true }
 gpui-kit = { workspace = true }
 material-colors = "0.4.2"
 store = { workspace = true }

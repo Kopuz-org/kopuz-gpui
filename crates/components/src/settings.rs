@@ -64,6 +64,11 @@ pub fn select_width() -> Rems {
     rems(13.75)
 }
 
+/// `h-8`, the one height every settings control is drawn at, so a row of them lines up.
+pub fn control_height() -> Rems {
+    rems(2.)
+}
+
 /// `w-40`, the track every settings slider is drawn at.
 fn slider_width() -> Rems {
     rems(10.)
@@ -154,21 +159,36 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Choice<T> {
             .find(|(value, _)| *value == self.current)
             .map(|(_, label)| label.clone())
             .unwrap_or_else(|| t("choose"));
+        let locked = self.locked;
         let trigger = Button::new(self.id)
             .outline()
-            .justify_between()
-            .label(label)
+            .small()
+            .h(control_height())
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .justify_between()
+                    .child(div().min_w_0().truncate().child(label))
+                    .when(!locked, |content| {
+                        content.child(
+                            icons::icon(icons::CHEVRON_DOWN)
+                                .with_size(px(14.))
+                                .flex_shrink_0(),
+                        )
+                    }),
+            )
             .map(|trigger| match self.fill {
                 true => trigger.flex_1(),
                 false => trigger.w(select_width()),
             });
         // A disabled trigger still opens its dropdown, so a locked one gets none.
-        if self.locked {
+        if locked {
             return trigger.disabled(true).into_any_element();
         }
         let (current, options, write) = (self.current, self.options, self.write);
         trigger
-            .icon(icons::icon(icons::CHEVRON_DOWN))
             .dropdown_menu(move |mut menu, _, _| {
                 for (value, label) in &options {
                     let item = PopupMenuItem::new(label.clone()).checked(*value == current);
@@ -421,6 +441,7 @@ pub fn section(title: impl Into<SharedString>) -> Section {
         title: title.into(),
         rows: Vec::new(),
         opaque: false,
+        alone: false,
     }
 }
 
@@ -429,12 +450,19 @@ pub struct Section {
     title: SharedString,
     rows: Vec<AnyElement>,
     opaque: bool,
+    alone: bool,
 }
 
 impl Section {
     /// Its contents are cards, not searchable rows, so the filter can only go by this title.
     pub fn opaque(mut self) -> Self {
         self.opaque = true;
+        self
+    }
+
+    /// The only section on its tab, whose label already names it, so it has no header until a search stacks it with others.
+    pub fn alone(mut self) -> Self {
+        self.alone = true;
         self
     }
 }
@@ -460,9 +488,10 @@ impl RenderOnce for Section {
             }
         }
         let searching = query(cx).is_some();
+        let headless = self.alone && !searching;
         let open = window.use_keyed_state(scoped("section-open", &self.title), cx, |_, _| true);
         // A filtered pass must not leave a match hidden inside a section that was collapsed earlier.
-        let expanded = searching || *open.read(cx);
+        let expanded = searching || headless || *open.read(cx);
         let last = self.rows.len().saturating_sub(1);
         let (over, hovered) = motion::hovered(scoped("section-hover", &self.title), window, cx);
         let header_target = if over {
@@ -486,41 +515,43 @@ impl RenderOnce for Section {
             .border_color(style::white(CARD_BORDER, cx))
             .bg(panel_background(CARD_BG, cx))
             .shadow_lg()
-            .child(
-                h_flex()
-                    .id(scoped("section", &self.title))
-                    .w_full()
-                    .gap_3()
-                    .px_5()
-                    .py_3()
-                    .justify_between()
-                    .items_center()
-                    .bg(header_bg)
-                    .cursor_pointer()
-                    .on_hover(motion::track(hovered))
-                    .on_click(move |_, _, cx| {
-                        open.update(cx, |held, cx| {
-                            *held = !*held;
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(style::white(HEADING, cx))
-                            .child(SharedString::from(self.title.to_uppercase())),
-                    )
-                    .child(
-                        icons::icon(if expanded {
-                            icons::CHEVRON_UP
-                        } else {
-                            icons::CHEVRON_DOWN
+            .when(!headless, |card| {
+                card.child(
+                    h_flex()
+                        .id(scoped("section", &self.title))
+                        .w_full()
+                        .gap_3()
+                        .px_5()
+                        .py_3()
+                        .justify_between()
+                        .items_center()
+                        .bg(header_bg)
+                        .cursor_pointer()
+                        .on_hover(motion::track(hovered))
+                        .on_click(move |_, _, cx| {
+                            open.update(cx, |held, cx| {
+                                *held = !*held;
+                                cx.notify();
+                            });
                         })
-                        .with_size(style::text_11())
-                        .text_color(style::white(HEADING, cx)),
-                    ),
-            )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(style::white(HEADING, cx))
+                                .child(SharedString::from(self.title.to_uppercase())),
+                        )
+                        .child(
+                            icons::icon(if expanded {
+                                icons::CHEVRON_UP
+                            } else {
+                                icons::CHEVRON_DOWN
+                            })
+                            .with_size(style::text_11())
+                            .text_color(style::white(HEADING, cx)),
+                        ),
+                )
+            })
             .when(expanded, |card| {
                 card.child(
                     v_flex()
@@ -759,13 +790,13 @@ impl RenderOnce for SettingRow {
 /// What a toggle answers with; both halves share one handler, so it is counted, not moved.
 type Answer = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
-/// `w-48`, the track the thumb slides along.
+/// The track the thumb slides along: as wide as a choice's trigger, so the column of controls is one width.
 fn toggle_width() -> Rems {
-    rems(12.)
+    select_width()
 }
 
-/// `inset-inline-start: 4px`, the gap the thumb keeps from the track's ends.
-const THUMB_INSET: f32 = 4.;
+/// The gap the thumb keeps from the track's ends.
+const THUMB_INSET: f32 = 2.;
 /// `border`, which the thumb's `50%` resolves against the padding box without.
 const TOGGLE_BORDER: f32 = 1.;
 
@@ -826,11 +857,11 @@ impl Toggle {
         let half = h_flex()
             .id(id)
             .flex_1()
-            .h_8()
+            .h_full()
             .items_center()
             .justify_center()
-            .rounded(style::radius_lg())
-            .text_size(style::text_11())
+            .rounded(style::radius_md())
+            .text_xs()
             .font_weight(FontWeight::BOLD)
             .text_color(text)
             .child(label);
@@ -870,19 +901,20 @@ impl RenderOnce for Toggle {
         let thumb = div()
             .absolute()
             .left(offset)
-            .h_8()
+            .top(px(THUMB_INSET))
+            .bottom(px(THUMB_INSET))
             .w(half - px(THUMB_INSET))
-            .rounded(style::radius_lg())
+            .rounded(style::radius_md())
             .bg(style::white(style::HOVER, cx));
         let on = self.half(true, t("enabled"), window, cx);
         let off = self.half(false, t("disabled"), window, cx);
         h_flex()
             .relative()
-            .w_48()
-            .h_10()
-            .p_1()
+            .w(toggle_width())
+            .h(control_height())
+            .p(px(THUMB_INSET))
             .items_center()
-            .rounded(style::radius_xl())
+            .rounded(style::radius_lg())
             .border_1()
             .border_color(style::white(style::BORDER_SOFT, cx))
             .bg(style::white(style::RAISED, cx))

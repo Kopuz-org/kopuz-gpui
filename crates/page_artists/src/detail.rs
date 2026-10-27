@@ -65,8 +65,8 @@ pub struct ArtistDetail {
     total_ms: Option<u64>,
     offline: Offline,
     billed: Entity<Query<AlbumPage>>,
-    // The order the albums were last asked for; the daemon sorts, so a new one is a new read.
-    asked: Vec<SortCriterion<AlbumSortField>>,
+    // The order and offline filter the albums were last asked for; the daemon applies both, so a new one is a new read.
+    asked: (Vec<SortCriterion<AlbumSortField>>, Option<bool>),
     albums: Rc<[AlbumInfo]>,
     album_fields: Vec<AlbumSortField>,
     collection: AlbumCollection,
@@ -97,11 +97,11 @@ impl ArtistDetail {
                 cx,
             )
         });
-        let asked = controls::criteria::<AlbumSortField>(cx);
+        let asked = Self::wanted_albums(cx);
         let billed = cx.new(|cx| {
             Query::new(
                 &[Table::Albums, Table::Tracks],
-                controls::album_listing(key.clone(), &asked),
+                controls::album_listing(key.clone(), &asked.0, asked.1),
                 cx,
             )
         });
@@ -115,7 +115,10 @@ impl ArtistDetail {
                 cx.notify();
             }),
             cx.observe(&ConfigModel::global(cx), |this, _, cx| this.sync_rows(cx)),
-            cx.observe(&SourcesModel::global(cx), |this, _, cx| this.sync_rows(cx)),
+            cx.observe(&SourcesModel::global(cx), |this, _, cx| {
+                this.reorder_albums(cx);
+                this.sync_rows(cx);
+            }),
             cx.observe(&DownloadsModel::global(cx), |this, _, cx| {
                 this.refresh_offline(cx);
                 cx.notify();
@@ -162,6 +165,7 @@ impl ArtistDetail {
             show_index: true,
             show_cover: true,
             show_album: true,
+            show_artist: true,
             track_numbers: false,
             selectable: true,
         };
@@ -199,26 +203,35 @@ impl ArtistDetail {
         cx.notify();
     }
 
-    /// Ask the daemon again when the albums' order changed.
+    fn wanted_albums(cx: &App) -> (Vec<SortCriterion<AlbumSortField>>, Option<bool>) {
+        (
+            controls::criteria::<AlbumSortField>(cx),
+            SourcesModel::global(cx).read(cx).offline_filter(),
+        )
+    }
+
+    /// Ask the daemon again when the albums' order or the offline filter changed.
     fn reorder_albums(&mut self, cx: &mut Context<Self>) {
-        let wanted = controls::criteria::<AlbumSortField>(cx);
+        let wanted = Self::wanted_albums(cx);
         if wanted == self.asked {
             return;
         }
-        let listing = controls::album_listing(self.key.clone(), &wanted);
+        let listing = controls::album_listing(self.key.clone(), &wanted.0, wanted.1);
         self.billed
             .update(cx, |query, cx| query.set_fetch(listing, cx));
         self.asked = wanted;
     }
 
     fn rows(&self, cx: &App) -> Vec<TrackInfo> {
-        // TODO(offline): filter to downloaded tracks when offline.
         let mut rows = self
             .tracks
             .read(cx)
             .value()
             .map(|page| page.items.clone())
             .unwrap_or_default();
+        if SourcesModel::global(cx).read(cx).offline_filter().is_some() {
+            rows.retain(|track| track.offline || track.cached);
+        }
         if let Some((column, direction)) = self.column {
             sort_tracks(&mut rows, column, direction);
         }

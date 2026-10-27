@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
 };
 
 use crate::columns::{self, Layout, Shown, Spec};
@@ -227,7 +227,13 @@ fn heading(
     };
     let label = t(spec.label_key);
     let shown_label = match spec.id {
-        "duration" => icons::icon(icons::CLOCK).xsmall().into_any_element(),
+        // Centred over a `0:00` reading at the row's `text_xs`, not flush with the digits' right edge.
+        "duration" => div()
+            .flex()
+            .w(rems(1.5))
+            .justify_center()
+            .child(icons::icon(icons::CLOCK).xsmall())
+            .into_any_element(),
         _ => div().child(label.clone()).into_any_element(),
     };
     let on_sort = sort.filter(|_| sortable).map(|sort| sort.on_sort.clone());
@@ -255,14 +261,28 @@ fn heading(
                 on_move(&moved, window, cx)
             })
         })
+        // An end-aligned column takes its sort glyph on the leading side, so the label never shifts.
+        .when_some(
+            glyph.filter(|_| sortable && spec.align_end),
+            |cell, glyph| {
+                cell.child(
+                    div()
+                        .mr_1()
+                        .child(icons::icon(glyph).size(style::text_10())),
+                )
+            },
+        )
         .child(shown_label)
-        .when_some(glyph.filter(|_| sortable), |cell, glyph| {
-            cell.child(
-                div()
-                    .ml_1()
-                    .child(icons::icon(glyph).size(style::text_10())),
-            )
-        })
+        .when_some(
+            glyph.filter(|_| sortable && !spec.align_end),
+            |cell, glyph| {
+                cell.child(
+                    div()
+                        .ml_1()
+                        .child(icons::icon(glyph).size(style::text_10())),
+                )
+            },
+        )
         .when_some(resize, |cell, on_resize| {
             let base = px(shown.width.unwrap_or(spec.base));
             cell.child(

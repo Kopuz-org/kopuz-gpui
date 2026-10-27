@@ -422,9 +422,9 @@ impl RenderOnce for NowPlayingMeta {
                 .gap_1()
                 .children(self.eyebrow.map(|eyebrow| {
                     div()
-                        .text_size(style::text_10())
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(cx.theme().primary_hover)
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(cx.theme().muted_foreground)
                         .child(eyebrow)
                 }))
                 .child(

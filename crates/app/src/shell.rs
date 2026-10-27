@@ -3,7 +3,7 @@
 use gpui_kit::component::{ActiveTheme as _, Root, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Styled,
     Subscription, Task, Window, div, px,
 };
 use gpui_kit::{FocusHandle, InteractiveElement as _, actions};
@@ -16,6 +16,8 @@ use crate::router::Router;
 const TOAST_GAP: gpui_kit::Pixels = gpui_kit::px(16.);
 /// Material's surface-container-low: the text colour at 4% over the window.
 const PANE_TINT: f32 = 0.04;
+/// How often the live theme rereads its palette file, the Dioxus app's interval.
+const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Toasts rise from the bottom edge, so they clear the player bar only while it sits there.
 fn place_toasts(cx: &mut gpui_kit::App) {
@@ -89,6 +91,8 @@ pub struct Shell {
     system_artwork: Option<api::ArtworkRef>,
     // On its own timer: GPUI only renders on a change, and an idle app is when covers want releasing.
     _heartbeat: Task<()>,
+    // matugen and pywal rewrite their palette when the wallpaper changes, and nothing announces it.
+    _live_theme: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -104,6 +108,30 @@ impl Shell {
                     store::Residents::sweep(window, cx)
                 });
                 if swept.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Rereads the live palette while it is the theme; a file that has not changed costs one read.
+    fn live_theme(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LIVE_POLL).await;
+                let followed = this.update_in(cx, |this, window, cx| {
+                    if this.applied_theme.0 != theme::LIVE {
+                        return;
+                    }
+                    let path = ConfigModel::global(cx)
+                        .read(cx)
+                        .config()
+                        .ui
+                        .live_theme_path
+                        .clone();
+                    theme::follow_live(&path, Some(window), cx);
+                });
+                if followed.is_err() {
                     return;
                 }
             }
@@ -182,6 +210,7 @@ impl Shell {
             applied_theme,
             system_artwork: None,
             _heartbeat: Self::heartbeat(window, cx),
+            _live_theme: Self::live_theme(window, cx),
             _subscriptions: subscriptions,
         }
     }
@@ -308,6 +337,26 @@ impl Render for Shell {
         // A skin with rounded panes sets the page and the side panel apart as tonal cards.
         let skin = components::style::chrome();
         let paned = skin.pane_radius > px(0.);
+        let docked = [
+            (nav_left, skin.rail_width),
+            (playlists_open, playlists_width),
+            (panel_open && connected, panel_width),
+        ];
+        let beside: Pixels = docked
+            .iter()
+            .filter(|(open, _)| *open)
+            .map(|(_, width)| *width)
+            .sum();
+        let gaps = match paned {
+            true => {
+                let between = docked.iter().filter(|(open, _)| *open).count() as f32;
+                let edges = if nav_left { 1.5 } else { 3. };
+                skin.pane_gap * (between + edges)
+            }
+            false => px(0.),
+        };
+        // Pages render after this returns, so they read the inset of the pane they are drawn in.
+        components::style::set_page_pane(window.viewport_size().width - beside - gaps);
         let card = |pane: gpui_kit::Div| match paned {
             true => pane
                 .rounded(skin.pane_radius)
@@ -359,7 +408,7 @@ impl Render for Shell {
                                 .relative()
                                 // A disconnect dims the page and banners over it rather than
                                 // replacing the window, so what was on screen stays on screen.
-                                .child(topbar::content_frame().h_full().child(page))
+                                .child(page)
                                 .child(self.overlays.clone())
                                 .child(self.debug_overlay.clone()),
                         )

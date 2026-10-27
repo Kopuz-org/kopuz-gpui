@@ -26,7 +26,8 @@ const SAVE: &str = "icons/bookmark-plus.svg";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Line {
     History(usize),
-    Now,
+    /// The current track's heading, carrying the history toggle while the history is folded away.
+    Now(usize),
     Next(usize),
     Track(usize),
 }
@@ -110,13 +111,15 @@ impl QueueView {
             self.lines.extend((0..count).map(Line::Track));
             return;
         };
-        if current > 0 {
-            self.lines.push(Line::History(current));
-            if self.history_open {
+        let folded = match self.history_open {
+            true if current > 0 => {
+                self.lines.push(Line::History(current));
                 self.lines.extend((0..current).map(Line::Track));
+                0
             }
-        }
-        self.lines.push(Line::Now);
+            _ => current,
+        };
+        self.lines.push(Line::Now(folded));
         self.lines.push(Line::Track(current));
         let upcoming = count.saturating_sub(current + 1);
         if upcoming > 0 {
@@ -201,7 +204,11 @@ impl QueueView {
         match self.lines.get(slot).copied() {
             Some(Line::Track(index)) => self.row(index, cx),
             Some(Line::History(count)) => self.history_heading(count, cx),
-            Some(Line::Now) => heading(SectionHeading::new(t("queue_now"))).into_any_element(),
+            Some(Line::Now(0)) => heading(SectionHeading::new(t("queue_now"))).into_any_element(),
+            Some(Line::Now(history)) => heading(
+                SectionHeading::new(t("queue_now")).trailing(self.history_toggle(history, cx)),
+            )
+            .into_any_element(),
             Some(Line::Next(count)) => {
                 heading(SectionHeading::new(t("queue_next_up")).count(count)).into_any_element()
             }
@@ -209,27 +216,43 @@ impl QueueView {
         }
     }
 
+    /// The open history's own heading, which folds it away again.
     fn history_heading(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let glyph = if self.history_open {
-            icons::CHEVRON_DOWN
-        } else {
-            icons::CHEVRON_RIGHT
-        };
         heading(
             SectionHeading::new(t("queue_history")).count(count).beside(
-                icons::icon(glyph)
+                icons::icon(icons::CHEVRON_DOWN)
                     .size(components::lead::GLYPH)
                     .text_color(style::slate_500(cx)),
             ),
         )
         .id("queue-history-heading")
         .cursor_pointer()
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.history_open = !this.history_open;
-            this.rebuild(cx);
-            cx.notify();
-        }))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx)))
         .into_any_element()
+    }
+
+    /// "History 6 >" at the end of the Now heading, so a folded history adds no row of its own.
+    fn history_toggle(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = style::white(style::TEXT_MUTED, cx);
+        let hover = style::white(style::TEXT_SECONDARY, cx);
+        h_flex()
+            .id("queue-history-toggle")
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .text_size(style::text_11())
+            .text_color(muted)
+            .hover(move |toggle| toggle.text_color(hover))
+            .child(t("queue_history"))
+            .child(count.to_string())
+            .child(icons::icon(icons::CHEVRON_RIGHT).size(components::lead::GLYPH))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx)))
+    }
+
+    fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = !self.history_open;
+        self.rebuild(cx);
+        cx.notify();
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {

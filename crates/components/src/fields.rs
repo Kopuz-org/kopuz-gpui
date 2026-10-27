@@ -182,6 +182,8 @@ impl RenderOnce for ComboChoice {
             .child(
                 Button::new(SharedString::from(format!("choice-{}", self.id)))
                     .outline()
+                    .small()
+                    .h(crate::settings::control_height())
                     .label(label)
                     .disabled(self.locked)
                     .dropdown_menu(move |mut menu, _, _| {
@@ -354,6 +356,7 @@ impl RenderOnce for PathField {
             .map(|button| match self.choose {
                 Some(label) => button
                     .custom(style::soft_button(cx.theme().foreground, cx))
+                    .h(crate::settings::control_height())
                     .label(label),
                 None => button,
             })
@@ -394,6 +397,7 @@ impl RenderOnce for PathField {
                     Button::new(SharedString::from(format!("{}-remove", self.id)))
                         .custom(style::soft_button(cx.theme().danger, cx))
                         .small()
+                        .h(crate::settings::control_height())
                         .icon(icons::icon(icons::TRASH))
                         .label(t("remove"))
                         .disabled(locked)

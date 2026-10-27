@@ -8,7 +8,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
     Subscription, Window, div, px,
 };
-use store::{ConfigModel, LayoutModel, Query};
+use store::{ConfigModel, LayoutModel, Query, SourcesModel};
 
 use crate::controls::{self, ViewModeKey};
 
@@ -17,8 +17,8 @@ const TILE: f32 = 160.;
 /// The artists grid.
 pub struct Artists {
     artists: Entity<Query<ArtistPage>>,
-    // The order the listing was last asked for; the daemon sorts, so a new one is a new read.
-    ordered: Vec<SortCriterion<ArtistSortField>>,
+    // The order and offline filter the listing was last asked for; the daemon applies both, so a new one is a new read.
+    ordered: (Vec<SortCriterion<ArtistSortField>>, Option<bool>),
     grid: TileGrid,
     // Built on change, not per frame: render runs on every playhead tick.
     entries: Vec<ArtistInfo>,
@@ -27,12 +27,12 @@ pub struct Artists {
 
 impl Artists {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let ordered = controls::criteria::<ArtistSortField>(cx);
+        let ordered = Self::wanted(cx);
         // An album count is part of each row, so an album change is a change to the listing.
         let artists = cx.new(|cx| {
             Query::new(
                 &[Table::Tracks, Table::Albums, Table::Artists],
-                controls::artist_listing(&ordered),
+                controls::artist_listing(&ordered.0, ordered.1),
                 cx,
             )
         });
@@ -40,6 +40,7 @@ impl Artists {
             cx.observe(&artists, |this, _, cx| this.reread(cx)),
             // The sort and the view mode live in the prefs, so a change there reorders the grid.
             cx.observe(&LayoutModel::global(cx), |this, _, cx| this.reorder(cx)),
+            cx.observe(&SourcesModel::global(cx), |this, _, cx| this.reorder(cx)),
             cx.observe(&ConfigModel::global(cx), |_, _, cx| cx.notify()),
         ];
         Self {
@@ -53,7 +54,6 @@ impl Artists {
     }
 
     fn reread(&mut self, cx: &mut Context<Self>) {
-        // TODO(offline): filter to artists whose tracks are downloaded when offline.
         self.entries = self
             .artists
             .read(cx)
@@ -65,14 +65,21 @@ impl Artists {
 
     /// Ask the daemon again when the order changed; anything else only repaints.
     fn reorder(&mut self, cx: &mut Context<Self>) {
-        let wanted = controls::criteria::<ArtistSortField>(cx);
+        let wanted = Self::wanted(cx);
         if wanted != self.ordered {
-            self.artists.update(cx, |query, cx| {
-                query.set_fetch(controls::artist_listing(&wanted), cx)
-            });
+            let listing = controls::artist_listing(&wanted.0, wanted.1);
+            self.artists
+                .update(cx, |query, cx| query.set_fetch(listing, cx));
             self.ordered = wanted;
         }
         cx.notify();
+    }
+
+    fn wanted(cx: &App) -> (Vec<SortCriterion<ArtistSortField>>, Option<bool>) {
+        (
+            controls::criteria::<ArtistSortField>(cx),
+            SourcesModel::global(cx).read(cx).offline_filter(),
+        )
     }
 
     fn is_settled(&self, cx: &App) -> bool {
@@ -105,11 +112,11 @@ impl Render for Artists {
                             self.entries.len(),
                             px(TILE),
                             mode,
-                            move |this: &mut Artists, index, _, cx| {
+                            move |this: &mut Artists, index, width, _, cx| {
                                 let artist = &this.entries[index];
                                 match mode {
                                     GridMode::Tiles => components::artist_tile(artist)
-                                        .size(px(TILE))
+                                        .size(width)
                                         .into_any_element(),
                                     GridMode::Rows => components::artist_row(artist)
                                         .thumb(store::ConfigModel::global(cx).read(cx).row_images())

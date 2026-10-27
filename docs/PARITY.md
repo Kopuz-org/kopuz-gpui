@@ -318,7 +318,7 @@ Shown only when active source has `caps.external_devices` and `authenticated`
 ### 3.16 Theme application
 - [ ] `#app-root` class `theme-<cfg.theme>`; "album-art" → `theme-default` + palette gradient background; "live" → `theme-default theme-live`
 - [ ] Custom themes (`cfg.custom_themes`) injected as `.theme-<id>` CSS
-- [ ] Live theme (`cfg.theme == "live"`, desktop): matugen/pywal JSON at `cfg.live_theme_path` (or default) polled every 400 ms (2 s idle), recolors in place
+- [x] Live theme (`cfg.theme == "live"`, desktop): matugen/pywal JSON at `cfg.live_theme_path` (or default) polled every 400 ms (2 s idle), recolors in place
 - [ ] Custom UI font `cfg.custom_font_path` (ttf/otf/woff/woff2, ≤32 MB) applied app-wide
 - [ ] `cfg.reduce_animations` → reduced-animation stylesheet
 - [ ] `cfg.ui_style` Normal vs Vaxry switches sidebar, bar, showcase, headers, compact skin, page paddings
@@ -342,7 +342,7 @@ Category → rows. **[H]** = hardcoded `Settings` field (applied to the local co
 ### 4.2 Appearance (Customization)
 - [ ] [H] `language` selector (`i18n::available_languages()`, applies `i18n::set_locale` immediately)
 - [ ] [H] `theme` selector: album-art, default, amoled, live (desktop), gruvbox, gruvbox-classic, gruvbox-dark-soft, dracula, nord, catppuccin, ef-night, ayu-dark, ayu-mirage, vague, onedarkpro, osmium, kanagawa-dragon, everforest, rosepine, kettek16, default-light, catppuccin-latte, rosepine-dawn, everforest-light, ayu-light, one-light, gruvbox-light, + custom themes
-- [ ] [H] `live_theme_path` (only when theme = live): shows resolved path, Remove, "Choose palette" (JSON file picker)
+- [x] [H] `live_theme_path` (only when theme = live): shows resolved path, Remove, "Choose palette" (JSON file picker)
 - [ ] [H] `cover_art_background` toggle
 - [ ] [H] `custom_background_path` image picker + Remove (desktop)
 - [ ] [H] `custom_font_path` font picker + Remove (desktop)

@@ -19,6 +19,7 @@ pub(crate) fn card(tile: &Tile, cx: &App) -> AnyElement {
         .artwork(tile.artwork.as_ref())
         .size(TILE)
         .round(tile.round)
+        .monogram(tile.round)
         .placeholder(tile.placeholder)
         // Upstream only artists and playlists take the accent; an album title stays white.
         .tint(tile.round || matches!(tile.play, Play::Playlist(_)))

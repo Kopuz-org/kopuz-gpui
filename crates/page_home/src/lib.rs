@@ -3,6 +3,7 @@
 mod cards;
 mod data;
 mod for_you;
+mod hero;
 mod ranked;
 mod resume;
 mod settings;
@@ -15,7 +16,7 @@ use std::rc::Rc;
 
 use api::{AlbumPage, ArtistPage, Page, StatsView, Table, TrackFilter, TrackPage, TrackSort};
 use components::format::t;
-use components::{EmptyState, PageHeader, TitleSize, icons};
+use components::{EmptyState, PageHeader, icons};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -59,6 +60,8 @@ pub struct Home {
     played: Entity<Query<TrackPage>>,
     genre: Entity<Query<Option<String>>>,
     shelves: Vec<Shelf>,
+    // The featured album's tracks, which the hero's heart favorites as one.
+    hero_tracks: Option<(String, Entity<Query<TrackPage>>)>,
     // One scroller per shelf, kept across rebuilds so new data does not throw a row back to its start.
     scroll: HashMap<&'static str, ScrollHandle>,
     page: ScrollHandle,
@@ -155,6 +158,7 @@ impl Home {
             played,
             genre,
             shelves: Vec::new(),
+            hero_tracks: None,
             scroll: store::layout::SHELVES
                 .iter()
                 .map(|name| (*name, ScrollHandle::default()))
@@ -199,7 +203,38 @@ impl Home {
             for_you,
             seed: self.seed,
         });
+        self.follow_hero(cx);
         cx.notify();
+    }
+
+    /// Keep the featured album's tracks loaded, asking again only when the album changes.
+    fn follow_hero(&mut self, cx: &mut Context<Self>) {
+        let featured = self
+            .shelves
+            .iter()
+            .find(|shelf| shelf.name == "hero")
+            .and_then(|shelf| shelf.tiles.first())
+            .and_then(|tile| match &tile.play {
+                data::Play::Album(id) => Some(id.clone()),
+                _ => None,
+            });
+        if self.hero_tracks.as_ref().map(|(id, _)| id) == featured.as_ref() {
+            return;
+        }
+        self.hero_tracks = featured.map(|id| {
+            let album = id.clone();
+            let query = cx.new(|cx| {
+                Query::new(
+                    &[Table::Tracks],
+                    move |client| {
+                        let album = album.clone();
+                        async move { client.album_tracks(album, store::all()).await }
+                    },
+                    cx,
+                )
+            });
+            (id, query)
+        });
     }
 
     /// The rows the layout asks for, in its order, skipping the shelves with nothing in them.
@@ -282,6 +317,13 @@ impl Render for Home {
             // A ranking is a list and a shelf is a row; `Form` is what says which a name gets.
             rows.push(match shelf.form {
                 data::Form::Ranked => ranked::ranked(shelf, cx),
+                data::Form::Hero => {
+                    let tracks = self
+                        .hero_tracks
+                        .as_ref()
+                        .and_then(|(_, query)| query.read(cx).value());
+                    hero::hero(&shelf.tiles[0], tracks, window, cx)
+                }
                 _ if shelf.name == "for_you" => for_you::row(shelf, &handle, cx),
                 _ => shelf::shelf(shelf, &handle),
             });
@@ -301,7 +343,8 @@ impl Render for Home {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.page)
-            .p_8()
+            .px(components::style::page_inset())
+            .pt_8()
             .pb_32()
             .gap_12()
             .child(heading(cx))
@@ -321,12 +364,9 @@ impl Render for Home {
     }
 }
 
-/// `text-4xl font-black` "Home"; its shelves are arranged in Settings → Interface.
+/// "Home", titled like every page; its shelves are arranged in Settings → Interface.
 fn heading(_: &App) -> AnyElement {
-    PageHeader::new(t("home"))
-        .size(TitleSize::Display)
-        .flush()
-        .into_any_element()
+    PageHeader::new(t("home")).flush().into_any_element()
 }
 
 /// How many of the most-played tracks are resolved to name their artists.

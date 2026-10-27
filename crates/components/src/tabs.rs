@@ -53,7 +53,8 @@ impl Bar {
     fn wash(self, active: bool, hovered: bool, cx: &App) -> Hsla {
         style::white(
             match (self, active, hovered) {
-                (Bar::Pill, true, _) => style::HOVER,
+                // The bar alone marks the chosen tab, so it takes no fill.
+                (Bar::Pill, true, _) => 0.,
                 (Bar::Pill, false, true) => style::RAISED,
                 (Bar::Rule, true, _) => 0.03,
                 (Bar::Rule, false, true) => 0.04,

@@ -30,7 +30,7 @@ pub enum GridMode {
     Rows,
 }
 
-type Build<V> = Rc<dyn Fn(&mut V, usize, &mut Window, &mut Context<V>) -> AnyElement>;
+type Build<V> = Rc<dyn Fn(&mut V, usize, Pixels, &mut Window, &mut Context<V>) -> AnyElement>;
 type Visit<V> = Rc<dyn Fn(&mut V, Range<usize>, &mut Window, &mut Context<V>)>;
 type Jump = Rc<dyn Fn(char, &mut Window, &mut App)>;
 
@@ -41,6 +41,7 @@ pub struct TileGrid {
     gap: Pixels,
     fallback: usize,
     columns: Cell<usize>,
+    drawn: Cell<Option<Pixels>>,
 }
 
 impl TileGrid {
@@ -51,13 +52,12 @@ impl TileGrid {
             gap: px(24.),
             fallback: COLUMNS_FALLBACK,
             columns: Cell::new(COLUMNS_FALLBACK),
+            drawn: Cell::new(None),
         }
     }
 
-    /// Scroll with a handle another list on the page drives too, so both keep one position.
-    pub fn sharing(mut self, scroll: UniformListScrollHandle) -> Self {
-        self.scroll = scroll;
-        self
+    pub fn scroll(&self) -> &UniformListScrollHandle {
+        &self.scroll
     }
 
     /// The space between tiles, and under each band; `gap-6` unless a page says otherwise.
@@ -78,29 +78,36 @@ impl TileGrid {
         self.columns.get().max(1)
     }
 
+    /// How wide a tile was drawn at the last render, or `tile` before there was one.
+    pub fn tile_width(&self, tile: Pixels) -> Pixels {
+        self.drawn.get().unwrap_or(tile)
+    }
+
     /// Put entry `index` at the top of the view, in whichever band holds it.
     pub fn scroll_to(&self, index: usize) {
         self.scroll
             .scroll_to_item(index / self.columns(), ScrollStrategy::Top);
     }
 
-    /// How many tiles fit across, from the width the list reported at its last layout.
-    fn fit(&self, tile: Pixels) -> usize {
+    /// How many tiles at least `tile` wide fit across, and how wide each is drawn so a band fills the row.
+    fn fit(&self, tile: Pixels) -> (usize, Pixels) {
         let width: Pixels = self.scroll.0.borrow().base_handle.bounds().size.width;
         if width <= px(0.) {
-            return self.fallback;
+            return (self.fallback, tile);
         }
         // The last tile in a band needs no gap after it.
-        (((width + self.gap) / (tile + self.gap)) as usize).max(1)
+        let columns = (((width + self.gap) / (tile + self.gap)) as usize).max(1);
+        let drawn = (width - self.gap * (columns - 1) as f32) / columns as f32;
+        (columns, drawn)
     }
 
-    /// `count` entries, each `tile` wide in tile mode, built by `cell` only once its band is on screen.
+    /// `count` entries, at least `tile` wide in tile mode, built by `cell` with the width they are drawn at.
     pub fn bands<V: 'static>(
         &self,
         count: usize,
         tile: Pixels,
         mode: GridMode,
-        cell: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) -> AnyElement + 'static,
+        cell: impl Fn(&mut V, usize, Pixels, &mut Window, &mut Context<V>) -> AnyElement + 'static,
     ) -> Bands<'_, V> {
         Bands {
             grid: self,
@@ -145,11 +152,14 @@ impl<V: 'static> Bands<'_, V> {
         let grid = self.grid;
         scroll::smooth_list(grid.id.clone(), &grid.scroll, window, cx);
         let tiles = self.mode == GridMode::Tiles;
-        let columns = match tiles {
+        let (columns, width) = match tiles {
             true => grid.fit(self.tile),
-            false => 1,
+            false => (1, self.tile),
         };
         grid.columns.set(columns);
+        if tiles {
+            grid.drawn.set(Some(width));
+        }
         let count = self.count;
         let gap = grid.gap;
         let cell = self.cell;
@@ -166,7 +176,7 @@ impl<V: 'static> Bands<'_, V> {
                     .map(|band| {
                         let first = band * columns;
                         let cells: Vec<AnyElement> = (first..(first + columns).min(count))
-                            .map(|index| cell(this, index, window, cx))
+                            .map(|index| cell(this, index, width, window, cx))
                             .collect();
                         match tiles {
                             true => h_flex()

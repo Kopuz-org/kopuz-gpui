@@ -227,6 +227,11 @@ impl Navigator {
         self.intent.take()
     }
 
+    /// The destination the bar lights: an artist page stays under whichever one opened it.
+    pub fn destination(&self, artists_remote: bool) -> Option<&'static str> {
+        lit(&self.current, &self.back, artists_remote)
+    }
+
     pub fn can_go_back(&self) -> bool {
         !self.back.is_empty()
     }
@@ -296,10 +301,39 @@ impl Navigator {
     }
 }
 
+/// An artist is reached from the library and from discover alike, so it inherits the page before it.
+fn lit(current: &Route, back: &[Route], artists_remote: bool) -> Option<&'static str> {
+    if !matches!(current, Route::Artist(_)) {
+        return current.destination_of(artists_remote);
+    }
+    match back
+        .iter()
+        .rev()
+        .find(|route| !matches!(route, Route::Artist(_)))
+    {
+        Some(opener) => opener.destination_of(artists_remote),
+        None => current.destination_of(artists_remote),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout::DESTINATIONS;
+
+    #[test]
+    fn an_artist_stays_under_the_destination_that_opened_it() {
+        let artist = Route::Artist(String::from("lib:1"));
+        let related = Route::Artist(String::from("lib:2"));
+
+        assert_eq!(lit(&artist, &[Route::Library], true), Some("library"));
+        assert_eq!(
+            lit(&related, &[Route::Discover, artist.clone()], false),
+            Some("discover")
+        );
+        assert_eq!(lit(&artist, &[], true), Some("discover"));
+        assert_eq!(lit(&Route::Radio, &[Route::Library], true), Some("radio"));
+    }
 
     #[test]
     fn a_route_that_is_no_longer_a_place_lands_somewhere() {
