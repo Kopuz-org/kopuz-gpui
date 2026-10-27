@@ -1,13 +1,12 @@
-//! The one sideways shelf: its heading, arrows, fades at its ends, and only the tiles in view built.
+//! The one sideways shelf: its heading, arrows, tiles dimmed where an end cuts them, and only the tiles in view built.
 
 use std::rc::Rc;
 
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    linear_color_stop, linear_gradient, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
 use crate::heading::{Heading, SectionHeading};
@@ -17,8 +16,6 @@ use crate::{icons, motion, scroll, style};
 const ROOT: u64 = 0;
 const HOVER: u64 = 1;
 const ARROWS: u64 = 2;
-const LEFT: u64 = 3;
-const RIGHT: u64 = 4;
 const BACK: u64 = 5;
 const FORWARD: u64 = 6;
 const HANDLE: u64 = 7;
@@ -30,8 +27,8 @@ const GLIDE: u64 = 40;
 const ARROW_HOVER: u64 = 10;
 const ARROW_SIZE: u64 = 20;
 
-/// How wide the fade at each end is.
-const FADE: f32 = 48.;
+/// What a tile wholly past an end is drawn at; one cut by the end eases towards it.
+const PEEK: f32 = 0.35;
 /// `hover:scale-105` on an arrow that grows.
 const ARROW_GROWTH: f32 = 1.05;
 
@@ -144,11 +141,15 @@ impl RenderOnce for Carousel {
         let mut cells: Vec<AnyElement> = Vec::with_capacity(last - first + 2);
         // The tiles out of view stand as one empty box each way, so the row keeps its true width.
         cells.push(spacer(stride * first as f32));
+        let viewport = handle.bounds().size.width;
+        let offset = handle.offset().x;
         for index in first..last {
+            let left = stride * index as f32 + offset;
             cells.push(
                 div()
                     .flex_shrink_0()
                     .mr(self.gap)
+                    .opacity(peek(left, self.tile, viewport))
                     .child((self.build)(index, window, cx))
                     .into_any_element(),
             );
@@ -228,9 +229,7 @@ impl RenderOnce for Carousel {
                             .on_scroll_wheel(wheel)
                             .track_scroll(&handle)
                             .children(cells),
-                    )
-                    .child(fade(&id, LEFT, true, back, window, cx))
-                    .child(fade(&id, RIGHT, false, forward, window, cx)),
+                    ),
             )
     }
 }
@@ -330,43 +329,12 @@ fn arrow(
         .into_any_element()
 }
 
-/// The page colour bled over the tiles at an end that has more behind it.
-fn fade(
-    id: &SharedString,
-    channel: u64,
-    left: bool,
-    shown: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let amount = motion::amount(
-        motion::channel(id, channel),
-        match shown {
-            true => 1.,
-            false => 0.,
-        },
-        motion::FAST,
-        window,
-        cx,
-    );
-    let background = cx.theme().background;
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .w(px(FADE))
-        .map(|edge| match left {
-            true => edge.left_0(),
-            false => edge.right_0(),
-        })
-        .opacity(amount)
-        .bg(linear_gradient(
-            match left {
-                true => 90.,
-                false => 270.,
-            },
-            linear_color_stop(background, 0.),
-            linear_color_stop(background.opacity(0.), 1.),
-        ))
-        .into_any_element()
+/// A tile the row's edge cuts dims with how much of it is cut, so the shelf reads as going on over any backdrop.
+fn peek(left: Pixels, tile: Pixels, viewport: Pixels) -> f32 {
+    if viewport <= px(0.) || tile <= px(0.) {
+        return 1.;
+    }
+    let cut = (-left).max(px(0.)) + (left + tile - viewport).max(px(0.));
+    let hidden = (cut / tile).clamp(0., 1.);
+    1. - (1. - PEEK) * hidden.sqrt()
 }

@@ -159,7 +159,7 @@ pub fn nudge_x(handle: &ScrollHandle, by: Pixels) {
     handle.set_offset(point(x, offset.y));
 }
 
-/// How much room a horizontal scroller has left, either way: what the edge fades and arrows read.
+/// How much room a horizontal scroller has left, either way: what the arrows read.
 pub fn room_x(handle: &ScrollHandle) -> (bool, bool) {
     let offset = handle.offset().x;
     let limit = handle.max_offset().x;
