@@ -294,6 +294,8 @@ pub struct LyricsView {
     key: Option<String>,
     generation: u64,
     scroll: ScrollHandle,
+    /// Drawn in the fullscreen pane rather than the side panel.
+    wide: bool,
     auto_sync: bool,
     active: Option<usize>,
     /// The lines lit alongside the active one, as last drawn.
@@ -306,7 +308,7 @@ pub struct LyricsView {
 }
 
 impl LyricsView {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(wide: bool, cx: &mut Context<Self>) -> Self {
         let player = PlayerModel::global(cx);
         let playhead = Playhead::global(cx);
         let config = ConfigModel::global(cx);
@@ -320,6 +322,7 @@ impl LyricsView {
             key: None,
             generation: 0,
             scroll: ScrollHandle::new(),
+            wide,
             auto_sync: true,
             active: None,
             lit: Vec::new(),
@@ -474,7 +477,8 @@ impl LyricsView {
             .flex_1()
             .min_h_0()
             .w_full()
-            .px_2()
+            .when(self.wide, |list| list.px_8())
+            .when(!self.wide, |list| list.px_6())
             .py_2()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
@@ -526,6 +530,7 @@ fn seek_to(ms: u64, _: &mut Window, cx: &mut App) {
 struct Look {
     opacity: f32,
     paired: bool,
+    wide: bool,
 }
 
 /// A lit line that moves with the playhead: it alone redraws on a tick or an animation frame.
@@ -564,6 +569,7 @@ impl Render for LineClock {
             .background(line.background)
             .opposite(line.opposite)
             .paired(self.look.paired)
+            .wide(self.look.wide)
             .opacity(self.look.opacity)
             .on_seek(seek_to);
         if line.interlude {
@@ -639,8 +645,8 @@ impl Render for LyricsView {
             Lyrics::Plain(text) => self
                 .scroller(cx)
                 .py_4()
-                .px_4()
-                .text_sm()
+                .when(self.wide, |list| list.text_base())
+                .when(!self.wide, |list| list.text_sm())
                 .text_center()
                 .font_medium()
                 .line_height(relative(RELAXED))
@@ -655,7 +661,11 @@ impl Render for LyricsView {
                     let is_lit = Some(index) == active || lit.contains(&index);
                     let opacity = depth_opacity(index, anchor, is_lit, strength);
                     if is_lit && (line.interlude || !line.chunks.is_empty()) {
-                        let look = Look { opacity, paired };
+                        let look = Look {
+                            opacity,
+                            paired,
+                            wide: self.wide,
+                        };
                         let clock = self.clocks.entry(index).or_insert_with(|| {
                             cx.new(|cx| LineClock::new(index, line.clone(), look, cx))
                         });
@@ -670,6 +680,7 @@ impl Render for LyricsView {
                             .background(line.background)
                             .opposite(line.opposite)
                             .paired(paired)
+                            .wide(self.wide)
                             .opacity(opacity)
                             .on_seek(seek_to)
                             .into_any_element(),
@@ -825,7 +836,7 @@ mod tests {
     ) {
         use crate::playhead_tests::{boot, counted};
         boot(cx);
-        let (view, cx) = cx.add_window_view(LyricsView::new);
+        let (view, cx) = cx.add_window_view(|_, cx| LyricsView::new(false, cx));
         let lines = vec![line(0.0, Some(5.0)), line(6.0, Some(9.0))];
         let main = main_indices(&lines);
         view.update(cx, |view, _| view.lyrics = Lyrics::Synced { lines, main });
