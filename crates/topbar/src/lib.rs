@@ -249,10 +249,7 @@ impl Render for TopBar {
             .capabilities()
             .artists
             == api::ArtistPresentation::Remote;
-        let current = Navigator::global(cx)
-            .read(cx)
-            .current()
-            .destination_of(artists_remote);
+        let current = Navigator::global(cx).read(cx).destination(artists_remote);
         let strip = self.strip(current, cx);
         let search = self.search(cx);
         let history = self.history(cx);
