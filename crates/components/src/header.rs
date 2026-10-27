@@ -480,18 +480,22 @@ impl DetailHeader {
             .into_any_element()
     }
 
-    fn banner(mut self, cx: &App) -> AnyElement {
+    fn banner(mut self, window: &Window, cx: &App) -> AnyElement {
         let facts = self.facts(true, Some(style::white(0.7, cx)));
-        div()
+        let radius = style::to_px(style::radius_2xl(), window);
+        // The words sit in the flow, so a long description grows the banner instead of spilling out of it.
+        v_flex()
             .relative()
             .w_full()
-            .h(rems(22.5))
-            .overflow_hidden()
+            .min_h(rems(22.5))
+            .justify_end()
+            .rounded(radius)
             .bg(cx.theme().secondary)
             .child(
                 Cover::new(self.artwork.as_ref())
                     .fill()
                     .hq(true)
+                    .rounded(radius)
                     .scrim(Scrim {
                         foot: 0.95,
                         top: 0.2,
@@ -500,18 +504,18 @@ impl DetailHeader {
             )
             .child(
                 v_flex()
-                    .absolute()
-                    .size_full()
-                    .justify_end()
-                    .gap_4()
+                    .relative()
+                    .w_full()
+                    .gap_3()
                     .px_10()
                     .pt_16()
-                    .pb_10()
+                    .pb_8()
                     .children(self.eyebrow)
                     .child(
                         div()
-                            .text_size(rems(3.75))
-                            .font_weight(FontWeight::BLACK)
+                            .line_clamp(2)
+                            .text_size(style::text_5xl())
+                            .font_weight(FontWeight::BOLD)
                             .child(self.title),
                     )
                     .children(facts)
@@ -519,7 +523,7 @@ impl DetailHeader {
                     .when(!self.actions.is_empty(), |banner| {
                         banner.child(
                             h_flex()
-                                .mt_2()
+                                .mt_3()
                                 .gap_3()
                                 .items_center()
                                 .children(self.actions),
@@ -540,11 +544,11 @@ fn description(text: SharedString, cx: &App) -> impl IntoElement {
 }
 
 impl RenderOnce for DetailHeader {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         match self.layout {
             HeaderLayout::Row => self.row(cx),
             HeaderLayout::Column => self.column(cx),
-            HeaderLayout::Banner => self.banner(cx),
+            HeaderLayout::Banner => self.banner(window, cx),
         }
     }
 }
