@@ -1,8 +1,9 @@
 //! The Discover landing: the source's mixes, a row per page it declares, and the library's forgotten corners.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
-use api::{AlbumInfo, CatalogShelf, DiscoverRows, PageEntry, TrackInfo};
+use api::{AlbumInfo, CatalogShelf, DiscoverRows, PageEntry, SourceCapabilities, TrackInfo};
 use components::format::{t, text};
 use components::{
     Carousel, EmptyState, PageHeader, PlayState, SearchTrigger, Tile, TriggerSize, icons, motion,
@@ -36,11 +37,16 @@ pub struct Landing {
     // Bumped per ask; an answer from before a refresh or a source change is dropped.
     generation: u64,
     started: bool,
+    // Each row's fade over its placeholder, by row name.
+    reveals: HashMap<String, motion::Fade>,
     // The mixes and the page rows, which play and page as the catalog's own shelves do.
     shelves: Entity<Shelves>,
     never_played: ScrollHandle,
     forgotten: ScrollHandle,
     scroll: ScrollHandle,
+    // The source's capabilities as the last frame read them, none before the list loads; frozen pages keep them.
+    caps: Option<SourceCapabilities>,
+    frozen: bool,
     _rows: Option<Task<()>>,
     _pages: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -65,16 +71,27 @@ impl Landing {
             page_rows: Vec::new(),
             generation: 0,
             started: false,
+            reveals: HashMap::new(),
             shelves: cx.new(Shelves::new),
             never_played: ScrollHandle::new(),
             forgotten: ScrollHandle::new(),
             scroll: ScrollHandle::new(),
+            caps: None,
+            frozen: false,
             _rows: None,
             _pages: Vec::new(),
             _subscriptions: subscriptions,
         };
         landing.follow_sources(cx);
         landing
+    }
+
+    /// Stop asking and stop following the source, drawing what is held.
+    pub(crate) fn freeze(&mut self, _: &mut Context<Self>) {
+        self.frozen = true;
+        self._subscriptions.clear();
+        self._rows = None;
+        self._pages.clear();
     }
 
     fn follow_sources(&mut self, cx: &mut Context<Self>) {
@@ -110,8 +127,10 @@ impl Landing {
                 false => api.discover_rows().await,
             }
         });
+        let first = store::FirstRead::begin(cx);
         self._rows = Some(cx.spawn(async move |this, cx| {
             let result = call.await;
+            let _first = first;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
@@ -152,8 +171,10 @@ impl Landing {
                     api.catalog_detail(api::CatalogDetailRequest::page(id))
                         .await
                 });
+                let first = store::FirstRead::begin(cx);
                 cx.spawn(async move |this, cx| {
                     let result = call.await;
+                    let _first = first;
                     this.update(cx, |this, cx| {
                         if this.generation != generation {
                             return;
@@ -202,11 +223,21 @@ impl Landing {
         }
     }
 
-    fn row(&self, row: Row, fill: Fill, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &mut self,
+        row: Row,
+        fill: Fill,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let name = row_name(row, &self.pages);
+        // Kept per answer on the view, so a revisit finds every row already in rather than fading it again.
+        let fade = self.reveals.entry(name.clone()).or_default();
         if fill == Fill::Placeholder {
+            fade.snap(false);
             return placeholder_row(&name, self.title(row));
         }
+        let shown = fade.sample(true, motion::MEDIUM, window, cx);
         let content = match (row, &self.rows) {
             (Row::Mixes, _) => self
                 .shelves
@@ -228,17 +259,8 @@ impl Landing {
             _ => None,
         };
         // The content fades over where its placeholder stood, once per answer.
-        let shown = motion::enter(
-            motion::id("discover-row", format!("{name}-{}", self.generation)),
-            motion::MEDIUM,
-            window,
-            cx,
-        );
-        div()
-            .w_full()
-            .opacity(shown)
-            .children(content)
-            .into_any_element()
+        let placeholder = (shown < 1.).then(|| placeholder_row(&name, self.title(row)));
+        skeleton::reveal(div().w_full().children(content), placeholder, shown)
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -271,13 +293,13 @@ impl Render for Landing {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timing = profile::render("discover-landing");
         components::scroll::smooth("discover-scroll", &self.scroll, window, cx);
-        let loaded = SourcesModel::global(cx).read(cx).is_loaded();
-        let landing = match loaded {
-            true => {
-                let caps = SourcesModel::global(cx).read(cx).capabilities().clone();
-                rows::landing(&caps, &self.rows, &self.page_rows)
-            }
-            false => rows::Landing::Waiting,
+        if !self.frozen {
+            let sources = SourcesModel::global(cx).read(cx);
+            self.caps = sources.is_loaded().then(|| sources.capabilities());
+        }
+        let landing = match &self.caps {
+            Some(caps) => rows::landing(caps, &self.rows, &self.page_rows),
+            None => rows::Landing::Waiting,
         };
         let body = match landing {
             rows::Landing::Rows(planned) => v_flex()
@@ -314,7 +336,7 @@ impl Render for Landing {
             .child(
                 v_flex()
                     .w_full()
-                    .px(components::style::page_inset())
+                    .px_8()
                     .pt_8()
                     .pb_10()
                     .gap_8()
@@ -354,7 +376,7 @@ fn placeholder_row(name: &str, title: SharedString) -> AnyElement {
 
 fn pulsing(prefix: &SharedString, slot: usize, cx: &App) -> AnyElement {
     div()
-        .child(skeleton::tile(TILE, false, cx))
+        .child(skeleton::shelf_tile(TILE, cx))
         .with_animation(
             SharedString::from(format!("{prefix}-{slot}")),
             Animation::new(Duration::from_millis(1100))

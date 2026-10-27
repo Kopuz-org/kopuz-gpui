@@ -189,7 +189,6 @@ impl Shelves {
                     show_index: true,
                     show_cover: true,
                     show_album: false,
-                    show_artist: true,
                     track_numbers: false,
                     selectable: false,
                 })
@@ -609,7 +608,6 @@ impl Shelves {
             // An artist tile's id is the key the daemon minted for it.
             CatalogItemKind::Artist => tile
                 .placeholder(icons::MIC)
-                .monogram(true)
                 .round(true)
                 .tint(true)
                 .route(Route::DiscoverArtist(item.id.clone()))

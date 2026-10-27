@@ -12,6 +12,9 @@ use crate::download_toggle::{DownloadToggle, ToggleAct};
 use crate::icon_button::{IconButton, IconTone};
 use crate::{format::t, icons};
 
+/// `border-white/15 hover:border-white/30`: the catalog-styled page's quieter ring.
+const CATALOG_RING: (f32, f32) = (0.15, 0.30);
+
 type Act = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type KeysAct = Rc<dyn Fn(&[String], &mut App)>;
 type ShuffleAct = Rc<dyn Fn(bool, &mut App)>;
@@ -22,6 +25,8 @@ pub enum Look {
     /// A showcase: round 56 play and shuffle, outlined 48 secondaries.
     #[default]
     Hero,
+    /// The catalog-styled page: a 64 play among ringed 44s.
+    Catalog,
     /// Over a banner's artwork: every button a scrim.
     Banner,
     /// In a page header's action row.
@@ -34,6 +39,7 @@ struct Metrics {
     small: Pixels,
     round_tone: IconTone,
     small_tone: IconTone,
+    ring: Option<(f32, f32)>,
 }
 
 impl Look {
@@ -45,6 +51,15 @@ impl Look {
                 small: px(48.),
                 round_tone: IconTone::Quiet,
                 small_tone: IconTone::Outline,
+                ring: None,
+            },
+            Look::Catalog => Metrics {
+                play: px(64.),
+                round: px(44.),
+                small: px(44.),
+                round_tone: IconTone::Quiet,
+                small_tone: IconTone::Quiet,
+                ring: Some(CATALOG_RING),
             },
             Look::Banner => Metrics {
                 play: px(48.),
@@ -52,6 +67,7 @@ impl Look {
                 small: px(48.),
                 round_tone: IconTone::Scrim,
                 small_tone: IconTone::Scrim,
+                ring: None,
             },
             Look::Compact => Metrics {
                 play: px(40.),
@@ -59,6 +75,7 @@ impl Look {
                 small: px(40.),
                 round_tone: IconTone::Quiet,
                 small_tone: IconTone::Outline,
+                ring: None,
             },
         }
     }
@@ -202,10 +219,16 @@ impl RenderOnce for DetailActions {
         let shuffled = PlayerModel::global(cx).read(cx).shuffle();
         let id = self.id;
         let keys = self.keys;
+        let ring = |button: IconButton| match metrics.ring {
+            Some((rest, hot)) => button.ring(rest, hot),
+            None => button,
+        };
         let small = |name: &str, icon: &'static str| {
-            IconButton::new(format!("{id}-{name}"), icon)
-                .size(metrics.small)
-                .tone(metrics.small_tone)
+            ring(
+                IconButton::new(format!("{id}-{name}"), icon)
+                    .size(metrics.small)
+                    .tone(metrics.small_tone),
+            )
         };
         let mut elements: Vec<AnyElement> = Vec::with_capacity(self.items.len());
         for item in self.items {
@@ -229,7 +252,7 @@ impl RenderOnce for DetailActions {
                         .size(metrics.round)
                         .tone(metrics.round_tone);
                     let keys = keys.clone();
-                    match mode {
+                    ring(match mode {
                         Shuffle::Toggle(set) => button
                             .lit(shuffled)
                             .tooltip(match shuffled {
@@ -244,16 +267,18 @@ impl RenderOnce for DetailActions {
                         Shuffle::With(shuffle) => button
                             .tooltip(t("shuffle"))
                             .on_click(move |event, window, cx| shuffle(event, window, cx)),
-                    }
+                    })
                     .into_any_element()
                 }
                 Item::Radio(start) => match capabilities.playlist_radio {
-                    true => IconButton::new(format!("{id}-radio"), icons::RADIO)
-                        .size(metrics.round)
-                        .tone(metrics.round_tone)
-                        .tooltip(t("start_radio"))
-                        .on_click(move |event, window, cx| start(event, window, cx))
-                        .into_any_element(),
+                    true => ring(
+                        IconButton::new(format!("{id}-radio"), icons::RADIO)
+                            .size(metrics.round)
+                            .tone(metrics.round_tone)
+                            .tooltip(t("start_radio"))
+                            .on_click(move |event, window, cx| start(event, window, cx)),
+                    )
+                    .into_any_element(),
                     false => continue,
                 },
                 Item::Download(on_toggle) => match capabilities.downloads {
@@ -262,6 +287,10 @@ impl RenderOnce for DetailActions {
                             .diameter(metrics.small)
                             .tone(metrics.small_tone)
                             .on_toggle(move |keys, offline, cx| on_toggle(keys, offline, cx));
+                        let toggle = match metrics.ring {
+                            Some((rest, hot)) => toggle.ring(rest, hot),
+                            None => toggle,
+                        };
                         match self.offline {
                             Some(offline) => toggle.offline(offline),
                             None => toggle,

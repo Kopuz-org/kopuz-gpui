@@ -6,13 +6,14 @@ use components::format::t;
 use components::settings::{
     Choice, SettingRow, SliderRow, on_slider_change, section, set_slider, slider_state, toggle_row,
 };
-use components::{PathField, PathKind};
+use components::{PathField, PathKind, ThemeGallery, ThemeOption, style};
 use config::{
     BackBehavior, BackgroundEdit, LyricsEdit, PlaybackEdit, PlayerBarPosition, Settings,
     SettingsEdit, SystemEdit, UiEdit,
 };
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::SliderState;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -219,29 +220,10 @@ impl AppearanceSettings {
             SettingRow::new(t("appearance"))
                 .bind("theme", cx)
                 .description(t("theme_description"))
+                .stacked()
                 .setting(self.theme(cfg)),
             cx,
         );
-        // Shown only while it is the theme: the path means nothing to any other.
-        if cfg.ui.theme == theme::LIVE {
-            push(
-                &mut rows,
-                SettingRow::new(t("live_theme_file"))
-                    .bind("live_theme_path", cx)
-                    .description(
-                        theme::live_path(&cfg.ui.live_theme_path)
-                            .display()
-                            .to_string(),
-                    )
-                    .control(self.path_row(
-                        "live_theme_path",
-                        cfg.ui.live_theme_path.clone(),
-                        t("choose_palette"),
-                        cx,
-                    )),
-                cx,
-            );
-        }
         push(
             &mut rows,
             toggle_row(
@@ -391,7 +373,7 @@ impl AppearanceSettings {
                 ),
             cx,
         );
-        // TODO(parity): titlebar_mode, ui_style (no Vaxry layout) and settings_layout.
+        // TODO(parity): titlebar_mode, ui_style (no Vaxry layout), settings_layout and the live theme.
         rows
     }
 
@@ -405,26 +387,49 @@ impl AppearanceSettings {
         ))
     }
 
-    fn theme(&self, cfg: &Settings) -> Choice<String> {
-        let mut options: Vec<(String, SharedString)> = theme::BUILT_IN
-            .iter()
-            .map(|palette| (palette.name.to_string(), theme_label(palette.name)))
-            .collect();
-        options.push((theme::SYSTEM.to_string(), t("system_colors")));
-        options.push((theme::ALBUM_ART.to_string(), t("album_art_gradient")));
-        options.push((theme::LIVE.to_string(), t("live_theme")));
-        let mut custom: Vec<(String, SharedString)> = cfg
-            .ui
-            .custom_themes
-            .iter()
-            .map(|(id, custom)| (id.clone(), SharedString::from(custom.name.clone())))
-            .collect();
-        custom.sort_by(|left, right| left.1.cmp(&right.1));
-        options.extend(custom);
-        Choice::new("theme", cfg.ui.theme.clone(), options).on_change(ConfigModel::writer(
-            |value| SettingsEdit::Ui(UiEdit::Theme(value)),
-        ))
+    fn theme(&self, cfg: &Settings) -> ThemeGallery {
+        theme_gallery("theme", cfg).columns(6)
     }
+}
+
+/// Every theme on offer, each with the colours its example is drawn in.
+pub fn theme_options(cfg: &Settings) -> Vec<ThemeOption> {
+    let mut options: Vec<ThemeOption> = theme::BUILT_IN
+        .iter()
+        .map(|palette| ThemeOption {
+            id: palette.name.to_string(),
+            label: theme_label(palette.name),
+            colors: palette.into(),
+        })
+        .collect();
+    // System colours follow the cover; the example shows them as they start, before anything plays.
+    options.push(ThemeOption {
+        id: theme::SYSTEM.to_string(),
+        label: t("system_colors"),
+        colors: theme::system_colors(None, true),
+    });
+    let mut custom: Vec<ThemeOption> = cfg
+        .ui
+        .custom_themes
+        .iter()
+        .filter_map(|(id, custom)| {
+            Some(ThemeOption {
+                id: id.clone(),
+                label: SharedString::from(custom.name.clone()),
+                colors: theme::Colors::from_vars(&custom.vars)?,
+            })
+        })
+        .collect();
+    custom.sort_by(|left, right| left.label.cmp(&right.label));
+    options.extend(custom);
+    options
+}
+
+/// The theme picker, writing the choice straight to the config.
+pub fn theme_gallery(id: &'static str, cfg: &Settings) -> ThemeGallery {
+    ThemeGallery::new(id, cfg.ui.theme.clone(), theme_options(cfg)).on_change(ConfigModel::writer(
+        |value| SettingsEdit::Ui(UiEdit::Theme(value)),
+    ))
 }
 
 /// Keep a row unless the settings search is filtering it out.
@@ -434,13 +439,24 @@ fn push(rows: &mut Vec<AnyElement>, row: SettingRow, cx: &App) {
     }
 }
 
+/// First-run setup sets far more than sources, so its way back in sits under General.
+fn run_setup_row(cx: &App) -> impl IntoElement {
+    h_flex().w_full().justify_end().child(
+        Button::new("run-setup-again")
+            .ghost()
+            .small()
+            .label(t("onboarding_run_again"))
+            .text_color(style::white(style::TEXT_SECONDARY, cx))
+            .on_click(|_, _, cx| store::SetupModel::start_over(cx)),
+    )
+}
+
 fn path_edit(key: &str, value: String) -> Option<SettingsEdit> {
     match key {
         "custom_background_path" => Some(SettingsEdit::Background(
             BackgroundEdit::CustomBackgroundPath(value),
         )),
         "custom_font_path" => Some(SettingsEdit::Ui(UiEdit::CustomFontPath(value))),
-        "live_theme_path" => Some(SettingsEdit::Ui(UiEdit::LiveThemePath(value))),
         other => {
             tracing::warn!(key = other, "no path setting by that name");
             None
@@ -472,9 +488,12 @@ impl Render for AppearanceSettings {
             .pr_2()
             .when(self.shows("general"), |panel| {
                 panel.child(
-                    section(t("general"))
-                        .alone()
-                        .children(self.general(&cfg, cx)),
+                    v_flex()
+                        .gap_2()
+                        .child(section(t("general")).children(self.general(&cfg, cx)))
+                        .when(components::settings::query(cx).is_none(), |general| {
+                            general.child(run_setup_row(cx))
+                        }),
                 )
             })
             .when(self.shows("appearance"), |panel| {

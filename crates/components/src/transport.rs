@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use api::LoopMode;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -14,9 +15,16 @@ use gpui_kit::{
 use crate::cover_overlay::PlayState;
 use crate::format::t;
 use crate::icon_button::{IconButton, IconTone};
+use crate::menu_button::{MenuButton, MenuVariant};
+use crate::menus::Menu;
 use crate::{icons, motion, style};
 
+/// The channel the play button keeps its glyph swap under.
+const GLYPH_SWAP: u64 = 30;
+
 // Lucide names the shared icon set has no constant for yet.
+const TIMER: &str = "icons/timer.svg";
+const GAUGE: &str = "icons/gauge.svg";
 
 // `text-[9px] leading-none`: the "1" over a repeat-one button.
 const BADGE_TEXT: Pixels = px(9.);
@@ -87,7 +95,6 @@ pub struct PlayPauseButton {
     click: Option<Click>,
     loading: bool,
     floating: bool,
-    word: Option<SharedString>,
 }
 
 impl PlayPauseButton {
@@ -103,7 +110,6 @@ impl PlayPauseButton {
             click: None,
             loading: false,
             floating: false,
-            word: None,
         }
     }
 
@@ -121,12 +127,6 @@ impl PlayPauseButton {
     /// Draw it as the inverted pill with its word beside the glyph.
     pub fn pill(mut self, pill: bool) -> Self {
         self.pill = pill;
-        self
-    }
-
-    /// The pill's word while paused, in place of "Play".
-    pub fn word(mut self, word: impl Into<SharedString>) -> Self {
-        self.word = Some(word.into());
         self
     }
 
@@ -160,16 +160,41 @@ impl PlayPauseButton {
     }
 }
 
+/// Which glyph a play button last drew, and its crossfade to the one it draws now.
+struct GlyphSwap {
+    playing: bool,
+    fade: motion::Fade,
+}
+
+/// How far the play/pause glyph is through a swap: `Some(shown)` while it crossfades.
+fn glyph_swap(id: &SharedString, playing: bool, window: &mut Window, cx: &mut App) -> Option<f32> {
+    let state = window.use_keyed_state(motion::channel(id, GLYPH_SWAP), cx, |_, _| GlyphSwap {
+        playing,
+        fade: motion::Fade::shown(),
+    });
+    let (swap, shown) = state.update(cx, |swap, cx| {
+        if swap.playing != playing {
+            swap.playing = playing;
+            swap.fade = motion::Fade::hidden();
+        }
+        let shown = swap.fade.sample(true, motion::GLYPH, window, cx);
+        (shown < 1., shown)
+    });
+    swap.then_some(shown)
+}
+
 impl RenderOnce for PlayPauseButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let glyph = match self.playing {
             true => icons::PAUSE,
             false => icons::PLAY,
         };
-        let word = match (self.playing, self.word) {
-            (true, _) => t("pause"),
-            (false, word) => word.unwrap_or_else(|| t("play")),
+        let was = match self.playing {
+            true => icons::PLAY,
+            false => icons::PAUSE,
         };
+        let swap = glyph_swap(&self.id, self.playing, window, cx);
+        let word = t(if self.playing { "pause" } else { "play" });
         let click = self.click;
         if self.pill {
             let stop = self.stop;
@@ -194,6 +219,7 @@ impl RenderOnce for PlayPauseButton {
         }
         if self.floating {
             return IconButton::new(self.id, glyph)
+                .when_some(swap, |button, shown| button.swap_from(was, shown))
                 .size(self.size)
                 .glyph(self.glyph)
                 .tone(IconTone::Accent)
@@ -208,6 +234,7 @@ impl RenderOnce for PlayPauseButton {
         // A skin that squares the play button fills it, as Material's filled icon button is.
         let shape = style::chrome().play_shape;
         IconButton::new(self.id, glyph)
+            .when_some(swap, |button, shown| button.swap_from(was, shown))
             .size(self.size)
             .glyph(self.glyph)
             .tone(match shape {
@@ -477,6 +504,47 @@ impl RenderOnce for Transport {
                 self.balanced && repeat.is_none() && shuffle.is_some(),
                 |row| row.child(div().w(metrics.side).flex_shrink_0()),
             )
+    }
+}
+
+/// The overflow beside the transport: where a sleep timer and a playback speed will live.
+#[derive(IntoElement)]
+pub struct TransportOverflow {
+    id: SharedString,
+    size: Pixels,
+    glyph: Pixels,
+}
+
+impl TransportOverflow {
+    pub fn new(id: impl Into<SharedString>, size: Pixels, glyph: Pixels) -> Self {
+        Self {
+            id: id.into(),
+            size,
+            glyph,
+        }
+    }
+}
+
+impl RenderOnce for TransportOverflow {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let menu: Menu = Rc::new(|menu, _, _| {
+            menu.label(t("playback_extras"))
+                .item(
+                    PopupMenuItem::new(t("sleep_timer"))
+                        .icon(icons::icon(TIMER))
+                        .disabled(true),
+                )
+                .item(
+                    PopupMenuItem::new(t("playback_speed"))
+                        .icon(icons::icon(GAUGE))
+                        .disabled(true),
+                )
+        });
+        MenuButton::new(self.id, menu).variant(MenuVariant::Icon {
+            size: self.size,
+            glyph: self.glyph,
+            tone: IconTone::default(),
+        })
     }
 }
 

@@ -30,7 +30,6 @@ pub static ROWS: &[Entry] = &[
     entry("back_behavior", "general"),
     entry("language", "appearance"),
     entry("appearance", "appearance"),
-    entry("live_theme_file", "appearance"),
     entry("cover_art_background", "appearance"),
     entry("custom_background", "appearance"),
     entry("custom_font", "appearance"),

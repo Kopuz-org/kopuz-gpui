@@ -118,27 +118,6 @@ pub fn chrome() -> skin::Chrome {
     skin::chrome()
 }
 
-/// The width past which a page stops growing and centres in its pane instead.
-pub const CONTENT_MAX: Pixels = px(1400.);
-
-thread_local! {
-    static PANE: std::cell::Cell<Pixels> = const { std::cell::Cell::new(px(0.)) };
-}
-
-/// The shell states the page pane's width before the page renders, so every page insets alike.
-pub fn set_page_pane(width: Pixels) {
-    PANE.with(|pane| pane.set(width));
-}
-
-/// A page's side inset: a share of its pane that never drops under 32px, and that centres a
-/// pane wider than `CONTENT_MAX`.
-pub fn page_inset() -> Pixels {
-    let pane = PANE.with(std::cell::Cell::get);
-    (pane * 0.06)
-        .clamp(px(32.), px(96.))
-        .max((pane - CONTENT_MAX) / 2.)
-}
-
 /// `text-[10px]`, which Tailwind cannot express on its scale.
 pub fn text_10() -> Pixels {
     px(10.)

@@ -107,13 +107,12 @@ pub fn visible(columns: &[Column]) -> Layout {
         .collect()
 }
 
-/// The fixed table a page list draws: title, the artist and album unless the page already says them, duration.
-pub fn standard(album: bool, artist: bool) -> Layout {
+/// The fixed table a page list draws: title, artist, the album unless the page is one, duration.
+pub fn standard(album: bool) -> Layout {
     SPECS
         .iter()
         .filter(|spec| match spec.id {
-            "title" | "duration" => true,
-            "artist" => artist,
+            "title" | "artist" | "duration" => true,
             "album" => album,
             _ => false,
         })
@@ -178,14 +177,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_page_list_draws_the_artist_and_album_columns_only_when_asked() {
+    fn a_page_list_draws_the_album_column_only_when_asked() {
         let ids = |layout: Layout| layout.iter().map(|shown| shown.spec.id).collect::<Vec<_>>();
         assert_eq!(
-            ids(standard(true, true)),
+            ids(standard(true)),
             ["title", "artist", "album", "duration"]
         );
-        assert_eq!(ids(standard(false, true)), ["title", "artist", "duration"]);
-        assert_eq!(ids(standard(false, false)), ["title", "duration"]);
+        assert_eq!(ids(standard(false)), ["title", "artist", "duration"]);
     }
 
     #[test]

@@ -199,7 +199,7 @@ impl Integrations {
 impl Render for Integrations {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let listed = self.listed(cx);
-        ui::section(t("connectivity")).opaque().alone().child(
+        ui::section(t("connectivity")).opaque().child(
             ui::card(cx).children(
                 listed
                     .iter()

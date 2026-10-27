@@ -79,7 +79,7 @@ impl TrackRow {
             length: known_duration(track.duration_secs().map(|secs| secs * 1000)),
             format: track.format.clone().unwrap_or_default().into(),
             plays: 0,
-            columns: columns::standard(true, true),
+            columns: columns::standard(true),
             height: style::row_height().into(),
             lead: None,
             cover: true,

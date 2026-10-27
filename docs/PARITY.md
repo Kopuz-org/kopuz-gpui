@@ -318,7 +318,7 @@ Shown only when active source has `caps.external_devices` and `authenticated`
 ### 3.16 Theme application
 - [ ] `#app-root` class `theme-<cfg.theme>`; "album-art" → `theme-default` + palette gradient background; "live" → `theme-default theme-live`
 - [ ] Custom themes (`cfg.custom_themes`) injected as `.theme-<id>` CSS
-- [x] Live theme (`cfg.theme == "live"`, desktop): matugen/pywal JSON at `cfg.live_theme_path` (or default) polled every 400 ms (2 s idle), recolors in place
+- [ ] Live theme (`cfg.theme == "live"`, desktop): matugen/pywal JSON at `cfg.live_theme_path` (or default) polled every 400 ms (2 s idle), recolors in place
 - [ ] Custom UI font `cfg.custom_font_path` (ttf/otf/woff/woff2, ≤32 MB) applied app-wide
 - [ ] `cfg.reduce_animations` → reduced-animation stylesheet
 - [ ] `cfg.ui_style` Normal vs Vaxry switches sidebar, bar, showcase, headers, compact skin, page paddings
@@ -342,7 +342,7 @@ Category → rows. **[H]** = hardcoded `Settings` field (applied to the local co
 ### 4.2 Appearance (Customization)
 - [ ] [H] `language` selector (`i18n::available_languages()`, applies `i18n::set_locale` immediately)
 - [ ] [H] `theme` selector: album-art, default, amoled, live (desktop), gruvbox, gruvbox-classic, gruvbox-dark-soft, dracula, nord, catppuccin, ef-night, ayu-dark, ayu-mirage, vague, onedarkpro, osmium, kanagawa-dragon, everforest, rosepine, kettek16, default-light, catppuccin-latte, rosepine-dawn, everforest-light, ayu-light, one-light, gruvbox-light, + custom themes
-- [x] [H] `live_theme_path` (only when theme = live): shows resolved path, Remove, "Choose palette" (JSON file picker)
+- [ ] [H] `live_theme_path` (only when theme = live): shows resolved path, Remove, "Choose palette" (JSON file picker)
 - [ ] [H] `cover_art_background` toggle
 - [ ] [H] `custom_background_path` image picker + Remove (desktop)
 - [ ] [H] `custom_font_path` font picker + Remove (desktop)
@@ -462,7 +462,7 @@ Category → rows. **[H]** = hardcoded `Settings` field (applied to the local co
 - [ ] Only while a Server source is active: GET https://1.1.1.1 every 30 s (10 s while offline), offline after 2 misses; drives `is_offline` context (offline filtering on Home/Albums/Artists/Playlists) and banner
 
 ### 5.11 i18n
-- [ ] Fluent, 28 locales (`crates/i18n/locales/*.ftl`, `en.ftl` baseline ~520 keys), ~244 distinct literal keys used by these crates plus dynamic ones (`sidebar item keys`, `Text::Key` from daemon specs, radio station/stream names, sort field `label_key`s)
+- [ ] Fluent, 28 locales (`apps/common/i18n/locales/*.ftl`, `en.ftl` baseline ~520 keys), ~244 distinct literal keys used by these crates plus dynamic ones (`sidebar item keys`, `Text::Key` from daemon specs, radio station/stream names, sort field `label_key`s)
 - [ ] API: `t(key)`, `t_with(key, &[(arg, value)])`, `set_locale`, `available_languages`, `is_rtl`
 - [ ] Hardcoded English strings still in UI (port can keep or key them): "Downloading…", "Remove Download", "Download Offline", "Copied link", "Couldn't find a page for this track", "Couldn't update some favorites", "{n} selected", "Stop", "{n} failed", "Downloading d / t", "Server • N tracks", "N playlists", "Loading tracks — …", "N playlists synced", "Refresh", "Remove downloads", "Download Album", "Go to artist", "Share", "Scanning library…", offline/online banner texts, tray menu items, "Trigger crash (debug)"
 

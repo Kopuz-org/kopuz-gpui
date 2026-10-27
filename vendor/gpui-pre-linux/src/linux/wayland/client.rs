@@ -1874,10 +1874,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         XKB_KEYMAP_FORMAT_TEXT_V1,
                         KEYMAP_COMPILE_NO_FLAGS,
                     )
-                };
-                let Some(keymap) = keymap.log_err().flatten() else {
-                    log::error!("Failed to compile Wayland keymap, keeping the previous one");
-                    return;
+                    .log_err()
+                    .flatten()
+                    .expect("Failed to create keymap")
                 };
                 state.keymap_state = Some(xkb::State::new(&keymap));
                 state.compose_state = get_xkb_compose_state(&xkb_context);
@@ -1921,17 +1920,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
             } => {
                 let focused_window = state.keyboard_focused_window.clone();
 
-                // A virtual keyboard such as wtype can send modifiers before a keymap that parses.
-                let Some(keymap_state) = state.keymap_state.as_mut() else {
-                    return;
-                };
+                let keymap_state = state.keymap_state.as_mut().unwrap();
                 let old_layout =
                     keymap_state.serialize_layout(xkbcommon::xkb::STATE_LAYOUT_EFFECTIVE);
                 keymap_state.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
-                let modifiers = modifiers_from_xkb(keymap_state);
-                let capslock = capslock_from_xkb(keymap_state);
-                state.modifiers = modifiers;
-                state.capslock = capslock;
+                state.modifiers = modifiers_from_xkb(keymap_state);
+                let keymap_state = state.keymap_state.as_mut().unwrap();
+                state.capslock = capslock_from_xkb(keymap_state);
 
                 let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
                     modifiers: state.modifiers,
@@ -1962,9 +1957,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     return;
                 };
 
-                let Some(keymap_state) = state.keymap_state.as_ref() else {
-                    return;
-                };
+                let keymap_state = state.keymap_state.as_ref().unwrap();
                 let keycode = Keycode::from(key + MIN_KEYCODE);
                 let keysym = keymap_state.key_get_one_sym(keycode);
 

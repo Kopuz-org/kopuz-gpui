@@ -19,19 +19,36 @@ pub fn failed(
     EmptyState::failed(t("library_read_failed"), retry).detail(store::human(error))
 }
 
+/// What an empty facet says depends on, about the active source.
+#[derive(Clone, Default)]
+pub struct Active {
+    capabilities: api::SourceCapabilities,
+    source: Option<api::SourceInfo>,
+    offline: bool,
+}
+
+impl Active {
+    pub fn read(cx: &App) -> Self {
+        let sources = SourcesModel::global(cx).read(cx);
+        Self {
+            capabilities: sources.capabilities(),
+            source: sources.active().cloned(),
+            offline: sources.offline_reads(),
+        }
+    }
+}
+
 /// A facet with nothing in it: the button is whatever would put something there for this source.
-pub fn empty_library(facet: Facet, cx: &App) -> EmptyState {
-    let sources = SourcesModel::global(cx);
-    let sources = sources.read(cx);
-    let capabilities = sources.capabilities();
-    let source = sources.active().cloned();
+pub fn empty_library(facet: Facet, active: &Active) -> EmptyState {
+    let capabilities = &active.capabilities;
+    let source = active.source.clone();
     let anonymous = source.as_ref().is_some_and(|source| source.anonymous);
     let signed_out = source
         .as_ref()
         .is_some_and(|source| !source.authenticated && !source.anonymous);
 
     // Syncing or signing in cannot fill a library offline mode keeps to its copies here.
-    if sources.offline_reads() {
+    if active.offline {
         return EmptyState::offline();
     }
     if signed_out || anonymous {
@@ -42,7 +59,7 @@ pub fn empty_library(facet: Facet, cx: &App) -> EmptyState {
             .icon(SIGN_IN)
             .detail(SharedString::from(source.name.clone()))
             .action(t("library_sign_in"), move |_, window, cx| {
-                store::start_sign_in(&source, window, cx)
+                store::sign_in_again(&source, window, cx)
             });
     }
     // Playlists are made, not scanned or synced, so no folder or sync would fill this facet.
@@ -83,6 +100,11 @@ pub fn empty_library(facet: Facet, cx: &App) -> EmptyState {
             });
     }
     EmptyState::new(t("no_tracks_found")).icon(icons::LIBRARY)
+}
+
+/// The Favorites page before anything has been liked.
+pub fn no_favorites() -> EmptyState {
+    EmptyState::new(t("no_favorites")).icon(icons::HEART)
 }
 
 /// Everything is there, the chips simply exclude it: the button takes the chips off.

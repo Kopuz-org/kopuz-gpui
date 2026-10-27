@@ -1,6 +1,7 @@
 //! Every shared component, each defined once: a page composes these and never draws its own copy.
 
 pub mod album_collection;
+pub mod browser_sessions;
 pub mod callout;
 pub mod cards;
 pub mod carousel;
@@ -61,6 +62,7 @@ pub mod steps;
 pub mod sync_status;
 pub mod tabs;
 pub mod tag_fields;
+pub mod theme_gallery;
 pub mod theme_preview;
 pub mod thin_slider;
 pub mod track_header;
@@ -77,9 +79,10 @@ pub use primitives::{
 };
 
 pub use album_collection::AlbumCollection;
+pub use browser_sessions::BrowserSessionList;
 pub use callout::{Callout, CalloutTone};
 pub use cards::{
-    PlayState, Tile, TileRow, album_row, album_tile, artist_row, artist_tile, playlist_tile,
+    Frame, PlayState, Tile, TileRow, album_row, album_tile, artist_row, artist_tile, playlist_tile,
     tile_grid,
 };
 pub use carousel::{Arrows, Carousel};
@@ -98,7 +101,9 @@ pub use filter_bar::{FilterBar, FilterChip, FilterEntry};
 pub use folders::{FolderBrowser, FolderList, parent_dir, pick_folders};
 pub use genre::{GENRE_TILE, GENRE_TILE_GAP, GenreCard};
 pub use grid::{GridMode, JumpRail, TileGrid, rail_letter};
-pub use header::{DetailHeader, HeaderLayout, MetaLine, PageHeader, detail_header_skeleton};
+pub use header::{
+    DetailHeader, HeaderLayout, MetaLine, PageHeader, TitleSize, detail_header_skeleton,
+};
 pub use heading::{Heading, SectionHeading};
 pub use icon_button::{FollowButton, IconButton, IconTone};
 pub use job::{JobLayout, JobLine, JobStop, ProgressBar};
@@ -134,6 +139,7 @@ pub use steps::{ChoiceCard, StepFrame, Stepper};
 pub use sync_status::SyncStatus;
 pub use tabs::{Bar, Tab, TabStrip};
 pub use tag_fields::{FactList, LabeledInput, TagFieldGrid};
+pub use theme_gallery::{ThemeGallery, ThemeOption};
 pub use theme_preview::ThemePreview;
 pub use thin_slider::ThinSlider;
 pub use track_header::TrackHeader;
@@ -141,5 +147,7 @@ pub use track_list::{TrackActions, TrackDrag, TrackList, TrackListEvent, TrackLi
 pub use track_meta::{MarqueeText, MetaLayout, NowPlayingMeta, PlayingFromLink, TrackMarks};
 pub use track_row::TrackRow;
 pub use track_section::TrackSection;
-pub use transport::{PlayPauseButton, RepeatButton, Transport, TransportMetrics, lit_accent};
+pub use transport::{
+    PlayPauseButton, RepeatButton, Transport, TransportMetrics, TransportOverflow, lit_accent,
+};
 pub use volume_control::VolumeControl;

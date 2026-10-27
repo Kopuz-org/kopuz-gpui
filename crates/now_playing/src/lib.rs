@@ -10,11 +10,11 @@ mod queue_view;
 mod seek;
 mod settings;
 mod sheet;
+mod swap;
 mod transport;
 mod volume;
 mod window;
 
-use components::volume_control::to_ui;
 use gpui_kit::base::slider::{SliderEvent, SliderState};
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, Global, IntoElement, Pixels, Render,
@@ -80,6 +80,14 @@ pub struct NowPlaying {
     /// Where the sheet and its hero cover landed last frame, so the cover can travel into it.
     root: Option<Bounds<Pixels>>,
     hero: Option<Bounds<Pixels>>,
+    /// The track this surface last drew, and the one still fading out under it.
+    swap: swap::TrackSwap,
+    /// The sheet's own fade, so it can fold away before the shell takes it down.
+    sheet_fade: components::motion::Fade,
+    /// The tab body drawn last and the one it is crossfading from.
+    tab_drawn: Option<SheetTab>,
+    tab_leaving: Option<SheetTab>,
+    tab_fade: components::motion::Fade,
     devices_open: bool,
     devices: Vec<api::ExternalDevice>,
     queue: Option<Entity<QueueView>>,
@@ -120,7 +128,7 @@ impl NowPlaying {
 
     fn new(presentation: Presentation, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let level = PlayerModel::global(cx).read(cx).volume();
-        let volume = cx.new(|_| fraction_state(VOLUME_STEP, to_ui(level)));
+        let volume = cx.new(|_| fraction_state(VOLUME_STEP, level));
         let holds_tabs = matches!(presentation, Presentation::Sheet | Presentation::Panel);
         let mini = presentation == Presentation::Mini;
         let seek = (presentation != Presentation::Panel).then(|| {
@@ -144,8 +152,12 @@ impl NowPlaying {
             }),
             cx.observe_in(&Chrome::global(cx), window, |this, chrome, window, cx| {
                 if this.presentation == Presentation::Sheet {
-                    this.sheet_focus
-                        .set_open(chrome.read(cx).is_sheet_open(), window, cx);
+                    let open = chrome.read(cx).is_sheet_open();
+                    // Forgetting the landing makes the cover head for the bar now and fly out of it on every open.
+                    if !open {
+                        this.hero = None;
+                    }
+                    this.sheet_focus.set_open(open, window, cx);
                 }
                 cx.notify();
             }),
@@ -173,11 +185,19 @@ impl NowPlaying {
             panel_width: None,
             root: None,
             hero: None,
+            sheet_fade: components::motion::Fade::hidden(),
+            tab_drawn: None,
+            tab_leaving: None,
+            tab_fade: components::motion::Fade::shown(),
+            swap: {
+                let mut swap = swap::TrackSwap::default();
+                swap.follow(PlayerModel::global(cx).read(cx).track());
+                swap
+            },
             devices_open: false,
             devices: Vec::new(),
             queue: holds_tabs.then(|| cx.new(|cx| QueueView::new(window, cx))),
-            lyrics: holds_tabs
-                .then(|| cx.new(|cx| LyricsView::new(presentation == Presentation::Sheet, cx))),
+            lyrics: holds_tabs.then(|| cx.new(|cx| LyricsView::new(window, cx))),
             sheet_bar: (presentation == Presentation::Sheet)
                 .then(|| cx.new(|cx| Self::new(Presentation::SheetBar, window, cx))),
             _devices_fetch: None,
@@ -187,12 +207,19 @@ impl NowPlaying {
 
     /// Carry the daemon's level into the slider the pointer is not holding.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let playing = PlayerModel::global(cx).read(cx).track().cloned();
+        self.swap.follow(playing.as_ref());
         if !self.volume_held {
-            let shown = to_ui(PlayerModel::global(cx).read(cx).volume());
+            let shown = PlayerModel::global(cx).read(cx).volume();
             self.volume
                 .update(cx, |state, cx| state.set_value(shown, window, cx));
         }
         cx.notify();
+    }
+
+    /// Whether the sheet is still on screen, opening, open or folding away.
+    pub fn sheet_visible(&self) -> bool {
+        self.sheet_fade.is_visible()
     }
 
     fn track(&self, cx: &App) -> Option<api::TrackInfo> {
@@ -249,8 +276,7 @@ impl NowPlaying {
                 value.end()
             }
         };
-        let level = components::volume_control::to_wire(shown);
-        PlayerModel::global(cx).update(cx, |player, cx| player.set_volume(level, cx));
+        PlayerModel::global(cx).update(cx, |player, cx| player.set_volume(shown, cx));
     }
 }
 

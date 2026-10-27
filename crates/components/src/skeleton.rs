@@ -66,13 +66,15 @@ pub fn rows(
 
 /// One placeholder tile, the size the real tiles will be.
 pub fn tile(width: Pixels, round: bool, cx: &App) -> impl IntoElement {
+    let cover = width - px(32.);
     v_flex()
         .w(width)
-        .child(div().size(width).bg(ink(cx)).map(|shape| match round {
-            true => shape.rounded(width / 2.),
+        .p_4()
+        .child(div().size(cover).bg(ink(cx)).map(|shape| match round {
+            true => shape.rounded(cover / 2.),
             false => shape.rounded(style::radius_xl()),
         }))
-        .child(catalog_text(width, cx))
+        .child(catalog_text(cover, cx))
 }
 
 fn catalog_text(width: Pixels, cx: &App) -> impl IntoElement {
@@ -135,4 +137,66 @@ pub fn band(count: usize, width: Pixels, round: bool, cx: &App) -> impl IntoElem
         .gap_6()
         .pb_6()
         .children((0..count.max(1)).map(|_| tile(width, round, cx)))
+}
+
+/// Content fading in `shown` of the way over the placeholder it replaces, which fades out beneath it.
+pub fn reveal(
+    content: impl IntoElement,
+    placeholder: Option<gpui_kit::AnyElement>,
+    shown: f32,
+) -> gpui_kit::AnyElement {
+    div()
+        .w_full()
+        .relative()
+        .when_some(placeholder.filter(|_| shown < 1.), |frame, placeholder| {
+            frame.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .opacity(1. - shown)
+                    .child(placeholder),
+            )
+        })
+        .child(div().w_full().opacity(shown).child(content))
+        .into_any_element()
+}
+
+/// A placeholder laid out as an unframed `Tile` is, its lines holding real blank text, so the tile that replaces it is no taller.
+pub fn shelf_tile(width: Pixels, cx: &App) -> impl IntoElement {
+    let cover = width - px(32.);
+    let line = |text_sm: bool, bar_width: Pixels, bar_height: Pixels| {
+        div()
+            .relative()
+            .w_full()
+            .when(text_sm, |line| line.text_sm())
+            .text_color(gpui_kit::transparent_black())
+            .child("\u{a0}")
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .child(bar(bar_width, bar_height, cx)),
+            )
+    };
+    v_flex()
+        .w(width)
+        .gap_4()
+        .child(
+            div()
+                .size(width)
+                .p_4()
+                .child(div().size(cover).bg(ink(cx)).rounded(style::radius_xl())),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .px_1()
+                .gap_1()
+                .child(line(false, cover * 0.7, px(10.)))
+                .child(line(true, cover * 0.45, px(8.))),
+        )
 }

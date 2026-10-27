@@ -16,13 +16,15 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled,
     Subscription, Window, div,
 };
-use store::{ConfigModel, LayoutModel, Query, SourcesModel};
+use store::{ConfigModel, LayoutModel, Query};
+
+// TODO(offline): filtering the grid to downloaded albums waits on an offline seam the checklist flags as wrong.
 
 /// Every album, as tiles or as rows.
 pub struct Albums {
     albums: Entity<Query<AlbumPage>>,
-    // The order and offline filter the listing was last asked for; the daemon applies both, so a new one is a new read.
-    asked: Asked,
+    // The order the listing was last asked for; the daemon sorts, so a new one is a new read.
+    asked: Vec<SortCriterion<AlbumSortField>>,
     // Shared once per answer, since a card hover notifies and a band must not clone the listing.
     visible: Rc<[AlbumInfo]>,
     sort_fields: Vec<AlbumSortField>,
@@ -32,7 +34,7 @@ pub struct Albums {
 
 impl Albums {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let asked = asked(cx);
+        let asked = criteria(cx);
         let albums = cx.new(|cx| Query::new(&[Table::Albums], listing(&asked), cx));
         let prefs = LayoutModel::global(cx);
         let config = ConfigModel::global(cx);
@@ -40,7 +42,6 @@ impl Albums {
             cx.observe(&albums, |this, _, cx| this.rebuild(cx)),
             // The sort lives in the prefs, so a change there is a change to the order.
             cx.observe(&prefs, |this, _, cx| this.reorder(cx)),
-            cx.observe(&SourcesModel::global(cx), |this, _, cx| this.reorder(cx)),
             cx.observe(&config, |_, _, cx| cx.notify()),
         ];
         Self {
@@ -55,7 +56,7 @@ impl Albums {
 
     /// Ask the daemon again when the order changed; anything else only repaints.
     fn reorder(&mut self, cx: &mut Context<Self>) {
-        let wanted = asked(cx);
+        let wanted = criteria(cx);
         if wanted != self.asked {
             self.albums
                 .update(cx, |query, cx| query.set_fetch(listing(&wanted), cx));
@@ -158,20 +159,12 @@ fn criteria(cx: &App) -> Vec<SortCriterion<AlbumSortField>> {
 
 type Listing = Pin<Box<dyn Future<Output = Result<AlbumPage, ApiError>> + Send>>;
 
-type Asked = (Vec<SortCriterion<AlbumSortField>>, Option<bool>);
-
-fn asked(cx: &App) -> Asked {
-    (
-        criteria(cx),
-        SourcesModel::global(cx).read(cx).offline_filter(),
-    )
-}
-
-/// Every album, sorted and filtered by the daemon as `asked` says.
-fn listing((criteria, offline): &Asked) -> impl Fn(Arc<dyn KopuzApi>) -> Listing + 'static {
+/// Every album, in the order `criteria` stack up to, sorted by the daemon.
+fn listing(
+    criteria: &[SortCriterion<AlbumSortField>],
+) -> impl Fn(Arc<dyn KopuzApi>) -> Listing + 'static {
     let query = AlbumQuery {
-        sort: criteria.clone(),
-        offline: *offline,
+        sort: criteria.to_vec(),
         ..AlbumQuery::default()
     };
     move |api| {

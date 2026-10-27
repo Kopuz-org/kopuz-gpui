@@ -8,10 +8,11 @@ use api::{
 };
 use components::format::{t, t_with};
 use components::{
-    DetailActions, DetailHeader, EditableCover, EmptyState, Heading, IconButton, IconTone, Link,
-    Loading, Picture, SectionHeading, Tone, TrackActions, TrackList, TrackListEvent,
-    TrackListOptions, TrackSection, icons, menus, style,
+    DetailActions, DetailHeader, EditableCover, EmptyState, HeaderLayout, Heading, IconButton,
+    IconTone, Link, Loading, Look, Picture, SectionHeading, Tone, TrackActions, TrackList,
+    TrackListEvent, TrackListOptions, TrackSection, icons, menus, style,
 };
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -24,8 +25,11 @@ use store::{
 
 use crate::ops;
 
-// `w-64 h-64`.
+// TODO(offline): filtering the listing to downloaded tracks waits on an offline seam the checklist flags as wrong.
+
+// `w-64 h-64` on the showcase, `max-w-[300px]` on the catalog-styled page.
 const HERO_COVER: Pixels = px(256.);
+const REMOTE_COVER: Pixels = px(300.);
 // `w-12 h-12`, the outlined select-all beside the hero's play.
 const HERO_SECONDARY: Pixels = px(48.);
 const COVER: &str = "album-cover";
@@ -93,10 +97,7 @@ impl AlbumDetail {
         let downloads = DownloadsModel::global(cx);
         let subscriptions = vec![
             cx.observe(&album, |this, _, cx| this.sync(cx)),
-            cx.observe(&sources, |this, _, cx| {
-                this.sync(cx);
-                this.refresh_rows(cx);
-            }),
+            cx.observe(&sources, |this, _, cx| this.sync(cx)),
             cx.observe(&tracks, |this, _, cx| this.refresh_rows(cx)),
             cx.observe(&remote, |this, _, cx| this.refresh_rows(cx)),
             cx.observe(&downloads, |this, _, cx| {
@@ -168,14 +169,10 @@ impl AlbumDetail {
     }
 
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
-        let offline = SourcesModel::global(cx).read(cx).offline_filter().is_some();
         let mut rows = match self.remote.read(cx).value().cloned().flatten() {
-            Some(detail) if !offline && !detail.tracks.is_empty() => detail.tracks,
+            Some(detail) if !detail.tracks.is_empty() => detail.tracks,
             _ => self.tracks.read(cx).value().cloned().unwrap_or_default(),
         };
-        if offline {
-            rows.retain(|track| track.offline || track.cached);
-        }
         ops::in_album_order(&mut rows);
         if rows != self.rows {
             self.keys = ops::keys_of(&rows).into();
@@ -193,16 +190,10 @@ impl AlbumDetail {
 
     fn rebuild_groups(&mut self, cx: &mut Context<Self>) {
         let remote = self.capabilities.albums == AlbumPresentation::Remote;
-        // One artist on every row is already the header's eyebrow.
-        let various = self
-            .rows
-            .first()
-            .is_some_and(|first| self.rows.iter().any(|row| row.artist != first.artist));
         let options = TrackListOptions {
             show_index: true,
             show_cover: false,
             show_album: false,
-            show_artist: various,
             track_numbers: true,
             selectable: !remote,
         };
@@ -432,11 +423,12 @@ impl AlbumDetail {
         };
         let browse_id = view.browse_id.clone();
         let first_key = self.rows.first().map(|row| row.key.clone());
-        let radius = style::thumb_radius() * 3.;
+        let radius = style::thumb_radius() * 2.;
         let picture = picture(&cover);
         let spot = picture.as_ref().map(Picture::spot);
         let mut header = DetailHeader::new(view.title.clone())
-            .cover(self.cover(&cover, HERO_COVER, radius).spot(spot))
+            .layout(HeaderLayout::Column)
+            .cover(self.cover(&cover, REMOTE_COVER, radius).spot(spot))
             .cover_menu(cover_menu(&cover), picture)
             .eyebrow(Self::artist_link(
                 &view.artist,
@@ -448,11 +440,12 @@ impl AlbumDetail {
             .when_some(self.minutes(), |header, minutes| header.meta(minutes))
             .action(
                 DetailActions::new("album-remote", self.keys.clone())
+                    .look(Look::Catalog)
                     .offline(self.offline)
-                    .shuffle(commands::set_shuffle)
-                    .play(commands::play_all)
-                    .artist(view.artist_key.clone())
                     .download(commands::set_offline)
+                    .artist(view.artist_key.clone())
+                    .play(commands::play_all)
+                    .shuffle(commands::set_shuffle)
                     .share(move |_, _, cx| {
                         ops::share_album(browse_id.clone(), first_key.clone(), cx)
                     }),
@@ -465,8 +458,22 @@ impl AlbumDetail {
             .relative()
             .pb_8()
             .overflow_hidden()
-            .child(div().flex_shrink_0().mb_12().child(header))
-            .child(self.tracks_body())
+            .child(
+                h_flex()
+                    .size_full()
+                    .min_h_0()
+                    .gap_10()
+                    .items_start()
+                    .child(header)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .min_h_0()
+                            .child(self.tracks_body()),
+                    ),
+            )
             .into_any_element()
     }
 }

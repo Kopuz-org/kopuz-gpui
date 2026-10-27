@@ -7,7 +7,7 @@ mod tests;
 use components::format::t;
 use components::{
     Cover, IconButton, IconTone, MetaLayout, NowPlayingMeta, Picture, TransportMetrics,
-    WithContextMenu as _, icons, menus, motion, style,
+    TransportOverflow, WithContextMenu as _, icons, menus, motion, style,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{ActiveTheme as _, FocusTrapElement as _, h_flex, v_flex};
@@ -21,6 +21,7 @@ use store::{Chrome, ConfigModel, actions};
 
 use crate::NowPlaying;
 use crate::meta::{cover_size, playing_from, track_picture, track_target};
+use crate::swap::SwapFrame;
 
 // The column the title, the clocks and the transport share, and the panel beside them.
 // A cover never takes more of the stage's width than this, so a narrow window keeps its edges.
@@ -87,14 +88,31 @@ impl NowPlaying {
         let layout = store::layout(cx).sheet.clone();
         let track = self.track(cx);
         let artwork = track.as_ref().and_then(|track| track.artwork.clone());
-        let entered = motion::enter("sheet-enter", motion::SLOW, window, cx);
+        let open = Chrome::global(cx).read(cx).is_sheet_open();
+        // It grows in over the slower span and folds away over the quicker one.
+        let shown = self.sheet_fade.sample(
+            open,
+            if open { motion::SLOW } else { motion::FAST },
+            window,
+            cx,
+        );
+        if !open && shown <= 0. {
+            // One more frame lets the shell see the fade is over and take the sheet down.
+            window.request_animation_frame();
+        }
+        let swap = self.swap.frame(
+            components::cover::is_ready(artwork.as_ref(), false, cx),
+            window,
+            cx,
+        );
         let owner = cx.entity().downgrade();
         let showing = self.tab;
         let config = ConfigModel::global(cx).read(cx).config();
         let use_bar = config.ui.fullscreen_use_player_bar;
         let bar_at_top = config.ui.player_bar_position == config::PlayerBarPosition::Top;
 
-        let stage = self.stage(window, cx);
+        let stage = self.stage(&swap, window, cx);
+        let body = self.tab_body(showing, window, cx);
         let panel = v_flex()
             .h_full()
             .w(relative(PANEL))
@@ -111,15 +129,9 @@ impl NowPlaying {
                     .py_3()
                     .child(self.tab_strip(showing, false, cx)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(self.tab_body(showing)),
-            );
+            .child(div().flex_1().min_h_0().w_full().child(body));
 
-        surface()
+        let sheet = surface()
             .key_context("NowPlaying")
             .on_key_down(
                 cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
@@ -131,7 +143,7 @@ impl NowPlaying {
                 }),
             )
             .overflow_hidden()
-            .opacity(entered)
+            .opacity(shown)
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_prepaint(move |bounds, _, cx| {
@@ -162,14 +174,24 @@ impl NowPlaying {
                     .when(use_bar && !bar_at_top, |body| {
                         body.children(self.sheet_bar.clone())
                     }),
-            )
-            .children(self.flying_cover(window, cx))
-            .focus_trap("now-playing-focus", &self.sheet_focus.handle)
+            );
+        let flying = self.flying_cover(&swap, open, window, cx);
+        // The cover is outside the fade, so it travels back to the bar whole while the sheet goes.
+        div()
+            .size_full()
+            .relative()
+            .map(|layer| match open {
+                true => {
+                    layer.child(sheet.focus_trap("now-playing-focus", &self.sheet_focus.handle))
+                }
+                false => layer.child(sheet),
+            })
+            .children(flying)
             .into_any_element()
     }
 
     /// The left half: the cover's landing place, the title, the transport and the clocks.
-    fn stage(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn stage(&self, swap: &SwapFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let use_bar = ConfigModel::global(cx)
             .read(cx)
             .config()
@@ -212,7 +234,8 @@ impl NowPlaying {
                     .on_prepaint(move |bounds, _, cx| {
                         owner
                             .update(cx, |this, cx| {
-                                if this.hero != Some(bounds) {
+                                // A closing sheet's cover is headed for the bar, not back to this slot.
+                                if this.sheet_focus.open && this.hero != Some(bounds) {
                                     this.hero = Some(bounds);
                                     cx.notify();
                                 }
@@ -220,7 +243,7 @@ impl NowPlaying {
                             .ok();
                     }),
             )
-            .children(track.map(|track| self.title_block(&track, window, cx)))
+            .children(track.map(|track| self.title_block(&track, swap, window, cx)))
             .when(!use_bar, |stage| {
                 stage.child(
                     v_flex()
@@ -229,7 +252,18 @@ impl NowPlaying {
                         .items_center()
                         .gap_4()
                         .children(self.seek.clone())
-                        .child(self.transport(TransportMetrics::HERO, true, cx))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_4()
+                                .child(div().w(ACTION).flex_shrink_0())
+                                .child(self.transport(TransportMetrics::HERO, true, cx))
+                                .child(TransportOverflow::new(
+                                    "transport-overflow",
+                                    ACTION,
+                                    ACTION_GLYPH,
+                                )),
+                        )
                         .child(self.volume_control(true, cx)),
                 )
             })
@@ -240,6 +274,7 @@ impl NowPlaying {
     fn title_block(
         &self,
         track: &api::TrackInfo,
+        swap: &SwapFrame,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -258,18 +293,33 @@ impl NowPlaying {
             .max_w(rems(COLUMN))
             .items_center()
             .gap_1()
-            .child(
-                NowPlayingMeta::new("sheet", track)
-                    .layout(MetaLayout::Hero)
-                    .origin(playing_from(cx))
-                    .on_before_navigate(close_sheet),
-            )
+            .child({
+                let origin = playing_from(cx);
+                let meta = |id: &'static str, track: &api::TrackInfo| {
+                    NowPlayingMeta::new(id, track)
+                        .layout(MetaLayout::Hero)
+                        .origin(origin.clone())
+                        .on_before_navigate(close_sheet)
+                };
+                match swap.leaving.as_ref() {
+                    Some(old) if swap.title < 1. => crate::meta::crossfade(
+                        meta("sheet-leaving", old),
+                        meta("sheet", track),
+                        swap.title,
+                    )
+                    .w_full()
+                    .into_any_element(),
+                    _ => meta("sheet", track).into_any_element(),
+                }
+            })
             .child(div().pt_2().child(marks))
     }
 
     /// The cover itself, drawn once, travelling between the bar's slot and the hero's.
     fn flying_cover(
         &self,
+        swap: &SwapFrame,
+        open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
@@ -290,14 +340,28 @@ impl NowPlaying {
             },
         };
         let local = point(origin.x - root.origin.x, origin.y - root.origin.y);
-        let left = motion::length("sheet-cover-x", local.x, motion::SLOW, window, cx);
-        let top = motion::length("sheet-cover-y", local.y, motion::SLOW, window, cx);
-        let side = motion::length("sheet-cover-size", size, motion::SLOW, window, cx);
+        // Back to the bar as quickly as the sheet fades, out of it as slowly as the sheet grows.
+        let travel = if open { motion::SLOW } else { motion::FAST };
+        let left = motion::length("sheet-cover-x", local.x, travel, window, cx);
+        let top = motion::length("sheet-cover-y", local.y, travel, window, cx);
+        let side = motion::length("sheet-cover-size", size, travel, window, cx);
         let radius = style::to_px(style::radius_xl(), window)
             * (f32::from(side)
                 / f32::from(cover_size(store::layout(cx).player.size.scale(), cx)).max(1.))
             .clamp(0.4, 1.);
 
+        let leaving = swap
+            .leaving
+            .as_ref()
+            .filter(|_| swap.cover < 1.)
+            .map(|old| {
+                div().absolute().top_0().left_0().child(
+                    Cover::new(old.artwork.as_ref())
+                        .size(side)
+                        .rounded(radius)
+                        .hq(true),
+                )
+            });
         Some(
             div()
                 .id("sheet-cover")
@@ -306,12 +370,27 @@ impl NowPlaying {
                 .top(top)
                 .size(side)
                 .shadow_lg()
+                .children(leaving)
                 .child(
-                    Cover::new(artwork.as_ref())
-                        .size(side)
-                        .rounded(radius)
-                        .hq(true)
-                        .spot(picture.as_ref().map(Picture::spot)),
+                    div()
+                        .relative()
+                        .opacity(swap.cover)
+                        // The bar's thumbnail is already decoded, so it holds the place while the full picture fades in.
+                        .child(
+                            div().absolute().top_0().left_0().child(
+                                Cover::new(artwork.as_ref())
+                                    .size(side)
+                                    .hq(false)
+                                    .rounded(radius),
+                            ),
+                        )
+                        .child(
+                            Cover::new(artwork.as_ref())
+                                .size(side)
+                                .rounded(radius)
+                                .hq(true)
+                                .spot(picture.as_ref().map(Picture::spot)),
+                        ),
                 )
                 .with_context_menu(menus::pictured(menu, picture)),
         )

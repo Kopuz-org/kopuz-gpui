@@ -135,8 +135,7 @@ impl SearchTrigger {
 impl RenderOnce for SearchTrigger {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = focus::handle(format!("search-trigger:{}", self.id), window, cx);
-        // A click focuses the trigger and the palette hands focus back to it, so only the keyboard rings it.
-        let focused = focus.is_focused(window) && focus::keyboard(cx);
+        let focused = focus.is_focused(window);
         let field = self.size == TriggerSize::Field;
         let (ink, edge) = match field {
             true => (style::TEXT_MUTED, style::BORDER),

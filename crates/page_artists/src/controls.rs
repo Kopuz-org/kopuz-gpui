@@ -84,14 +84,12 @@ impl SortTarget for AlbumSortField {
 
 pub type Listing<T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send>>;
 
-/// Every artist, in the order `criteria` stack up to and kept to `offline`, sorted by the daemon.
+/// Every artist, in the order `criteria` stack up to, sorted by the daemon.
 pub fn artist_listing(
     criteria: &[SortCriterion<ArtistSortField>],
-    offline: Option<bool>,
 ) -> impl Fn(Arc<dyn KopuzApi>) -> Listing<ArtistPage> + 'static {
     let query = ArtistQuery {
         sort: criteria.to_vec(),
-        offline,
         ..ArtistQuery::default()
     };
     move |api| {
@@ -100,16 +98,14 @@ pub fn artist_listing(
     }
 }
 
-/// The albums billed to `artist`, in the order `criteria` stack up to and kept to `offline`, sorted by the daemon.
+/// The albums billed to `artist`, in the order `criteria` stack up to, sorted by the daemon.
 pub fn album_listing(
     artist: String,
     criteria: &[SortCriterion<AlbumSortField>],
-    offline: Option<bool>,
 ) -> impl Fn(Arc<dyn KopuzApi>) -> Listing<AlbumPage> + 'static {
     let query = AlbumQuery {
         artist_key: Some(artist),
         sort: criteria.to_vec(),
-        offline,
         ..AlbumQuery::default()
     };
     move |api| {

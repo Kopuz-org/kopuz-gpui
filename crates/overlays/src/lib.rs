@@ -32,6 +32,8 @@ const SCAN_TEXT: f32 = 0.35;
 const DISMISS_TEXT: f32 = 0.40;
 const BANNER_FILL: f32 = 0.15;
 const BANNER_EDGE: f32 = 0.20;
+// The page stays readable behind a disconnect, but not mistakable for live.
+const OFFLINE_SCRIM: f32 = 0.45;
 
 /// Drawn over the routed page, so it paints nothing until it has something to say.
 pub struct Overlays {
@@ -39,6 +41,8 @@ pub struct Overlays {
     dismissed_error: Option<String>,
     banner: Entity<ConnectionBanner>,
     network: Entity<NetworkBanner>,
+    // The dimmed page and the reconnect strip come and go together, fading rather than cutting.
+    offline_fade: motion::Fade,
     // Held, not drawn: toasts must keep arriving in compact mode, where nothing here renders.
     _toasts: Entity<Toasts>,
     _subscriptions: Vec<Subscription>,
@@ -62,6 +66,7 @@ impl Overlays {
             dismissed_error: None,
             banner,
             network,
+            offline_fade: motion::Fade::hidden(),
             _toasts: cx.new(|cx| Toasts::new(window, cx)),
             _subscriptions: subscriptions,
         }
@@ -206,11 +211,12 @@ impl Render for Overlays {
             .read(cx)
             .progress(JobKind::Scan)
             .cloned();
-        let offline = ConnectionBanner::is_offline(cx);
-        // The banner is the one place a lost daemon is said; a failed play during it says the same.
-        let error = (!offline).then(|| self.playback_error(cx)).flatten();
-        let network = !offline && self.network.read(cx).is_showing(cx);
-        let tips = match offline {
+        let error = self.playback_error(cx);
+        let lost = ConnectionBanner::is_offline(cx);
+        let dimmed = self.offline_fade.sample(lost, motion::MEDIUM, window, cx);
+        let offline = dimmed > 0.;
+        let network = !lost && self.network.read(cx).is_showing(cx);
+        let tips = match lost {
             true => None,
             false => hint::card(window, cx),
         };
@@ -229,10 +235,22 @@ impl Render for Overlays {
         v_flex()
             .absolute()
             .inset_0()
+            // The page stays where it was, dimmed, rather than being replaced by a status screen.
+            .when(offline, |layer| {
+                layer.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(style::black(OFFLINE_SCRIM * dimmed, cx)),
+                )
+            })
             .child(
                 v_flex()
                     .w_full()
-                    .when(offline, |column| column.child(self.banner.clone()))
+                    .when(offline, |column| {
+                        column.child(div().w_full().opacity(dimmed).child(self.banner.clone()))
+                    })
                     .children(network)
                     .children(scan)
                     .children(error),

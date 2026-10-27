@@ -91,8 +91,8 @@ impl Route {
     /// Where a route that is no longer a place now lands, so an old link never reaches a 404.
     pub fn redirect(self) -> Route {
         match self {
-            // The four listings are facets of one library now, and most-played is a sort of it.
-            Route::Favorites | Route::Activity => Route::Library,
+            // The listings are facets of one library now, and most-played is a sort of it.
+            Route::Activity => Route::Library,
             Route::Albums | Route::Artists | Route::Playlists => Route::Library,
             // Search and Discover are one destination; two keys would cache two of it.
             Route::Search => Route::Discover,
@@ -105,7 +105,6 @@ impl Route {
     /// What a redirected route was asking for, for the view that has to honour it instead.
     pub fn intent(&self) -> Option<&'static str> {
         match self {
-            Route::Favorites => Some("favorites"),
             Route::Activity => Some("activity"),
             Route::Downloader => Some("downloads"),
             _ => None,
@@ -139,8 +138,8 @@ impl Route {
             | Route::LibraryView(_)
             | Route::Albums
             | Route::Album(_)
-            | Route::Artists
-            | Route::Favorites => "library",
+            | Route::Artists => "library",
+            Route::Favorites => "favorites",
             Route::Artist(_) => match artists_remote {
                 true => "discover",
                 false => "library",
@@ -227,11 +226,6 @@ impl Navigator {
         self.intent.take()
     }
 
-    /// The destination the bar lights: an artist page stays under whichever one opened it.
-    pub fn destination(&self, artists_remote: bool) -> Option<&'static str> {
-        lit(&self.current, &self.back, artists_remote)
-    }
-
     pub fn can_go_back(&self) -> bool {
         !self.back.is_empty()
     }
@@ -301,49 +295,15 @@ impl Navigator {
     }
 }
 
-/// An artist is reached from the library and from discover alike, so it inherits the page before it.
-fn lit(current: &Route, back: &[Route], artists_remote: bool) -> Option<&'static str> {
-    if !matches!(current, Route::Artist(_)) {
-        return current.destination_of(artists_remote);
-    }
-    match back
-        .iter()
-        .rev()
-        .find(|route| !matches!(route, Route::Artist(_)))
-    {
-        Some(opener) => opener.destination_of(artists_remote),
-        None => current.destination_of(artists_remote),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout::DESTINATIONS;
 
     #[test]
-    fn an_artist_stays_under_the_destination_that_opened_it() {
-        let artist = Route::Artist(String::from("lib:1"));
-        let related = Route::Artist(String::from("lib:2"));
-
-        assert_eq!(lit(&artist, &[Route::Library], true), Some("library"));
-        assert_eq!(
-            lit(&related, &[Route::Discover, artist.clone()], false),
-            Some("discover")
-        );
-        assert_eq!(lit(&artist, &[], true), Some("discover"));
-        assert_eq!(lit(&Route::Radio, &[Route::Library], true), Some("radio"));
-    }
-
-    #[test]
     fn a_route_that_is_no_longer_a_place_lands_somewhere() {
         // Most-played is an order over the library, not a page of its own.
-        for route in [
-            Route::Favorites,
-            Route::Activity,
-            Route::Albums,
-            Route::Artists,
-        ] {
+        for route in [Route::Activity, Route::Albums, Route::Artists] {
             assert_eq!(route.redirect(), Route::Library);
         }
         assert_eq!(Route::Playlists.redirect(), Route::Library);
@@ -353,14 +313,21 @@ mod tests {
 
     #[test]
     fn a_route_that_is_still_a_place_is_left_alone() {
-        for route in [Route::Home, Route::Library, Route::Discover, Route::Radio] {
+        for route in [
+            Route::Home,
+            Route::Library,
+            Route::Favorites,
+            Route::Discover,
+            Route::Radio,
+        ] {
             assert_eq!(route.clone().redirect(), route);
         }
     }
 
     #[test]
     fn a_redirect_says_what_it_was_after() {
-        assert_eq!(Route::Favorites.intent(), Some("favorites"));
+        assert_eq!(Route::Activity.intent(), Some("activity"));
+        assert_eq!(Route::Favorites.intent(), None);
         assert_eq!(Route::Library.intent(), None);
     }
 
@@ -370,7 +337,7 @@ mod tests {
             let route = Route::from_name(name).expect("a name the smoke script uses");
             assert!(matches!(
                 route.redirect(),
-                Route::Home | Route::Library | Route::Discover | Route::Radio
+                Route::Home | Route::Library | Route::Favorites | Route::Discover | Route::Radio
             ));
         }
     }
@@ -384,12 +351,10 @@ mod tests {
 
     #[test]
     fn a_destination_lights_up_from_its_own_route() {
-        // Favorites is the exception: it is a filter on the library, so it lights the library.
-        for name in DESTINATIONS.iter().filter(|name| **name != "favorites") {
+        for name in DESTINATIONS {
             let route = Route::destination(name).expect("a destination route");
             assert_eq!(route.destination_of(false), Some(*name));
         }
-        assert_eq!(Route::Favorites.destination_of(false), Some("library"));
     }
 
     /// An artist lights the destination the page actually opened under, which is what the source presents.
@@ -426,6 +391,7 @@ mod tests {
             Route::LibraryView("f=albums".into()).key()
         );
         assert_ne!(Route::Library.key(), Route::Albums.key());
+        assert_ne!(Route::Library.key(), Route::Favorites.key());
     }
 
     #[test]
@@ -448,11 +414,8 @@ mod tests {
     }
 
     #[test]
-    fn a_redirected_route_never_becomes_the_destination_it_lights() {
-        // Favorites lights Library and lands on it, so the bar and the page agree.
-        assert_eq!(
-            Route::Favorites.clone().redirect().destination_of(false),
-            Route::Favorites.destination_of(false)
-        );
+    fn favorites_is_a_place_of_its_own() {
+        assert_eq!(Route::Favorites.clone().redirect(), Route::Favorites);
+        assert_eq!(Route::Favorites.destination_of(false), Some("favorites"));
     }
 }

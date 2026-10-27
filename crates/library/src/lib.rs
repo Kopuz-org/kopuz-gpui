@@ -123,9 +123,11 @@ impl<T> Deref for CatalogWindow<T> {
     }
 }
 
-/// The library page.
+/// The library page, or the Favorites page: the same listing held to liked tracks.
 pub struct Library {
     filters: Filters,
+    /// The Favorites page: tracks only, liked only, and none of it written to the library's route.
+    liked: bool,
     // What the route last said, so adopting a route change cannot fight the page's own edit.
     encoded: String,
     columns: Vec<Column>,
@@ -137,9 +139,9 @@ pub struct Library {
 
     search: Entity<InputState>,
     focus: FocusHandle,
-    // The tracks table's scroller; each grid facet has its own, so switching back lands where it was left.
     scroll: UniformListScrollHandle,
-    grids: [components::TileGrid; 3],
+    // The tiles share the table's scroller, so a jump lands the same index in either.
+    grid: components::TileGrid,
 
     tracks: Entity<Query<TrackPage>>,
     albums: Entity<Query<CatalogWindow<AlbumPage>>>,
@@ -167,9 +169,30 @@ pub struct Library {
     type_ahead: String,
     type_ahead_at: Option<Instant>,
 
+    // The last frame's reads of the queries and the source, which a frozen page keeps drawing.
+    shared: Shared,
+    frozen: bool,
+
     _filter_delay: Option<Task<()>>,
     _resolve: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What a frame reads outside the page's own derived state.
+#[derive(Clone, Default)]
+struct Shared {
+    stale: bool,
+    settled: bool,
+    failure: Option<api::ApiError>,
+    active: states::Active,
+}
+
+impl store::Freeze for Library {
+    fn freeze(&mut self, _: &mut Context<Self>) {
+        self.frozen = true;
+        self._subscriptions.clear();
+        self._filter_delay = None;
+    }
 }
 
 impl Focusable for Library {
@@ -180,8 +203,23 @@ impl Focusable for Library {
 
 impl Library {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let opening = opening_view(cx);
-        let filters = Filters::decode(&opening);
+        Self::build(false, window, cx)
+    }
+
+    /// The Favorites page.
+    pub fn favorites(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(true, window, cx)
+    }
+
+    fn build(liked: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let opening = match liked {
+            true => String::new(),
+            false => opening_view(cx),
+        };
+        let filters = match liked {
+            true => Filters::default().held_to_liked(),
+            false => Filters::decode(&opening),
+        };
         let search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t("library_filter_placeholder"))
@@ -267,8 +305,10 @@ impl Library {
             }),
         ];
 
+        let scroll = UniformListScrollHandle::new();
         let mut page = Self {
             filters,
+            liked,
             encoded: opening,
             columns: Vec::new(),
             sort: Sort::default(),
@@ -278,12 +318,8 @@ impl Library {
             tile: TileSize::default(),
             search,
             focus: components::focus::stop_handle(cx),
-            grids: [
-                components::TileGrid::new("library-playlists"),
-                components::TileGrid::new("library-albums"),
-                components::TileGrid::new("library-artists"),
-            ],
-            scroll: UniformListScrollHandle::new(),
+            grid: components::TileGrid::new("library-grid").sharing(scroll.clone()),
+            scroll,
             tracks,
             albums,
             artists,
@@ -304,14 +340,30 @@ impl Library {
             selection: components::selection::Selection::new(),
             type_ahead: String::new(),
             type_ahead_at: None,
+            shared: Shared::default(),
+            frozen: false,
             _filter_delay: None,
             _resolve: None,
             _subscriptions: subscriptions,
         };
         page.read_layout(cx);
-        page.adopt_intent(cx);
+        if !liked {
+            page.adopt_intent(cx);
+        }
         page.refetch(cx);
         page
+    }
+
+    /// The page's title.
+    pub(crate) fn title(&self) -> SharedString {
+        match self.liked {
+            true => t("favorites"),
+            false => t("your_library"),
+        }
+    }
+
+    pub(crate) fn is_liked(&self) -> bool {
+        self.liked
     }
 
     /// How this facet was left: its columns, its order, its density.
@@ -340,15 +392,10 @@ impl Library {
         }
     }
 
-    /// `Route::Favorites` and `Route::Activity` are no longer places; they arrive as an intent.
+    /// `Route::Activity` is no longer a place; it arrives as an intent.
     fn adopt_intent(&mut self, cx: &mut Context<Self>) {
         let intent = Navigator::global(cx).update(cx, |navigator, _| navigator.take_intent());
         match intent {
-            Some("favorites") => {
-                self.filters.facet = Facet::Tracks;
-                self.filters.favorites = true;
-                self.read_layout(cx);
-            }
             // The most-played page was a listing of the library, which is a sort, not a place.
             Some("activity") => {
                 self.filters.facet = Facet::Tracks;
@@ -376,7 +423,7 @@ impl Library {
     /// Back, forward, or a command that named a view: take what the route says and show it.
     fn adopt_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let route = Navigator::global(cx).read(cx).current().clone();
-        if !matches!(route, Route::Library | Route::LibraryView(_)) {
+        if self.liked || !matches!(route, Route::Library | Route::LibraryView(_)) {
             return;
         }
         self.adopt_intent(cx);
@@ -403,6 +450,10 @@ impl Library {
 
     /// Put the current view in the route, so back, forward and a restart all land back on it.
     fn publish(&mut self, push: bool, cx: &mut Context<Self>) {
+        // Favorites has a route of its own; its search must not become the library's view.
+        if self.liked {
+            return;
+        }
         let encoded = self.filters.encode();
         if encoded == self.encoded {
             return;
@@ -421,14 +472,19 @@ impl Library {
 
     /// Change the filter set: a chip or a facet is a place to come back to, a keystroke is not.
     pub(crate) fn set_filters(&mut self, filters: Filters, push: bool, cx: &mut Context<Self>) {
+        let filters = match self.liked {
+            true => filters.held_to_liked(),
+            false => filters,
+        };
         if filters == self.filters {
             return;
         }
-        let left = self.filters.facet;
+        let facet_changed = filters.facet != self.filters.facet;
         self.filters = filters;
         self.selection.clear();
-        if left != self.filters.facet {
+        if facet_changed {
             self.read_layout(cx);
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.publish(push, cx);
         self.refetch(cx);
@@ -825,24 +881,11 @@ impl Library {
 
     /// Put `index` on screen, in whichever unit the facet virtualizes by.
     pub(crate) fn jump_to(&self, index: usize) {
-        let facet = self.filters.facet;
-        let (scroll, band) = match facet.is_grid() {
-            true if self.mode == ViewMode::Grid => {
-                (self.tiles().scroll(), index / self.tiles().columns())
-            }
-            true => (self.tiles().scroll(), index),
-            false => (&self.scroll, index),
+        let band = match self.filters.facet.is_grid() && self.mode == ViewMode::Grid {
+            true => index / self.grid.columns(),
+            false => index,
         };
-        scroll.scroll_to_item(band, ScrollStrategy::Top);
-    }
-
-    /// The grid the current facet draws; Tracks, a table, never asks for one.
-    pub(crate) fn tiles(&self) -> &components::TileGrid {
-        match self.filters.facet {
-            Facet::Playlists | Facet::Tracks => &self.grids[0],
-            Facet::Albums => &self.grids[1],
-            Facet::Artists => &self.grids[2],
-        }
+        self.scroll.scroll_to_item(band, ScrollStrategy::Top);
     }
 
     fn move_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -876,6 +919,9 @@ impl Library {
     }
 
     fn cycle_facet(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.liked {
+            return;
+        }
         let at = Facet::ALL
             .iter()
             .position(|facet| *facet == self.filters.facet)
@@ -911,7 +957,15 @@ fn window_item<T>(items: &[T], offset: usize, index: usize) -> Option<&T> {
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timing = profile::render("library");
-        let dimmed = self.stale(cx);
+        if !self.frozen {
+            self.shared = Shared {
+                stale: self.stale(cx),
+                settled: self.settled(cx),
+                failure: self.failure(cx),
+                active: states::Active::read(cx),
+            };
+        }
+        let dimmed = self.shared.stale;
         let chrome = self.chrome(window, cx);
         let body = self.body(window, cx);
         let bar = self.selection_bar(cx);
@@ -954,7 +1008,7 @@ impl Library {
             Facet::Tracks => self.rows.is_empty(),
             _ => self.tiles.is_empty(),
         };
-        if let Some(error) = self.failure(cx)
+        if let Some(error) = self.shared.failure.clone()
             && empty
         {
             let page = cx.entity().downgrade();
@@ -964,8 +1018,11 @@ impl Library {
             .into_any_element();
         }
         if self.total() == 0 {
-            if !self.settled(cx) {
+            if !self.shared.settled {
                 return self.skeleton_body(cx);
+            }
+            if self.liked && self.filters == Filters::default().held_to_liked() {
+                return states::no_favorites().into_any_element();
             }
             if self.filters.is_narrowed() {
                 let page = cx.entity().downgrade();
@@ -980,7 +1037,8 @@ impl Library {
                 })
                 .into_any_element();
             }
-            return states::empty_library(self.filters.facet, cx).into_any_element();
+            return states::empty_library(self.filters.facet, &self.shared.active)
+                .into_any_element();
         }
         match self.filters.facet {
             Facet::Tracks => self.table(window, cx),
@@ -1002,8 +1060,8 @@ impl Library {
                 .gap_6()
                 .children((0..3).map(|_| {
                     skeleton::band(
-                        self.tiles().columns(),
-                        self.tiles().tile_width(px(self.tile.width())),
+                        self.grid.columns(),
+                        px(self.tile.width()),
                         facet.round_tiles(),
                         cx,
                     )

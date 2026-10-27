@@ -206,8 +206,8 @@ pub fn stop(
         })
 }
 
-/// A hover-only affordance fades out rather than going invisible: `Div::paint` drops a popup it hides.
-pub const RESTING: f32 = 0.;
+/// A hover-only affordance rests here rather than vanishing: `Div::paint` drops a popup it hides.
+pub const RESTING: f32 = 0.4;
 
 /// What a dots button or a hover glyph is drawn at, revealed by hover *or* focus.
 pub fn reveal(shown: bool) -> f32 {

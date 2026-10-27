@@ -2,7 +2,7 @@
 
 use api::{AlbumInfo, ArtistInfo, PlaylistInfo};
 use components::format::t_with;
-use components::{GridMode, JumpRail, TileRow, rail_letter};
+use components::{Frame, GridMode, JumpRail, TileRow, rail_letter};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, IntoElement, Pixels, SharedString, Window, px,
 };
@@ -133,14 +133,12 @@ impl Library {
             ViewMode::Table => GridMode::Rows,
         };
         let rail = self.jump_rail(cx);
-        self.tiles()
+        self.grid
             .bands(
                 self.total(),
                 px(self.tile.width()),
                 mode,
-                move |this: &mut Library, index, width, _, cx| {
-                    this.cell(index, width, mode, facet, cx)
-                },
+                move |this: &mut Library, index, _, cx| this.cell(index, mode, facet, cx),
             )
             .visit(|this: &mut Library, shown, window, cx| this.ensure_window(&shown, window, cx))
             .rail(rail)
@@ -151,12 +149,12 @@ impl Library {
     fn cell(
         &mut self,
         index: usize,
-        width: Pixels,
         mode: GridMode,
         facet: Facet,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         profile::elements::built();
+        let width = px(self.tile.width());
         let Some(tile) = self.tile_at(index).cloned() else {
             return match mode {
                 GridMode::Tiles => {
@@ -186,10 +184,10 @@ impl Library {
         components::Tile::new(tile.id.clone(), tile.title.clone())
             .subtitle(tile.subtitle.clone())
             .artwork(tile.artwork.as_ref())
-            .size(width)
+            .size(width - px(32.))
             .round(facet.round_tiles())
-            .monogram(facet.round_tiles())
             .placeholder(facet.placeholder())
+            .frame(Frame::Card)
             .playing(tile.playing)
             .selected(self.selection.contains(&tile.id))
             .cursor(self.selection.cursor() == Some(index))

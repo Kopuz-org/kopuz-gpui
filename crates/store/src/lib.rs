@@ -11,6 +11,7 @@ mod config;
 mod downloads;
 mod favorites;
 mod for_you;
+mod freeze;
 mod invalidation;
 mod jobs;
 pub mod layout;
@@ -33,7 +34,7 @@ mod target;
 
 use gpui_kit::{App, AppContext as _, Entity, Global};
 
-pub use artwork::{ArtworkBytes, ArtworkKey, Residents, artwork_source};
+pub use artwork::{Arrival, ArtworkBytes, ArtworkKey, Residents, artwork_source};
 pub use artwork_edit::{content_type_for, pick_and_upload, pick_image, remove_artwork};
 pub use backdrop::blurred_backdrop;
 pub use catalog_cache::{Cached, CatalogCache};
@@ -42,12 +43,13 @@ pub use config::{ConfigModel, lock_cause};
 pub use downloads::{BatchFinished, DownloadItem, DownloadsModel, ItemState, Offline};
 pub use favorites::FavoritesModel;
 pub use for_you::{ForYouModel, ForYouState};
+pub use freeze::Freeze;
 pub use invalidation::{Invalidation, TablesChanged};
 pub use jobs::{Finished, JobEvent, JobsModel, kind_key, kind_label};
 pub use layout::{Layout, LayoutModel};
 pub use link::{Link, api};
 pub use nav::{Navigator, Route};
-pub use notices::{DAEMON_GONE, Notice, Notices, Record, Undo};
+pub use notices::{DAEMON_GONE, Notice, Notices, Record, Retracted, Undo};
 pub use opener::{
     BATCH_METADATA, FOLDER_PICKER, Opener, RENAME, Rename, SHORTCUTS, TRACK_METADATA, URL_DOWNLOAD,
 };
@@ -57,14 +59,15 @@ pub use picture::{PictureError, Pictured, copy_picture, extension, file_name, sa
 pub use player::{PlayerModel, Playhead};
 pub use playing::Playing;
 pub use playlists::PlaylistsModel;
-pub use query::Query;
+pub use query::{FirstRead, Query};
 pub use queue::{QueueModel, QueueSummary};
 pub use settings_filter::SettingsFilter;
 pub use setup::{Decision, SetupModel};
 pub use signin::{
-    browser as browser_sign_in, is_waiting_for_browser, register_password_form, start_sign_in,
+    SignInWait, browser as browser_sign_in, register_password_form, register_session_chooser,
+    sign_in_again, sign_in_wait, start_sign_in,
 };
-pub use sources::{NetworkNotice, SourceStatus, SourcesModel};
+pub use sources::{NetworkNotice, SourceStatus, SourcesModel, SwitchStarted};
 pub use target::{Kind, RowEdit, RowScope, Target, TrackActions};
 
 /// `cx.notify()`, counted: a shared model's notify dirties every ancestor, so the profiler wants it.

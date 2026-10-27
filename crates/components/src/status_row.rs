@@ -9,7 +9,7 @@ use gpui_kit::{
     Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
 };
 
-use crate::{Keycap, icons, style};
+use crate::{Keycap, focus, icons, style};
 
 /// What a status row's glyph is drawn at.
 const GLYPH: Pixels = gpui_kit::px(13.);
@@ -261,7 +261,10 @@ impl RenderOnce for CommandRow {
                     .gap_3()
                     .items_center()
                     .rounded(style::radius_lg())
-                    .when(chosen, |row| row.bg(style::accent(CHOSEN, cx)))
+                    .when(chosen, |row| {
+                        row.bg(style::accent(CHOSEN, cx))
+                            .child(focus::ring(style::radius_lg(), cx))
+                    })
                     .child(
                         icons::icon(self.icon)
                             .with_size(style::text_11())
@@ -288,8 +291,6 @@ impl RenderOnce for CommandRow {
                                     .min_w_0()
                                     .max_w(SUBTITLE)
                                     .text_xs()
-                                    // GPUI aligns text by its line box bottom, so this lands the subtitle on the title's baseline.
-                                    .line_height(gpui_kit::relative(1.8))
                                     .truncate()
                                     .text_color(style::slate_500(cx))
                                     .child(subtitle)

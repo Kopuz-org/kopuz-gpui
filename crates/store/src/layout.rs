@@ -221,7 +221,7 @@ impl Default for Nav {
 }
 
 /// The destinations the bar shows until someone asks for more; the rest start hidden.
-pub const PRIMARY: &[&str] = &["home", "library", "discover", "radio"];
+pub const PRIMARY: &[&str] = &["home", "library", "discover", "radio", "favorites"];
 
 /// The destinations a nav bar can hold, in their designed order.
 pub const DESTINATIONS: &[&str] = &[
@@ -597,10 +597,8 @@ impl Default for Home {
 
 /// The home shelves, in their designed order.
 pub const SHELVES: &[&str] = &[
-    "hero",
     "for_you",
     "jump_back_in",
-    "listen_now",
     "recently_added",
     "made_for_you",
     "top_artists",
@@ -624,7 +622,7 @@ impl Ordered for Home {
     }
 }
 
-/// Home while the active source has a catalog of its own: its feed leads, and the library shelves it repeats start hidden.
+/// Home while the active source has a catalog of its own: For you leads, then its feed, and the library shelves it repeats start hidden.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CatalogHome {
@@ -650,9 +648,9 @@ impl Default for CatalogHome {
 
 /// The shelves a catalog Home can draw, in their designed order.
 pub const CATALOG_SHELVES: &[&str] = &[
+    "for_you",
     "catalog",
     "your_playlists",
-    "for_you",
     "jump_back_in",
     "recently_added",
     "made_for_you",
@@ -661,7 +659,7 @@ pub const CATALOG_SHELVES: &[&str] = &[
 ];
 
 /// What a catalog Home shows before anyone arranges it.
-const CATALOG_SHOWN: &[&str] = &["catalog", "your_playlists"];
+const CATALOG_SHOWN: &[&str] = &["for_you", "catalog", "your_playlists"];
 
 impl Ordered for CatalogHome {
     const KNOWN: &'static [&'static str] = CATALOG_SHELVES;
@@ -1151,9 +1149,9 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_home_opens_on_the_feed_and_playlists() {
+    fn the_catalog_home_opens_on_for_you_then_the_feed_and_playlists() {
         let home = CatalogHome::default();
-        assert_eq!(home.visible(), &["catalog", "your_playlists"]);
+        assert_eq!(home.visible(), &["for_you", "catalog", "your_playlists"]);
         assert_eq!(home.order.len(), CATALOG_SHELVES.len());
     }
 
@@ -1199,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_ships_holding_the_four_destinations() {
+    fn the_bar_ships_holding_the_primary_destinations() {
         assert_eq!(Nav::default().visible(), PRIMARY);
     }
 
@@ -1209,7 +1207,14 @@ mod tests {
         nav.hidden.retain(|name| name != "playlists");
         assert_eq!(
             nav.visible(),
-            &["home", "library", "discover", "radio", "playlists"]
+            &[
+                "home",
+                "library",
+                "discover",
+                "radio",
+                "playlists",
+                "favorites"
+            ]
         );
     }
 
@@ -1219,14 +1224,20 @@ mod tests {
         nav.order.swap(0, 1);
         let text = toml::to_string_pretty(&nav).expect("serialise");
         let back: Nav = toml::from_str(&text).expect("deserialise");
-        assert_eq!(back.visible(), &["library", "home", "discover", "radio"]);
+        assert_eq!(
+            back.visible(),
+            &["library", "home", "discover", "radio", "favorites"]
+        );
     }
 
     #[test]
     fn moving_a_destination_changes_what_the_bar_draws() {
         let mut nav = Nav::default();
         nav.step("library", -1);
-        assert_eq!(nav.visible(), &["library", "home", "discover", "radio"]);
+        assert_eq!(
+            nav.visible(),
+            &["library", "home", "discover", "radio", "favorites"]
+        );
     }
 
     #[test]
@@ -1264,12 +1275,15 @@ mod tests {
     fn moving_a_shelf_changes_what_the_page_draws() {
         let mut home = Home::default();
         home.step("jump_back_in", -1);
-        assert_eq!(&home.visible()[1..3], &["jump_back_in", "for_you"]);
+        assert_eq!(&home.visible()[..2], &["jump_back_in", "for_you"]);
     }
 
     #[test]
-    fn the_hero_and_then_for_you_lead_a_fresh_home() {
-        assert_eq!(&Home::default().visible()[..2], &["hero", "for_you"]);
+    fn for_you_leads_a_fresh_home() {
+        assert_eq!(
+            &Home::default().visible()[..2],
+            &["for_you", "jump_back_in"]
+        );
     }
 
     fn saved(names: &[&str]) -> Home {
@@ -1295,9 +1309,7 @@ mod tests {
         assert_eq!(
             home.visible(),
             &[
-                "listen_now",
                 "recently_added",
-                "hero",
                 "for_you",
                 "jump_back_in",
                 "made_for_you",
@@ -1315,9 +1327,7 @@ mod tests {
         assert_eq!(
             home.order,
             [
-                "listen_now",
                 "recently_added",
-                "hero",
                 "for_you",
                 "jump_back_in",
                 "made_for_you",
@@ -1334,7 +1344,7 @@ mod tests {
         home.hidden.push("jump_back_in".into());
         let visible = home.visible();
         assert!(!visible.contains(&"jump_back_in"));
-        assert_eq!(&visible[1..4], &["recently_added", "hero", "for_you"]);
+        assert_eq!(&visible[..2], &["recently_added", "for_you"]);
         assert_eq!(visible.last(), Some(&"recently_played"));
     }
 

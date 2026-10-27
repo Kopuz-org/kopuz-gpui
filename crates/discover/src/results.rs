@@ -70,7 +70,6 @@ fn artist_card(key: &String, name: &SharedString, playing: &Playing) -> AnyEleme
         name.clone(),
     )
     .placeholder(icons::MIC)
-    .monogram(true)
     .size(ARTIST_TILE)
     .round(true)
     .playing(playing.is_artist(key))

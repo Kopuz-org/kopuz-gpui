@@ -3,7 +3,6 @@
 mod cards;
 mod data;
 mod for_you;
-mod hero;
 mod ranked;
 mod resume;
 mod settings;
@@ -16,7 +15,7 @@ use std::rc::Rc;
 
 use api::{AlbumPage, ArtistPage, Page, StatsView, Table, TrackFilter, TrackPage, TrackSort};
 use components::format::t;
-use components::{EmptyState, PageHeader, icons};
+use components::{EmptyState, PageHeader, TitleSize, icons};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -25,7 +24,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, Subscription, Window,
 };
 use store::layout::Ordered as _;
-use store::{DownloadsModel, ForYouModel, ForYouState, PlaylistsModel, Query, SourcesModel};
+use store::{DownloadsModel, ForYouModel, PlaylistsModel, Query, SourcesModel};
 
 use data::{RECENT_TRACKS_WINDOW, RECENTLY_ADDED_WINDOW, Shelf};
 
@@ -44,6 +43,31 @@ pub fn register_catalog(
     cx.set_global(CatalogBuilder(Rc::new(build)));
 }
 
+/// What the page draws from shared models, read each frame until the page is frozen.
+#[derive(Clone, Default)]
+pub(crate) struct Shared {
+    resume: Option<resume::Resume>,
+    pub(crate) now: cards::Now,
+    pub(crate) for_you: for_you::Status,
+    offline: bool,
+    catalog: bool,
+    settled: bool,
+}
+
+impl Shared {
+    fn read(home: &Home, cx: &App) -> Self {
+        let sources = SourcesModel::global(cx).read(cx);
+        Self {
+            resume: resume::Resume::read(cx),
+            now: cards::Now::read(cx),
+            for_you: for_you::Status::read(cx),
+            offline: sources.offline_reads(),
+            catalog: sources.has_catalog(),
+            settled: home.albums.read(cx).is_settled(),
+        }
+    }
+}
+
 /// One row of the page, top to bottom.
 enum Drawn {
     Catalog,
@@ -60,15 +84,27 @@ pub struct Home {
     played: Entity<Query<TrackPage>>,
     genre: Entity<Query<Option<String>>>,
     shelves: Vec<Shelf>,
-    // The featured album's tracks, which the hero's heart favorites as one.
-    hero_tracks: Option<(String, Entity<Query<TrackPage>>)>,
     // One scroller per shelf, kept across rebuilds so new data does not throw a row back to its start.
     scroll: HashMap<&'static str, ScrollHandle>,
     page: ScrollHandle,
     // The catalog section, and the source and page it was built for.
     catalog: Option<(String, AnyView)>,
     seed: u64,
+    // The For you row's fade over its placeholder, kept here so a revisit finds it already in.
+    for_you: components::motion::Fade,
+    // The last mix drawn, for the row to fade out once a refresh lets it go.
+    for_you_last: Rc<[data::Tile]>,
+    // The last frame's reads of shared models, which a frozen page keeps drawing.
+    shared: Shared,
+    frozen: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+impl store::Freeze for Home {
+    fn freeze(&mut self, _: &mut Context<Self>) {
+        self.frozen = true;
+        self._subscriptions.clear();
+    }
 }
 
 impl Home {
@@ -158,7 +194,6 @@ impl Home {
             played,
             genre,
             shelves: Vec::new(),
-            hero_tracks: None,
             scroll: store::layout::SHELVES
                 .iter()
                 .map(|name| (*name, ScrollHandle::default()))
@@ -166,6 +201,10 @@ impl Home {
             page: ScrollHandle::default(),
             catalog: None,
             seed: seed(),
+            for_you: components::motion::Fade::hidden(),
+            for_you_last: Rc::from([]),
+            shared: Shared::default(),
+            frozen: false,
             _subscriptions: subscriptions,
         }
     }
@@ -183,10 +222,7 @@ impl Home {
             });
         }
         let for_you = ForYouModel::global(cx);
-        let for_you = match for_you.read(cx).state() {
-            ForYouState::Mix(tracks) => tracks.as_slice(),
-            _ => &[],
-        };
+        let for_you = for_you.read(cx).shown_mix().unwrap_or(&[]);
         self.shelves = data::build(data::Inputs {
             albums: self.albums.read(cx).value(),
             recently_added: self.recently_added.read(cx).value(),
@@ -203,47 +239,21 @@ impl Home {
             for_you,
             seed: self.seed,
         });
-        self.follow_hero(cx);
-        cx.notify();
-    }
-
-    /// Keep the featured album's tracks loaded, asking again only when the album changes.
-    fn follow_hero(&mut self, cx: &mut Context<Self>) {
-        let featured = self
+        if let Some(mix) = self
             .shelves
             .iter()
-            .find(|shelf| shelf.name == "hero")
-            .and_then(|shelf| shelf.tiles.first())
-            .and_then(|tile| match &tile.play {
-                data::Play::Album(id) => Some(id.clone()),
-                _ => None,
-            });
-        if self.hero_tracks.as_ref().map(|(id, _)| id) == featured.as_ref() {
-            return;
+            .find(|shelf| shelf.name == "for_you" && !shelf.tiles.is_empty())
+        {
+            self.for_you_last = mix.tiles.clone();
         }
-        self.hero_tracks = featured.map(|id| {
-            let album = id.clone();
-            let query = cx.new(|cx| {
-                Query::new(
-                    &[Table::Tracks],
-                    move |client| {
-                        let album = album.clone();
-                        async move { client.album_tracks(album, store::all()).await }
-                    },
-                    cx,
-                )
-            });
-            (id, query)
-        });
+        cx.notify();
     }
 
     /// The rows the layout asks for, in its order, skipping the shelves with nothing in them.
     fn drawn(&self, cx: &Context<Self>) -> Vec<Drawn> {
-        let sources = SourcesModel::global(cx).read(cx);
         // The mix is radio from the source, which offline mode never reaches.
-        let for_you =
-            ForYouModel::global(cx).read(cx).state().is_shown() && !sources.offline_reads();
-        let catalog = sources.has_catalog();
+        let for_you = self.shared.for_you.shown && !self.shared.offline;
+        let catalog = self.shared.catalog;
         let layout = store::layout(cx);
         let names = match catalog {
             true => layout.catalog_home.visible(),
@@ -270,6 +280,9 @@ impl Home {
 
     /// The source's own feed, built once per source and first page.
     fn catalog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
+        if self.frozen {
+            return self.catalog.as_ref().map(|(_, view)| view.clone());
+        }
         let build = cx.try_global::<CatalogBuilder>()?.0.clone();
         let sources = SourcesModel::global(cx).read(cx);
         let source = sources.active()?.id.clone();
@@ -294,7 +307,11 @@ impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timing = profile::render("home");
         components::scroll::smooth("home-scroll", &self.page, window, cx);
-        let banner = resume::banner(cx);
+        if !self.frozen {
+            self.shared = Shared::read(self, cx);
+        }
+        let shared = self.shared.clone();
+        let banner = shared.resume.as_ref().map(resume::banner);
         let drawn = self.drawn(cx);
         let asks = drawn.iter().any(
             |drawn| matches!(drawn, Drawn::Shelf(index) if self.shelves[*index].name == "for_you"),
@@ -317,25 +334,26 @@ impl Render for Home {
             // A ranking is a list and a shelf is a row; `Form` is what says which a name gets.
             rows.push(match shelf.form {
                 data::Form::Ranked => ranked::ranked(shelf, cx),
-                data::Form::Hero => {
-                    let tracks = self
-                        .hero_tracks
-                        .as_ref()
-                        .and_then(|(_, query)| query.read(cx).value());
-                    hero::hero(&shelf.tiles[0], tracks, window, cx)
-                }
-                _ if shelf.name == "for_you" => for_you::row(shelf, &handle, cx),
-                _ => shelf::shelf(shelf, &handle),
+                _ if shelf.name == "for_you" => for_you::row(
+                    shelf,
+                    &shared,
+                    &self.for_you_last,
+                    &handle,
+                    &mut self.for_you,
+                    window,
+                    cx,
+                ),
+                _ => shelf::shelf(shelf, &handle, &shared.now),
             });
         }
         // Asked only once the row is on screen, and outside the frame being drawn.
-        let model = ForYouModel::global(cx);
-        if asks && *model.read(cx).state() == ForYouState::Idle {
+        if asks && !self.frozen && shared.for_you.idle {
+            let model = ForYouModel::global(cx);
             cx.defer(move |cx| model.update(cx, |model, cx| model.ensure(cx)));
         }
         // Nothing to show is only worth saying once the library has actually answered.
-        let settled = rows.is_empty() && self.albums.read(cx).is_settled();
-        let offline = SourcesModel::global(cx).read(cx).offline_reads();
+        let settled = rows.is_empty() && shared.settled;
+        let offline = shared.offline;
         // The queue to resume is not a library, so offline it does not hide that nothing else plays.
         let bare = settled && (offline || banner.is_none());
         v_flex()
@@ -343,8 +361,7 @@ impl Render for Home {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.page)
-            .px(components::style::page_inset())
-            .pt_8()
+            .p_8()
             .pb_32()
             .gap_12()
             .child(heading(cx))
@@ -364,9 +381,12 @@ impl Render for Home {
     }
 }
 
-/// "Home", titled like every page; its shelves are arranged in Settings → Interface.
+/// `text-4xl font-black` "Home"; its shelves are arranged in Settings → Interface.
 fn heading(_: &App) -> AnyElement {
-    PageHeader::new(t("home")).flush().into_any_element()
+    PageHeader::new(t("home"))
+        .size(TitleSize::Display)
+        .flush()
+        .into_any_element()
 }
 
 /// How many of the most-played tracks are resolved to name their artists.

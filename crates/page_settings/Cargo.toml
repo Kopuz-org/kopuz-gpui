@@ -1,10 +1,10 @@
 [package]
 name = "page_settings"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = false
 
 [lints]
 workspace = true
@@ -16,7 +16,7 @@ i18n = { workspace = true }
 link = { workspace = true }
 store = { workspace = true }
 theme = { workspace = true }
-components = { workspace = true }
+components = { path = "../components" }
 gpui-kit = { workspace = true }
 tracing = { workspace = true }
 settings_appearance = { path = "../settings_appearance" }

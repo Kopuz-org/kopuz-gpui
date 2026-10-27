@@ -109,7 +109,6 @@ impl RenderOnce for DockPanel {
             ),
             DockSize::Compact => (px(12.), px(8.), style::BORDER_SOFT, px(24.), px(12.)),
         };
-        let centered = self.size == DockSize::Roomy;
         let close = self.close;
         let edge = self.edge;
         let width = self.width;
@@ -137,17 +136,7 @@ impl RenderOnce for DockPanel {
                     .py(pad_y)
                     .border_b_1()
                     .border_color(style::white(rule, cx))
-                    .map(|bar| match centered {
-                        // A spacer as wide as the close button keeps the tabs centred, as the sheet sets them.
-                        true => bar.child(div().w(button).flex_shrink_0()).child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .justify_center()
-                                .children(self.header),
-                        ),
-                        false => bar.children(self.header),
-                    })
+                    .children(self.header)
                     .child(
                         IconButton::new(SharedString::from(format!("{id}-close")), icons::CLOSE)
                             .size(button)

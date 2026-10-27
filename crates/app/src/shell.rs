@@ -1,9 +1,10 @@
 //! The window: the top bar, the routed page, the panels, the player bar, and everything over them.
 
+use components::motion;
 use gpui_kit::component::{ActiveTheme as _, Root, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Styled,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled,
     Subscription, Task, Window, div, px,
 };
 use gpui_kit::{FocusHandle, InteractiveElement as _, actions};
@@ -16,8 +17,9 @@ use crate::router::Router;
 const TOAST_GAP: gpui_kit::Pixels = gpui_kit::px(16.);
 /// Material's surface-container-low: the text colour at 4% over the window.
 const PANE_TINT: f32 = 0.04;
-/// How often the live theme rereads its palette file, the Dioxus app's interval.
-const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// How dark the scrim under a dialog gets.
+const MODAL_SCRIM: f32 = 0.8;
 
 /// Toasts rise from the bottom edge, so they clear the player bar only while it sits there.
 fn place_toasts(cx: &mut gpui_kit::App) {
@@ -58,6 +60,24 @@ fn follow_config(applied: &mut AppliedTheme, window: &mut Window, cx: &mut gpui_
     place_toasts(cx);
 }
 
+/// What a page's contents depend on in the source list; a probe's answer changes none of it.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct SourceIdentity {
+    active: Option<String>,
+    capabilities: api::SourceCapabilities,
+    offline_reads: bool,
+}
+
+impl SourceIdentity {
+    fn of(sources: &SourcesModel) -> Self {
+        Self {
+            active: sources.active().map(|source| source.id.clone()),
+            capabilities: sources.capabilities(),
+            offline_reads: sources.offline_reads(),
+        }
+    }
+}
+
 actions!(
     kopuz,
     [
@@ -89,10 +109,21 @@ pub struct Shell {
     // The theme these were applied for, so config edits reapply only on a change.
     applied_theme: AppliedTheme,
     system_artwork: Option<api::ArtworkRef>,
+    system_ease: crate::system_ease::SystemEase,
+    // The route last drawn and the incoming page's fade, kept here so a cached page fades like a new one.
+    page_key: String,
+    page_fade: motion::Fade,
+    page_leaving: Option<gpui_kit::AnyView>,
+    dock_fade: motion::Fade,
+    // The modal scrim, fading in under a dialog and out after it closes.
+    scrim_fade: motion::Fade,
+    // What the active source answers to, so only a real change throws the pages away.
+    source: SourceIdentity,
+    // The page drawn last, and the one a source switch is handing over from.
+    shown: Option<gpui_kit::AnyView>,
+    handover: Option<crate::handover::Handover>,
     // On its own timer: GPUI only renders on a change, and an idle app is when covers want releasing.
     _heartbeat: Task<()>,
-    // matugen and pywal rewrite their palette when the wallpaper changes, and nothing announces it.
-    _live_theme: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -108,30 +139,6 @@ impl Shell {
                     store::Residents::sweep(window, cx)
                 });
                 if swept.is_err() {
-                    return;
-                }
-            }
-        })
-    }
-
-    /// Rereads the live palette while it is the theme; a file that has not changed costs one read.
-    fn live_theme(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(LIVE_POLL).await;
-                let followed = this.update_in(cx, |this, window, cx| {
-                    if this.applied_theme.0 != theme::LIVE {
-                        return;
-                    }
-                    let path = ConfigModel::global(cx)
-                        .read(cx)
-                        .config()
-                        .ui
-                        .live_theme_path
-                        .clone();
-                    theme::follow_live(&path, Some(window), cx);
-                });
-                if followed.is_err() {
                     return;
                 }
             }
@@ -169,15 +176,48 @@ impl Shell {
                     cx.notify();
                 }
             }),
+            // Pulled before the skip, so the cover's colours are in hand on the frame its track starts.
+            cx.observe(&store::QueueModel::global(cx), |_, queue, cx| {
+                let neighbours: Vec<api::ArtworkRef> = {
+                    let queue = queue.read(cx);
+                    let Some(at) = queue.position().map(|at| at as usize) else {
+                        return;
+                    };
+                    [at.checked_sub(1), Some(at), at.checked_add(1)]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|index| queue.items().get(index)?.artwork.clone())
+                        .collect()
+                };
+                for artwork in &neighbours {
+                    store::palette::warm(artwork, cx);
+                }
+            }),
             cx.observe_in(&config, window, |this, _, window, cx| {
                 follow_config(&mut this.applied_theme, window, cx);
                 cx.notify();
             }),
             // The skin sizes the player bar, which the toasts have to clear.
             cx.observe(&store::LayoutModel::global(cx), |_, _, cx| place_toasts(cx)),
-            // A source switch makes every page's contents wrong, so none are kept.
-            cx.observe(&sources, |this, _, cx| {
-                this.router.clear();
+            // Held from the ask, not the answer: the queue and the mix change before the source list does.
+            cx.subscribe(&sources, |this, _, _: &store::SwitchStarted, cx| {
+                this.hand_over(true, cx);
+                cx.notify();
+            }),
+            // A source switch makes every page's contents wrong, so none are kept; the shown one is held.
+            cx.observe(&sources, |this, sources, cx| {
+                let now = SourceIdentity::of(sources.read(cx));
+                if now != this.source {
+                    this.source = now;
+                    // A second change mid-handover would hand over from the half-loaded page, so the first one is kept.
+                    match this.handover.as_mut() {
+                        Some(handover) => {
+                            handover.restart();
+                            this.router.clear();
+                        }
+                        None => this.hand_over(false, cx),
+                    }
+                }
                 cx.notify();
             }),
         ];
@@ -209,8 +249,16 @@ impl Shell {
             debug_overlay: cx.new(|cx| debug_overlay::DebugOverlay::new(window, cx)),
             applied_theme,
             system_artwork: None,
+            system_ease: Default::default(),
+            page_key: String::new(),
+            page_fade: motion::Fade::hidden(),
+            page_leaving: None,
+            dock_fade: motion::Fade::hidden(),
+            scrim_fade: motion::Fade::hidden(),
+            source: SourceIdentity::of(sources.read(cx)),
+            shown: None,
+            handover: None,
             _heartbeat: Self::heartbeat(window, cx),
-            _live_theme: Self::live_theme(window, cx),
             _subscriptions: subscriptions,
         }
     }
@@ -261,6 +309,107 @@ impl Shell {
         Navigator::global(cx).update(cx, |navigator, cx| navigator.go_back(cx));
     }
 
+    /// Freeze the page on screen and hold it over a fresh one; `awaiting` while the switch is still in flight.
+    fn hand_over(&mut self, awaiting: bool, cx: &mut Context<Self>) {
+        if self.handover.is_some() {
+            return;
+        }
+        if let Some(shown) = self.shown.clone() {
+            self.router.freeze(&shown, cx);
+            self.handover = Some(crate::handover::Handover::new(shown, awaiting));
+        }
+        self.router.clear();
+    }
+
+    /// Across a source switch, the old page over the new one until the new one has something to show.
+    fn handover_layer(
+        &mut self,
+        page: gpui_kit::AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let Some(handover) = self.handover.as_mut() else {
+            return page;
+        };
+        let Some(frame) = handover.frame(window, cx) else {
+            self.handover = None;
+            return page;
+        };
+        div()
+            .size_full()
+            .relative()
+            .child(div().size_full().opacity(frame.arriving).child(page))
+            .children(frame.leaving.map(|leaving| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(1. - frame.arriving)
+                    .child(leaving)
+            }))
+            // The held page answers for the old source, and the new one is not up yet, so neither takes a click.
+            .child(div().absolute().inset_0().occlude())
+            .into_any_element()
+    }
+
+    /// The routed page, fading and rising into place over the one it replaces, which fades out under it.
+    fn page_layer(
+        &mut self,
+        key: String,
+        page: gpui_kit::AnyView,
+        previous: Option<gpui_kit::AnyView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        if key != self.page_key {
+            self.page_key = key;
+            self.page_fade = motion::Fade::hidden();
+            self.page_leaving =
+                previous.filter(|previous| previous.entity_id() != page.entity_id());
+        }
+        let shown = self.page_fade.sample(true, motion::FAST, window, cx);
+        if shown >= 1. {
+            self.page_leaving = None;
+        }
+        div()
+            .size_full()
+            .relative()
+            // Without the old page under it, the first frame of the fade would be an empty window.
+            .children(self.page_leaving.clone().map(|leaving| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(1. - shown)
+                    .child(leaving)
+            }))
+            .child(
+                div()
+                    .size_full()
+                    .relative()
+                    .top(motion::RISE * (1. - shown))
+                    .opacity(shown)
+                    .child(page),
+            )
+            .into_any_element()
+    }
+
+    /// `bg-black/80` under the dialogs, black being the theme's background, fading rather than cutting in and out.
+    fn dialog_scrim(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        use gpui_kit::component::WindowExt as _;
+        let open = window.has_active_dialog(cx);
+        let shown = self.scrim_fade.sample(open, motion::FAST, window, cx);
+        (shown > 0.).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .bg(cx.theme().background.opacity(MODAL_SCRIM * shown))
+                .into_any_element()
+        })
+    }
+
     /// The guide alone: no bars, panels or player, and no "Shell" context, so no shortcut navigates away.
     fn render_first_run(
         &mut self,
@@ -280,6 +429,7 @@ impl Shell {
                     .child(self.first_run.clone())
                     .child(self.overlays.clone()),
             )
+            .children(self.dialog_scrim(window, cx))
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_sheet_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
@@ -292,7 +442,10 @@ impl Render for Shell {
         let _rebuild = profile::Rebuild::new();
         // System colors follows the playing cover, which changes without the config changing.
         if self.applied_theme.0 == theme::SYSTEM {
-            theme::follow_system(window, cx);
+            self.system_ease.follow(window, cx);
+        } else {
+            // Picking System again snaps to its scheme, as picking any theme does.
+            self.system_ease = Default::default();
         }
         if let Some(loader) = self.loader.clone() {
             return div()
@@ -312,7 +465,7 @@ impl Render for Shell {
         let chrome = Chrome::global(cx).read(cx);
         // The sheet is a full-window overlay, not a body state: its hero cover flies out of the
         // bar's own cover slot, so the bar has to still be there underneath it.
-        let sheet_open = chrome.is_sheet_open();
+        let sheet_open = chrome.is_sheet_open() || self.fullscreen.read(cx).sheet_visible();
         // A disconnect outranks compact: a mini player with nothing behind it would keep showing
         // the last track it saw, with no way to learn the daemon had gone.
         let compact = chrome.is_compact() && connected;
@@ -322,9 +475,13 @@ impl Render for Shell {
         let playlists_open = playlists.is_open(cx) && connected;
         let playlists_width = playlists.width();
         let panel_open = chrome.panel().is_some();
-        let quick_search_open = chrome.is_quick_search_open();
+        let quick_search_shown =
+            chrome.is_quick_search_open() || self.quick_search.read(cx).is_visible();
         // The docked column is drag-resizable, so it owns the slot's width.
         let panel_width = self.side_panel.read(cx).panel_width();
+        let dock = self
+            .dock_fade
+            .sample(panel_open && connected, motion::MEDIUM, window, cx);
         let show_player_bar = connected && !compact;
         let player_at_top = ConfigModel::global(cx)
             .read(cx)
@@ -334,29 +491,12 @@ impl Render for Shell {
             == config::PlayerBarPosition::Top;
         let route = Navigator::global(cx).read(cx).current().clone();
         let page = self.router.page(&route, window, cx);
+        let previous = self.shown.replace(page.clone());
+        let page = self.page_layer(route.key(), page, previous, window, cx);
+        let page = self.handover_layer(page, window, cx);
         // A skin with rounded panes sets the page and the side panel apart as tonal cards.
         let skin = components::style::chrome();
         let paned = skin.pane_radius > px(0.);
-        let docked = [
-            (nav_left, skin.rail_width),
-            (playlists_open, playlists_width),
-            (panel_open && connected, panel_width),
-        ];
-        let beside: Pixels = docked
-            .iter()
-            .filter(|(open, _)| *open)
-            .map(|(_, width)| *width)
-            .sum();
-        let gaps = match paned {
-            true => {
-                let between = docked.iter().filter(|(open, _)| *open).count() as f32;
-                let edges = if nav_left { 1.5 } else { 3. };
-                skin.pane_gap * (between + edges)
-            }
-            false => px(0.),
-        };
-        // Pages render after this returns, so they read the inset of the pane they are drawn in.
-        components::style::set_page_pane(window.viewport_size().width - beside - gaps);
         let card = |pane: gpui_kit::Div| match paned {
             true => pane
                 .rounded(skin.pane_radius)
@@ -408,12 +548,25 @@ impl Render for Shell {
                                 .relative()
                                 // A disconnect dims the page and banners over it rather than
                                 // replacing the window, so what was on screen stays on screen.
-                                .child(page)
+                                .child(topbar::content_frame().h_full().child(page))
                                 .child(self.overlays.clone())
                                 .child(self.debug_overlay.clone()),
                         )
-                        .when(panel_open && connected, |body| {
-                            body.child(card(div()).w(panel_width).child(self.side_panel.clone()))
+                        .when(dock > 0., |body| {
+                            // The column opens out and fades in together, its contents laid out at full width throughout.
+                            body.child(
+                                card(div())
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .w(panel_width * dock)
+                                    .opacity(dock)
+                                    .child(
+                                        div()
+                                            .w(panel_width)
+                                            .h_full()
+                                            .child(self.side_panel.clone()),
+                                    ),
+                            )
                         }),
                 )
                 .when(show_player_bar && !player_at_top, |window_body| {
@@ -465,9 +618,10 @@ impl Render for Shell {
             .when(sheet_open && connected && !compact, |shell| {
                 shell.child(div().absolute().inset_0().child(self.fullscreen.clone()))
             })
-            .when(quick_search_open && !compact, |shell| {
+            .when(quick_search_shown && !compact, |shell| {
                 shell.child(self.quick_search.clone())
             })
+            .children(self.dialog_scrim(window, cx))
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_sheet_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
