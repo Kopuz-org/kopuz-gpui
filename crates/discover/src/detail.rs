@@ -266,10 +266,13 @@ impl Render for CatalogArtist {
                 v_flex()
                     .w_full()
                     .px(components::style::page_inset())
-                    .pt_6()
+                    .pt_8()
                     .pb_10()
                     .gap_8()
-                    .child(PageHeader::new(self.name()))
+                    // The banner carries the name; until it arrives the page still says whose it is.
+                    .when(banner.is_none(), |page| {
+                        page.child(PageHeader::new(self.name()))
+                    })
                     .when(self.loading, |page| page.child(Loading::new()))
                     .when_some(self.error.clone(), |page, message| {
                         page.child(EmptyState::failed(
