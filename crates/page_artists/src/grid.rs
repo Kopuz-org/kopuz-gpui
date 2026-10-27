@@ -105,11 +105,11 @@ impl Render for Artists {
                             self.entries.len(),
                             px(TILE),
                             mode,
-                            move |this: &mut Artists, index, _, cx| {
+                            move |this: &mut Artists, index, width, _, cx| {
                                 let artist = &this.entries[index];
                                 match mode {
                                     GridMode::Tiles => components::artist_tile(artist)
-                                        .size(px(TILE))
+                                        .size(width)
                                         .into_any_element(),
                                     GridMode::Rows => components::artist_row(artist)
                                         .thumb(store::ConfigModel::global(cx).read(cx).row_images())

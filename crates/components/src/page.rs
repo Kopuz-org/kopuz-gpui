@@ -3,7 +3,9 @@
 use gpui_kit::component::v_flex;
 use gpui_kit::{Div, Styled as _};
 
-/// `size-full px-8 pt-8`: a page's column, its padding the same on every page; the page adds what follows.
+use crate::style;
+
+/// A page's column: the shared side inset and `pt-8`; the page adds what follows.
 pub fn page() -> Div {
-    v_flex().size_full().px_8().pt_8()
+    v_flex().size_full().px(style::page_inset()).pt_8()
 }

@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, rems,
+    Subscription, Window, div,
 };
 use settings_appearance::AppearanceSettings;
 use settings_interface::InterfaceSettings;
@@ -304,9 +304,7 @@ impl Render for Settings {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(rems(80.))
-                    .mx_auto()
-                    .px_6()
+                    .px(components::style::page_inset())
                     .py_7()
                     .child(PageHeader::new(t("settings")))
                     .map(|page| {

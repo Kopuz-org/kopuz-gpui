@@ -26,17 +26,10 @@ pub use switcher::SourceSwitcher;
 
 /// Below this the tab labels go, leaving the glyphs.
 pub const COMPACT_BELOW: Pixels = px(700.);
-/// The width past which a table stops stretching and a grid starts centring.
-pub const CONTENT_MAX: Pixels = px(1400.);
 
 const CHROME_GLYPH: Pixels = px(15.);
 // `bg-black/40` and `border-white/5`: the chrome's own scrim, as the rail wore it.
 const SCRIM: f32 = 0.40;
-
-/// The frame a page draws inside, so a table stops stretching and a grid centres.
-pub fn content_frame() -> gpui_kit::Div {
-    div().w_full().max_w(CONTENT_MAX).mx_auto()
-}
 
 /// Mouse buttons 4 and 5, for the root of whatever window wants history on them.
 pub fn mouse_history(root: gpui_kit::Div) -> gpui_kit::Div {

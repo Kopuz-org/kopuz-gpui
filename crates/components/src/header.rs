@@ -11,15 +11,10 @@ use gpui_kit::{
     Pixels, RenderOnce, SharedString, Styled, Window, div, px, rems,
 };
 
-/// How big a page's title is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum TitleSize {
-    /// `text-3xl font-semibold`, every page but one.
-    #[default]
-    Page,
-    /// `text-4xl font-black`, the home page's greeting.
-    Display,
-}
+/// `text-3xl` on its `leading-9`: every page's title.
+const TITLE: (f32, f32) = (1.875, 2.25);
+/// `text-sm` on its `leading-5`: the count beside it.
+const COUNT: (f32, f32) = (0.875, 1.25);
 
 /// The title block every page opens with, with its actions on the right.
 #[derive(IntoElement)]
@@ -28,7 +23,6 @@ pub struct PageHeader {
     subtitle: Option<SharedString>,
     count: Option<SharedString>,
     icon: Option<&'static str>,
-    size: TitleSize,
     flush: bool,
     actions: Vec<AnyElement>,
 }
@@ -40,7 +34,6 @@ impl PageHeader {
             subtitle: None,
             count: None,
             icon: None,
-            size: TitleSize::Page,
             flush: false,
             actions: Vec::new(),
         }
@@ -63,11 +56,6 @@ impl PageHeader {
         self
     }
 
-    pub fn size(mut self, size: TitleSize) -> Self {
-        self.size = size;
-        self
-    }
-
     /// No space of its own under it, for a page that spaces its column itself.
     pub fn flush(mut self) -> Self {
         self.flush = true;
@@ -81,16 +69,35 @@ impl PageHeader {
 }
 
 impl RenderOnce for PageHeader {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let quiet =
             |text: SharedString| div().text_sm().text_color(style::slate_400(cx)).child(text);
         let title = div()
+            .text_size(rems(TITLE.0))
+            .line_height(rems(TITLE.1))
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().foreground)
-            .map(|title| match self.size {
-                TitleSize::Page => title.text_3xl().font_weight(FontWeight::SEMIBOLD),
-                TitleSize::Display => title.text_size(rems(2.25)).font_weight(FontWeight::BLACK),
-            })
             .child(self.title);
+        // Taffy aligns a text box's bottom, not its baseline, so the count is lowered by hand.
+        let font = window
+            .text_system()
+            .resolve_font(&window.text_style().font());
+        let baseline = |(size, line): (f32, f32)| {
+            window.text_system().baseline_offset(
+                font,
+                style::to_px(rems(size), window),
+                style::to_px(rems(line), window),
+            )
+        };
+        let lower = baseline(TITLE) - baseline(COUNT);
+        let count = self.count.map(|count| {
+            div()
+                .mt(lower)
+                .text_size(rems(COUNT.0))
+                .line_height(rems(COUNT.1))
+                .text_color(style::slate_400(cx))
+                .child(count)
+        });
         h_flex()
             .w_full()
             .justify_between()
@@ -113,13 +120,7 @@ impl RenderOnce for PageHeader {
                                         .text_color(cx.theme().primary_hover),
                                 )
                             })
-                            .child(
-                                h_flex()
-                                    .items_baseline()
-                                    .gap_3()
-                                    .child(title)
-                                    .children(self.count.map(quiet)),
-                            ),
+                            .child(h_flex().items_start().gap_3().child(title).children(count)),
                     )
                     .children(self.subtitle.map(quiet)),
             )
@@ -155,7 +156,7 @@ impl MetaLine {
         }
     }
 
-    /// What it is, set before the first fact in a smaller bold type.
+    /// What it is, set before the first fact in a bolder, quieter ink.
     pub fn kind(mut self, kind: impl Into<SharedString>) -> Self {
         self.kind = Some(kind.into());
         self
@@ -184,7 +185,6 @@ impl RenderOnce for MetaLine {
         };
         let kind = self.kind.map(|kind| {
             div()
-                .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(style::white(0.4, cx))
                 .child(kind)
@@ -220,14 +220,9 @@ pub enum HeaderLayout {
     /// The cover, then the words, then the actions, along one row.
     #[default]
     Row,
-    /// A narrow column for a page that puts its list beside it.
-    Column,
     /// The artwork behind the words, edge to edge.
     Banner,
 }
-
-/// `w-80`: the column layout's width, a cover and a little air.
-const COLUMN: Pixels = px(320.);
 
 /// The block every detail page opens with: the cover, what it is, and what you can do to it.
 #[derive(IntoElement)]
@@ -443,55 +438,22 @@ impl DetailHeader {
             .into_any_element()
     }
 
-    fn column(mut self, cx: &App) -> AnyElement {
-        let cover = self.cover_element();
-        let facts = self.facts(true, None);
-        v_flex()
-            .w(COLUMN)
-            .flex_shrink_0()
-            .items_start()
-            .gap_5()
-            .pt_2()
-            .child(div().shadow_2xl().child(cover))
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap_2()
-                    .children(self.eyebrow)
-                    .child(
-                        div()
-                            .text_3xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title),
-                    )
-                    .children(facts)
-                    .children(self.description.map(|text| description(text, cx))),
-            )
-            .when(!self.actions.is_empty(), |column| {
-                column.child(
-                    h_flex()
-                        .mt_1()
-                        .gap_3()
-                        .items_center()
-                        .flex_wrap()
-                        .children(self.actions),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn banner(mut self, cx: &App) -> AnyElement {
+    fn banner(mut self, window: &Window, cx: &App) -> AnyElement {
         let facts = self.facts(true, Some(style::white(0.7, cx)));
-        div()
+        let radius = style::to_px(style::radius_2xl(), window);
+        // The words sit in the flow, so a long description grows the banner instead of spilling out of it.
+        v_flex()
             .relative()
             .w_full()
-            .h(rems(22.5))
-            .overflow_hidden()
+            .min_h(rems(22.5))
+            .justify_end()
+            .rounded(radius)
             .bg(cx.theme().secondary)
             .child(
                 Cover::new(self.artwork.as_ref())
                     .fill()
                     .hq(true)
+                    .rounded(radius)
                     .scrim(Scrim {
                         foot: 0.95,
                         top: 0.2,
@@ -500,18 +462,18 @@ impl DetailHeader {
             )
             .child(
                 v_flex()
-                    .absolute()
-                    .size_full()
-                    .justify_end()
-                    .gap_4()
+                    .relative()
+                    .w_full()
+                    .gap_3()
                     .px_10()
                     .pt_16()
-                    .pb_10()
+                    .pb_8()
                     .children(self.eyebrow)
                     .child(
                         div()
-                            .text_size(rems(3.75))
-                            .font_weight(FontWeight::BLACK)
+                            .line_clamp(2)
+                            .text_size(style::text_5xl())
+                            .font_weight(FontWeight::BOLD)
                             .child(self.title),
                     )
                     .children(facts)
@@ -519,7 +481,7 @@ impl DetailHeader {
                     .when(!self.actions.is_empty(), |banner| {
                         banner.child(
                             h_flex()
-                                .mt_2()
+                                .mt_3()
                                 .gap_3()
                                 .items_center()
                                 .children(self.actions),
@@ -540,11 +502,10 @@ fn description(text: SharedString, cx: &App) -> impl IntoElement {
 }
 
 impl RenderOnce for DetailHeader {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         match self.layout {
             HeaderLayout::Row => self.row(cx),
-            HeaderLayout::Column => self.column(cx),
-            HeaderLayout::Banner => self.banner(cx),
+            HeaderLayout::Banner => self.banner(window, cx),
         }
     }
 }

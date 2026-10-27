@@ -39,6 +39,7 @@ pub struct Cover {
     hq: bool,
     rounded: Option<Pixels>,
     placeholder: &'static str,
+    monogram: Option<SharedString>,
     zoom: Option<(ElementId, bool)>,
     zoom_speed: Duration,
     zoom_factor: f32,
@@ -55,6 +56,7 @@ impl Cover {
             hq: false,
             rounded: None,
             placeholder: icons::MUSIC,
+            monogram: None,
             zoom: None,
             zoom_speed: motion::SLOW,
             zoom_factor: motion::ZOOM_SM,
@@ -96,6 +98,15 @@ impl Cover {
     /// The glyph shown when there is no picture: an artist gets a mic, a station a radio.
     pub fn placeholder(mut self, icon: &'static str) -> Self {
         self.placeholder = icon;
+        self
+    }
+
+    /// With no picture, the first letter of `name` stands in for the glyph, as an avatar does.
+    pub fn monogram(mut self, name: &str) -> Self {
+        self.monogram = name
+            .chars()
+            .find(|letter| letter.is_alphanumeric())
+            .map(|letter| letter.to_uppercase().collect::<String>().into());
         self
     }
 
@@ -145,28 +156,37 @@ impl Cover {
             None => 0.,
         };
         let hq = self.hq;
+        let rounded = self.rounded;
         div()
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .when_some(self.rounded, |frame, radius| frame.rounded(radius))
+            .when_some(rounded, |frame, radius| frame.rounded(radius))
             .when_some(self.artwork, |frame, artwork| {
                 frame.child(
+                    // An image left `auto` on either axis takes its intrinsic size, so both are stated.
                     img(store::artwork_source(&artwork, hq))
                         .absolute()
                         .top(relative(bleed))
                         .left(relative(bleed))
-                        .right(relative(bleed))
-                        .bottom(relative(bleed))
+                        .w(relative(1. - 2. * bleed))
+                        .h(relative(1. - 2. * bleed))
+                        .when_some(rounded, |picture, radius| picture.rounded(radius))
                         .object_fit(ObjectFit::Cover),
                 )
             })
             .when_some(self.scrim, |frame, scrim| {
-                frame.child(div().absolute().inset_0().bg(linear_gradient(
-                    0.,
-                    linear_color_stop(style::black(scrim.foot, cx), 0.),
-                    linear_color_stop(style::black(scrim.top, cx), scrim.reach),
-                )))
+                frame.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .when_some(rounded, |wash, radius| wash.rounded(radius))
+                        .bg(linear_gradient(
+                            0.,
+                            linear_color_stop(style::black(scrim.foot, cx), 0.),
+                            linear_color_stop(style::black(scrim.top, cx), scrim.reach),
+                        )),
+                )
             })
             .into_any_element()
     }
@@ -233,12 +253,20 @@ impl RenderOnce for Cover {
                             .relative()
                             .child(zoomed(artwork, self.hq, drawn / self.size, radius))
                     }),
-                None => frame.child(
-                    Icon::default()
-                        .path(self.placeholder)
-                        .size(glyph)
-                        .text_color(style::white(style::TEXT_FAINT, cx)),
-                ),
+                None => match self.monogram {
+                    Some(letter) => frame
+                        .bg(style::white(style::HOVER, cx))
+                        .text_size(self.size * 0.4)
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(style::white(style::TEXT_SECONDARY, cx))
+                        .child(letter),
+                    None => frame.child(
+                        Icon::default()
+                            .path(self.placeholder)
+                            .size(glyph)
+                            .text_color(style::white(style::TEXT_FAINT, cx)),
+                    ),
+                },
             })
             .when_some(spot, |frame, spot| {
                 frame

@@ -314,7 +314,7 @@ impl Render for Landing {
             .child(
                 v_flex()
                     .w_full()
-                    .px_8()
+                    .px(components::style::page_inset())
                     .pt_8()
                     .pb_10()
                     .gap_8()
