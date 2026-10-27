@@ -609,6 +609,7 @@ impl Shelves {
             // An artist tile's id is the key the daemon minted for it.
             CatalogItemKind::Artist => tile
                 .placeholder(icons::MIC)
+                .monogram(true)
                 .round(true)
                 .tint(true)
                 .route(Route::DiscoverArtist(item.id.clone()))

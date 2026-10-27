@@ -2,7 +2,7 @@
 
 use api::{AlbumInfo, ArtistInfo, PlaylistInfo};
 use components::format::t_with;
-use components::{Frame, GridMode, JumpRail, TileRow, rail_letter};
+use components::{GridMode, JumpRail, TileRow, rail_letter};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, IntoElement, Pixels, SharedString, Window, px,
 };
@@ -186,10 +186,10 @@ impl Library {
         components::Tile::new(tile.id.clone(), tile.title.clone())
             .subtitle(tile.subtitle.clone())
             .artwork(tile.artwork.as_ref())
-            .size(width - px(32.))
+            .size(width)
             .round(facet.round_tiles())
+            .monogram(facet.round_tiles())
             .placeholder(facet.placeholder())
-            .frame(Frame::Card)
             .playing(tile.playing)
             .selected(self.selection.contains(&tile.id))
             .cursor(self.selection.cursor() == Some(index))

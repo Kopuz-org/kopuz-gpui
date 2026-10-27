@@ -79,7 +79,7 @@ pub use primitives::{
 pub use album_collection::AlbumCollection;
 pub use callout::{Callout, CalloutTone};
 pub use cards::{
-    Frame, PlayState, Tile, TileRow, album_row, album_tile, artist_row, artist_tile, playlist_tile,
+    PlayState, Tile, TileRow, album_row, album_tile, artist_row, artist_tile, playlist_tile,
     tile_grid,
 };
 pub use carousel::{Arrows, Carousel};

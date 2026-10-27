@@ -66,15 +66,13 @@ pub fn rows(
 
 /// One placeholder tile, the size the real tiles will be.
 pub fn tile(width: Pixels, round: bool, cx: &App) -> impl IntoElement {
-    let cover = width - px(32.);
     v_flex()
         .w(width)
-        .p_4()
-        .child(div().size(cover).bg(ink(cx)).map(|shape| match round {
-            true => shape.rounded(cover / 2.),
+        .child(div().size(width).bg(ink(cx)).map(|shape| match round {
+            true => shape.rounded(width / 2.),
             false => shape.rounded(style::radius_xl()),
         }))
-        .child(catalog_text(cover, cx))
+        .child(catalog_text(width, cx))
 }
 
 fn catalog_text(width: Pixels, cx: &App) -> impl IntoElement {

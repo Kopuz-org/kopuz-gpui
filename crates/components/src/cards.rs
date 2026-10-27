@@ -33,16 +33,6 @@ const TITLE: u64 = 4;
 /// What a click on a card or row does.
 pub type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// How a card sits on the page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Frame {
-    /// Cover and lines on the page itself, the cover washing under the pointer: shelves and grids of art.
-    #[default]
-    Bare,
-    /// A raised, padded card whose menu shows on hover: the catalog grids.
-    Card,
-}
-
 /// A cover with a title under it, in every grid of the app.
 #[derive(IntoElement)]
 pub struct Tile {
@@ -53,7 +43,7 @@ pub struct Tile {
     size: Pixels,
     round: bool,
     placeholder: &'static str,
-    frame: Frame,
+    monogram: bool,
     click: Option<OnClick>,
     menu: Option<Target>,
     play: Option<(PlayState, OnClick)>,
@@ -76,7 +66,7 @@ impl Tile {
             size: px(160.),
             round: false,
             placeholder: icons::MUSIC,
-            frame: Frame::Bare,
+            monogram: false,
             click: None,
             menu: None,
             play: None,
@@ -101,7 +91,7 @@ impl Tile {
         self
     }
 
-    /// The cover's edge; a framed card adds its padding around it.
+    /// The cover's edge, which is also the tile's width.
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
         self
@@ -118,8 +108,9 @@ impl Tile {
         self
     }
 
-    pub fn frame(mut self, frame: Frame) -> Self {
-        self.frame = frame;
+    /// With no picture, the title's first letter stands in for the placeholder glyph.
+    pub fn monogram(mut self, monogram: bool) -> Self {
+        self.monogram = monogram;
         self
     }
 
@@ -137,7 +128,7 @@ impl Tile {
         self
     }
 
-    /// What its menu acts on: right-click anywhere, and on a framed card a dots button too.
+    /// What its menu acts on: right-click anywhere, and a dots button beside the lines.
     pub fn menu(mut self, target: Option<Target>) -> Self {
         self.menu = target;
         self
@@ -199,23 +190,19 @@ impl RenderOnce for Tile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         profile::elements::built();
         let id = self.id.clone();
-        let framed = self.frame == Frame::Card;
-        let radius = match (self.round, framed) {
-            (true, _) => self.size / 2.,
-            (false, true) => style::to_px(style::radius_lg(), window),
-            (false, false) => style::to_px(style::radius_xl(), window),
+        let radius = match self.round {
+            true => self.size / 2.,
+            false => style::to_px(style::radius_xl(), window),
         };
         let (hovered, pointer) = motion::hovered(motion::channel(&id, HOVER), window, cx);
         let focus = crate::focus::handle(format!("tile-focus:{id}"), window, cx);
         let focused = focus.is_focused(window);
         let wash = motion::color(
             motion::channel(&id, WASH),
-            match (framed, self.selected, hovered || focused) {
-                (true, true, _) => style::white(style::SELECTED, cx),
-                (true, false, true) => style::white(style::HOVER, cx),
-                (true, false, false) => style::white(style::RAISED, cx),
-                (false, _, true) => style::black(0.2, cx),
-                (false, _, false) => style::black(0., cx),
+            match (self.selected, hovered || focused) {
+                (true, _) => style::accent(0.35, cx),
+                (false, true) => style::black(0.2, cx),
+                (false, false) => style::black(0., cx),
             },
             window,
             cx,
@@ -252,29 +239,47 @@ impl RenderOnce for Tile {
                 .size(self.size)
                 .rounded(radius)
                 .placeholder(self.placeholder)
+                .when(self.monogram, |cover| cover.monogram(&self.title))
                 .zoom(motion::channel(&id, COVER), hovered)
                 .zoom_speed(self.zoom_speed)
                 .spot(picture.as_ref().map(Picture::spot)),
         )
         .radius(radius)
-        .wash((!framed).then_some(wash))
+        .wash(Some(wash))
         .playing(self.playing)
         .play(play)
         .corner(self.corner.filter(|_| hovered || focused));
 
+        let dots = self.menu.clone().map(|target| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .flex()
+                .items_center()
+                .child(
+                    MenuButton::new(id.clone(), menus::menu_for(target))
+                        .reveal(hovered || focused || self.cursor),
+                )
+        });
+        let round = self.round;
         let lines = v_flex()
+            .relative()
             .w(self.size)
-            .when(!framed, |lines| lines.px_1().gap_1())
-            .when(self.round, |lines| lines.items_center())
+            .gap_0p5()
+            // The dots keep a lane at the end; a round tile mirrors it so the name stays centred.
+            .when(dots.is_some(), |lines| match round {
+                true => lines.px_6(),
+                false => lines.pr_6(),
+            })
+            .when(round, |lines| lines.items_center())
             .child(
                 div()
                     .w_full()
                     .truncate()
-                    .when(self.round, |line| line.text_center())
-                    .map(|line| match framed {
-                        true => line.font_weight(FontWeight::MEDIUM),
-                        false => line.font_weight(FontWeight::BOLD),
-                    })
+                    .when(round, |line| line.text_center())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(title_ink)
                     .child(self.title),
             )
@@ -284,20 +289,12 @@ impl RenderOnce for Tile {
                         .w_full()
                         .truncate()
                         .text_sm()
-                        .when(!framed, |line| line.font_weight(FontWeight::SEMIBOLD))
-                        .when(self.round, |line| line.text_center())
+                        .when(round, |line| line.text_center())
                         .text_color(style::white(style::TEXT_MUTED, cx))
                         .child(subtitle),
                 )
-            });
-
-        let dots = self.menu.clone().filter(|_| framed).map(|target| {
-            div().absolute().bottom_3().right_3().child(
-                MenuButton::new(id.clone(), menus::menu_for(target))
-                    .variant(MenuVariant::Scrim)
-                    .reveal(hovered || focused || self.cursor),
-            )
-        });
+            })
+            .children(dots);
 
         let tile = crate::focus::stop(
             v_flex().id(motion::channel(&id, ROOT)),
@@ -310,10 +307,7 @@ impl RenderOnce for Tile {
         )
         .relative()
         .flex_shrink_0()
-        .map(|tile| match framed {
-            true => tile.gap_3().p_4().rounded(style::radius_xl()).bg(wash),
-            false => tile.gap_4(),
-        })
+        .gap_3()
         .when(click.is_some(), |tile| tile.cursor_pointer())
         .on_hover(motion::track(pointer))
         .when_some(click, |tile, click| {
@@ -321,7 +315,6 @@ impl RenderOnce for Tile {
         })
         .child(cover)
         .child(lines)
-        .children(dots)
         .when(focused || self.cursor, |tile| {
             tile.child(crate::focus::ring(style::radius_xl(), cx))
         });
@@ -595,6 +588,7 @@ pub fn artist_tile(artist: &ArtistInfo) -> Tile {
         .artwork(artist.artwork.as_ref())
         .pictured(Pictured::Artist(artist.name.clone().into()))
         .placeholder(icons::MIC)
+        .monogram(true)
         .round(true)
         .tint(true)
         .zoom_speed(motion::SLOWEST)

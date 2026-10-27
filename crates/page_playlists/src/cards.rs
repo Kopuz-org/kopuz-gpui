@@ -2,12 +2,12 @@
 
 use api::{PlaylistFolderInfo, PlaylistInfo};
 use components::format::t_with;
-use components::{Frame, Tile, icons};
+use components::{Tile, icons};
 use gpui_kit::{Pixels, px};
 use store::{Pictured, Route, Target};
 
-/// The `w-full h-32` picture inside a card's `p-4`.
-const COVER: Pixels = px(128.);
+/// A card's cover, which is also its width.
+const COVER: Pixels = px(160.);
 
 /// The card for one playlist; whether it sits in a folder is the catalog's answer, not a flag.
 pub(crate) fn playlist_card(playlist: &PlaylistInfo) -> Tile {
@@ -20,7 +20,6 @@ pub(crate) fn playlist_card(playlist: &PlaylistInfo) -> Tile {
         .pictured(Pictured::Playlist(playlist.name.clone().into()))
         .placeholder(icons::LIST)
         .size(COVER)
-        .frame(Frame::Card)
         .route(Route::Playlist(playlist.id.clone().into()))
         .menu(Some(Target::Playlist {
             id: playlist.id.clone().into(),
@@ -41,7 +40,6 @@ pub(crate) fn folder_card(folder: &PlaylistFolderInfo, playlists: &[PlaylistInfo
         .artwork(cover)
         .placeholder(icons::FOLDER)
         .size(COVER)
-        .frame(Frame::Card)
         .route(Route::PlaylistFolder(folder.id.clone().into()))
         .menu(Some(Target::Folder {
             id: folder.id.clone().into(),

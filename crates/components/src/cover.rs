@@ -39,6 +39,7 @@ pub struct Cover {
     hq: bool,
     rounded: Option<Pixels>,
     placeholder: &'static str,
+    monogram: Option<SharedString>,
     zoom: Option<(ElementId, bool)>,
     zoom_speed: Duration,
     zoom_factor: f32,
@@ -55,6 +56,7 @@ impl Cover {
             hq: false,
             rounded: None,
             placeholder: icons::MUSIC,
+            monogram: None,
             zoom: None,
             zoom_speed: motion::SLOW,
             zoom_factor: motion::ZOOM_SM,
@@ -96,6 +98,15 @@ impl Cover {
     /// The glyph shown when there is no picture: an artist gets a mic, a station a radio.
     pub fn placeholder(mut self, icon: &'static str) -> Self {
         self.placeholder = icon;
+        self
+    }
+
+    /// With no picture, the first letter of `name` stands in for the glyph, as an avatar does.
+    pub fn monogram(mut self, name: &str) -> Self {
+        self.monogram = name
+            .chars()
+            .find(|letter| letter.is_alphanumeric())
+            .map(|letter| letter.to_uppercase().collect::<String>().into());
         self
     }
 
@@ -242,12 +253,20 @@ impl RenderOnce for Cover {
                             .relative()
                             .child(zoomed(artwork, self.hq, drawn / self.size, radius))
                     }),
-                None => frame.child(
-                    Icon::default()
-                        .path(self.placeholder)
-                        .size(glyph)
-                        .text_color(style::white(style::TEXT_FAINT, cx)),
-                ),
+                None => match self.monogram {
+                    Some(letter) => frame
+                        .bg(style::white(style::HOVER, cx))
+                        .text_size(self.size * 0.4)
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(style::white(style::TEXT_SECONDARY, cx))
+                        .child(letter),
+                    None => frame.child(
+                        Icon::default()
+                            .path(self.placeholder)
+                            .size(glyph)
+                            .text_color(style::white(style::TEXT_FAINT, cx)),
+                    ),
+                },
             })
             .when_some(spot, |frame, spot| {
                 frame
