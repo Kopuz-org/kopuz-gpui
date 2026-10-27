@@ -135,6 +135,7 @@ pub fn sideways(
         let delta = event.delta.pixel_delta(window.line_height());
         if event.modifiers.shift && delta.y != px(0.) {
             nudge_x(&handle, -delta.y);
+            window.refresh();
             cx.stop_propagation();
             return;
         }
@@ -143,6 +144,7 @@ pub fn sideways(
         match gesture.update(cx, |gesture, _| gesture.feed(raw, now)) {
             Some(true) => {
                 nudge_x(&handle, -delta.x);
+                window.refresh();
                 cx.stop_propagation();
             }
             // A vertical page would read a purely sideways wobble as vertical travel.

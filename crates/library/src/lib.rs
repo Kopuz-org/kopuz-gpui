@@ -25,9 +25,9 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Pixels,
-    Point, Render, ScrollStrategy, SharedString, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window, actions, div, px,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Render,
+    ScrollStrategy, SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
+    actions, div, px,
 };
 use store::layout::{Column, Density, TileSize, ViewMode};
 use store::{
@@ -137,11 +137,9 @@ pub struct Library {
 
     search: Entity<InputState>,
     focus: FocusHandle,
+    // The tracks table's scroller; each grid facet has its own, so switching back lands where it was left.
     scroll: UniformListScrollHandle,
-    // Where each facet was scrolled to, so switching back lands where it was left.
-    offsets: HashMap<Facet, Point<Pixels>>,
-    // The tiles share the table's scroller, so a jump lands the same index in either.
-    grid: components::TileGrid,
+    grids: [components::TileGrid; 3],
 
     tracks: Entity<Query<TrackPage>>,
     albums: Entity<Query<CatalogWindow<AlbumPage>>>,
@@ -269,7 +267,6 @@ impl Library {
             }),
         ];
 
-        let scroll = UniformListScrollHandle::new();
         let mut page = Self {
             filters,
             encoded: opening,
@@ -281,9 +278,12 @@ impl Library {
             tile: TileSize::default(),
             search,
             focus: components::focus::stop_handle(cx),
-            grid: components::TileGrid::new("library-grid").sharing(scroll.clone()),
-            scroll,
-            offsets: HashMap::new(),
+            grids: [
+                components::TileGrid::new("library-playlists"),
+                components::TileGrid::new("library-albums"),
+                components::TileGrid::new("library-artists"),
+            ],
+            scroll: UniformListScrollHandle::new(),
             tracks,
             albums,
             artists,
@@ -393,10 +393,8 @@ impl Library {
             return;
         }
         let typed = filters.search.clone();
-        let left = self.filters.facet;
         self.filters = filters;
         self.selection.clear();
-        self.turn(left);
         self.search
             .update(cx, |state, cx| state.set_value(typed, window, cx));
         self.read_layout(cx);
@@ -431,23 +429,9 @@ impl Library {
         self.selection.clear();
         if left != self.filters.facet {
             self.read_layout(cx);
-            self.turn(left);
         }
         self.publish(push, cx);
         self.refetch(cx);
-    }
-
-    /// Keep where `left` was scrolled to, and put the facet now showing back where it was.
-    fn turn(&mut self, left: Facet) {
-        let showing = self.filters.facet;
-        if showing == left {
-            return;
-        }
-        let mut state = self.scroll.0.borrow_mut();
-        self.offsets.insert(left, state.base_handle.offset());
-        state.deferred_scroll_to_item = None;
-        let back = self.offsets.get(&showing).copied().unwrap_or_default();
-        state.base_handle.set_offset(back);
     }
 
     pub(crate) fn filters(&self) -> &Filters {
@@ -841,11 +825,24 @@ impl Library {
 
     /// Put `index` on screen, in whichever unit the facet virtualizes by.
     pub(crate) fn jump_to(&self, index: usize) {
-        let band = match self.filters.facet.is_grid() && self.mode == ViewMode::Grid {
-            true => index / self.grid.columns(),
-            false => index,
+        let facet = self.filters.facet;
+        let (scroll, band) = match facet.is_grid() {
+            true if self.mode == ViewMode::Grid => {
+                (self.tiles().scroll(), index / self.tiles().columns())
+            }
+            true => (self.tiles().scroll(), index),
+            false => (&self.scroll, index),
         };
-        self.scroll.scroll_to_item(band, ScrollStrategy::Top);
+        scroll.scroll_to_item(band, ScrollStrategy::Top);
+    }
+
+    /// The grid the current facet draws; Tracks, a table, never asks for one.
+    pub(crate) fn tiles(&self) -> &components::TileGrid {
+        match self.filters.facet {
+            Facet::Playlists | Facet::Tracks => &self.grids[0],
+            Facet::Albums => &self.grids[1],
+            Facet::Artists => &self.grids[2],
+        }
     }
 
     fn move_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -1005,8 +1002,8 @@ impl Library {
                 .gap_6()
                 .children((0..3).map(|_| {
                     skeleton::band(
-                        self.grid.columns(),
-                        self.grid.tile_width(px(self.tile.width())),
+                        self.tiles().columns(),
+                        self.tiles().tile_width(px(self.tile.width())),
                         facet.round_tiles(),
                         cx,
                     )

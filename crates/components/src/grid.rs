@@ -56,10 +56,8 @@ impl TileGrid {
         }
     }
 
-    /// Scroll with a handle another list on the page drives too, so both keep one position.
-    pub fn sharing(mut self, scroll: UniformListScrollHandle) -> Self {
-        self.scroll = scroll;
-        self
+    pub fn scroll(&self) -> &UniformListScrollHandle {
+        &self.scroll
     }
 
     /// The space between tiles, and under each band; `gap-6` unless a page says otherwise.

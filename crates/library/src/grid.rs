@@ -133,7 +133,7 @@ impl Library {
             ViewMode::Table => GridMode::Rows,
         };
         let rail = self.jump_rail(cx);
-        self.grid
+        self.tiles()
             .bands(
                 self.total(),
                 px(self.tile.width()),
