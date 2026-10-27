@@ -271,10 +271,12 @@ impl RenderOnce for QueueRow {
             )
             .child(
                 v_flex()
+                    .id(("queue-tools", index))
                     .flex_shrink_0()
                     .pr_1()
-                    .invisible()
-                    .group_hover(ROW_GROUP, |buttons| buttons.visible())
+                    // Out of the layout until the pointer is on the row, so a resting title runs the full width.
+                    .hidden()
+                    .group_hover(ROW_GROUP, |buttons| buttons.flex())
                     .child(
                         reorder_button(("queue-up", index), icons::CHEVRON_UP, cx)
                             .tooltip(t("move_up"))
