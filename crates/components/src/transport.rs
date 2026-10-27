@@ -87,6 +87,7 @@ pub struct PlayPauseButton {
     click: Option<Click>,
     loading: bool,
     floating: bool,
+    word: Option<SharedString>,
 }
 
 impl PlayPauseButton {
@@ -102,6 +103,7 @@ impl PlayPauseButton {
             click: None,
             loading: false,
             floating: false,
+            word: None,
         }
     }
 
@@ -119,6 +121,12 @@ impl PlayPauseButton {
     /// Draw it as the inverted pill with its word beside the glyph.
     pub fn pill(mut self, pill: bool) -> Self {
         self.pill = pill;
+        self
+    }
+
+    /// The pill's word while paused, in place of "Play".
+    pub fn word(mut self, word: impl Into<SharedString>) -> Self {
+        self.word = Some(word.into());
         self
     }
 
@@ -158,7 +166,10 @@ impl RenderOnce for PlayPauseButton {
             true => icons::PAUSE,
             false => icons::PLAY,
         };
-        let word = t(if self.playing { "pause" } else { "play" });
+        let word = match (self.playing, self.word) {
+            (true, _) => t("pause"),
+            (false, word) => word.unwrap_or_else(|| t("play")),
+        };
         let click = self.click;
         if self.pill {
             let stop = self.stop;

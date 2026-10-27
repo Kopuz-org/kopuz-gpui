@@ -7,6 +7,13 @@ Kopuz is split into a daemon that owns the library, the media sources and
 playback, and a frontend that talks to it over a socket. This is a second
 frontend for that daemon, native rather than webview-based.
 
+## Installing
+
+Each [release](https://github.com/Kopuz-org/kopuz-gpui/releases) carries an
+AppImage for x86_64 and aarch64 Linux with the daemon inside it. Download it,
+make it executable and open it; the daemon it brings starts with the window
+unless one is already running.
+
 ## Running
 
 Start a daemon, then the app:

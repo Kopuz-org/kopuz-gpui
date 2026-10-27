@@ -176,7 +176,8 @@ impl NowPlaying {
             devices_open: false,
             devices: Vec::new(),
             queue: holds_tabs.then(|| cx.new(|cx| QueueView::new(window, cx))),
-            lyrics: holds_tabs.then(|| cx.new(|cx| LyricsView::new(window, cx))),
+            lyrics: holds_tabs
+                .then(|| cx.new(|cx| LyricsView::new(presentation == Presentation::Sheet, cx))),
             sheet_bar: (presentation == Presentation::Sheet)
                 .then(|| cx.new(|cx| Self::new(Presentation::SheetBar, window, cx))),
             _devices_fetch: None,

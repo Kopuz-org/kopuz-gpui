@@ -16,6 +16,9 @@ pub(crate) const RECENT_TRACKS_WINDOW: u32 = 50;
 /// How far a shelf reaches. Only the tiles in view are built, so this is reach, not cost.
 const SHELF: usize = 18;
 
+/// Listen Now's cards, as upstream deals them.
+const LISTEN_NOW: usize = 10;
+
 /// What a tile's play button starts; an artist has no button of its own.
 #[derive(Clone)]
 pub(crate) enum Play {
@@ -51,6 +54,8 @@ pub(crate) enum Form {
     Mosaic,
     /// A ranking, so it is numbered and carries the count it is ranked by.
     Ranked,
+    /// One album as a banner across the page.
+    Hero,
 }
 
 /// One row of the page, under the name the layout orders it by.
@@ -66,6 +71,7 @@ impl Shelf {
         let form = match name {
             "jump_back_in" => Form::Mosaic,
             "top_artists" => Form::Ranked,
+            "hero" => Form::Hero,
             _ => Form::Row,
         };
         Self {
@@ -145,9 +151,19 @@ pub(crate) fn build(inputs: Inputs<'_>) -> Vec<Shelf> {
     shuffle(&mut made_for_you, inputs.seed);
     made_for_you.truncate(SHELF);
 
+    let (featured, hero) = match featured(recents, &by_id) {
+        Some((id, tile)) => (Some(id), vec![tile]),
+        None => (None, Vec::new()),
+    };
+
     vec![
+        Shelf::new("hero", hero),
         Shelf::new("for_you", for_you(inputs.for_you)),
         Shelf::new("jump_back_in", jump_back_in(recents, &by_id)),
+        Shelf::new(
+            "listen_now",
+            listen_now(albums, featured.as_deref(), inputs.seed),
+        ),
         Shelf::new(
             "recently_added",
             recently_added
@@ -226,6 +242,62 @@ fn jump_back_in(recents: &[TrackInfo], by_id: &HashMap<&str, &AlbumInfo>) -> Vec
         }
     }
     out
+}
+
+/// The album the newest listen is filed under, with its id, for the banner the page leads with.
+fn featured(recents: &[TrackInfo], by_id: &HashMap<&str, &AlbumInfo>) -> Option<(String, Tile)> {
+    recents.iter().find_map(|track| {
+        if track.album_id.trim().is_empty() {
+            return None;
+        }
+        let album = by_id.get(track.album_id.as_str()).copied();
+        let title = album.map_or(track.album.as_str(), |album| album.title.as_str());
+        if is_unknown_album(title) {
+            return None;
+        }
+        let artist = album
+            .map(|album| album.artist.as_str())
+            .filter(|artist| !is_unknown_artist(artist))
+            .unwrap_or(track.artist.as_str());
+        let id = track.album_id.clone();
+        let tile = Tile {
+            key: SharedString::from(format!("hero-{id}")),
+            title: SharedString::from(title.to_string()),
+            subtitle: SharedString::from(artist.to_string()),
+            artwork: album
+                .and_then(|album| album.artwork.clone())
+                .or_else(|| track.artwork.clone()),
+            route: Some(Route::Album(id.clone().into())),
+            target: Target::Album {
+                id: id.clone().into(),
+                title: title.to_string().into(),
+            },
+            play: Play::Album(id.clone()),
+            round: false,
+            placeholder: icons::DISC,
+            pictured: Pictured::Album {
+                artist: artist.to_string().into(),
+                title: title.to_string().into(),
+            },
+        };
+        Some((id, tile))
+    })
+}
+
+/// Named albums shuffled, one per title, leaving out the one the hero already features.
+fn listen_now(albums: &[AlbumInfo], featured: Option<&str>, seed: u64) -> Vec<Tile> {
+    let mut titles = HashSet::new();
+    let mut picked: Vec<&AlbumInfo> = albums
+        .iter()
+        .filter(|album| named(album) && Some(album.id.as_str()) != featured)
+        .filter(|album| titles.insert(album.title.trim().to_lowercase()))
+        .collect();
+    shuffle(&mut picked, seed);
+    picked
+        .into_iter()
+        .take(LISTEN_NOW)
+        .map(|album| album_tile("listen-now", album))
+        .collect()
 }
 
 /// Every recent track in the order it was played, so a one-off song is still findable.
@@ -475,6 +547,32 @@ mod tests {
         });
         let names: Vec<&str> = shelves.iter().map(|shelf| shelf.name).collect();
         assert_eq!(names, store::layout::SHELVES);
+    }
+
+    #[test]
+    fn the_hero_features_the_newest_listen_filed_under_a_named_album() {
+        let first = album("a1", "Pixel Down", "NONEP");
+        let by_id = HashMap::from([("a1", &first)]);
+        let recents = vec![
+            track("t1", "Loose", "NONEP", ""),
+            track("t2", "Two", "NONEP", "a1"),
+        ];
+        let (id, tile) = featured(&recents, &by_id).expect("an album");
+        assert_eq!(id, "a1");
+        assert_eq!(tile.title, "Pixel Down");
+    }
+
+    #[test]
+    fn listen_now_deals_each_title_once_and_skips_the_featured_album() {
+        let albums = vec![
+            album("a1", "Pixel Down", "NONEP"),
+            album("a2", "pixel down ", "NONEP"),
+            album("a3", "Rain", "AKASAKI"),
+            album("a4", "Unknown Album", "AKASAKI"),
+        ];
+        let tiles = listen_now(&albums, Some("a3"), 7);
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].title, "Pixel Down");
     }
 
     #[test]

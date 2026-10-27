@@ -35,12 +35,8 @@ impl std::fmt::Debug for Undo {
     }
 }
 
-/// The kind of a notice saying the daemon could not be reached; retracted once it answers again.
+/// The kind of a notice saying the daemon could not be reached; the connection banner already says it.
 pub const DAEMON_GONE: &str = "daemon_gone";
-
-/// Notices taken back because what they said stopped being true; the chrome takes their toasts down.
-#[derive(Debug, Clone)]
-pub struct Retracted(pub Vec<SharedString>);
 
 /// A transient message for the user; the chrome turns each into a toast and a centre entry.
 #[derive(Debug, Clone)]
@@ -62,7 +58,7 @@ impl Notice {
         }
     }
 
-    /// An error saying `message` about a failed call, kinded so an outage's notices can be retracted.
+    /// An error saying `message` about a failed call, kinded so an outage's notices are dropped.
     pub fn failure(error: &api::ApiError, message: impl Into<SharedString>) -> Self {
         let notice = Self::new(NoticeLevel::Error, message);
         match error.code {
@@ -109,8 +105,6 @@ pub struct Notices {
 
 impl EventEmitter<Notice> for Notices {}
 
-impl EventEmitter<Retracted> for Notices {}
-
 impl Notices {
     pub fn global(cx: &App) -> Entity<Self> {
         crate::handle(cx)
@@ -118,11 +112,6 @@ impl Notices {
 
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let connection = Link::connection(cx);
-        let attached = cx.observe(&connection, |this, connection, cx| {
-            if connection.read(cx).is_connected() {
-                this.retract(DAEMON_GONE, cx);
-            }
-        });
         let subscription = cx.subscribe(&connection, |this, _, event: &ApiEvent, cx| {
             if let ApiEvent::Notice {
                 level,
@@ -137,24 +126,8 @@ impl Notices {
         Self {
             history: Vec::new(),
             unseen: 0,
-            _subscriptions: vec![attached, subscription],
+            _subscriptions: vec![subscription],
         }
-    }
-
-    /// Take back every notice of `kind`: out of the centre, and its toast off the screen.
-    pub fn retract(&mut self, kind: &str, cx: &mut Context<Self>) {
-        let (gone, kept): (Vec<Record>, Vec<Record>) = std::mem::take(&mut self.history)
-            .into_iter()
-            .partition(|record| record.kind.as_deref() == Some(kind));
-        self.history = kept;
-        if gone.is_empty() {
-            return;
-        }
-        self.unseen = self.unseen.min(self.history.len());
-        crate::notify(cx);
-        cx.emit(Retracted(
-            gone.into_iter().map(|record| record.id).collect(),
-        ));
     }
 
     pub fn history(&self) -> &[Record] {
@@ -191,6 +164,9 @@ impl Notices {
 
     /// Record it, then hand it to whoever draws toasts.
     pub fn say(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        if notice.kind.as_deref() == Some(DAEMON_GONE) {
+            return;
+        }
         self.record(&notice, cx);
         cx.emit(notice);
     }
@@ -259,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unreachable_daemon_is_kinded_for_retraction() {
+    fn only_an_unreachable_daemon_is_kinded_as_gone() {
         let gone = api::ApiError::new(api::ErrorCode::DaemonGone, "socket closed");
         let refused = api::ApiError::invalid_input("no");
         assert_eq!(
