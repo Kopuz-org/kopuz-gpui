@@ -7,7 +7,7 @@ mod tests;
 use components::format::t;
 use components::{
     Cover, IconButton, IconTone, MetaLayout, NowPlayingMeta, Picture, TransportMetrics,
-    TransportOverflow, WithContextMenu as _, icons, menus, motion, style,
+    WithContextMenu as _, icons, menus, motion, style,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{ActiveTheme as _, FocusTrapElement as _, h_flex, v_flex};
@@ -229,18 +229,7 @@ impl NowPlaying {
                         .items_center()
                         .gap_4()
                         .children(self.seek.clone())
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_4()
-                                .child(div().w(ACTION).flex_shrink_0())
-                                .child(self.transport(TransportMetrics::HERO, true, cx))
-                                .child(TransportOverflow::new(
-                                    "transport-overflow",
-                                    ACTION,
-                                    ACTION_GLYPH,
-                                )),
-                        )
+                        .child(self.transport(TransportMetrics::HERO, true, cx))
                         .child(self.volume_control(true, cx)),
                 )
             })

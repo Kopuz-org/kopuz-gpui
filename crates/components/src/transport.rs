@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use api::LoopMode;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -15,13 +14,9 @@ use gpui_kit::{
 use crate::cover_overlay::PlayState;
 use crate::format::t;
 use crate::icon_button::{IconButton, IconTone};
-use crate::menu_button::{MenuButton, MenuVariant};
-use crate::menus::Menu;
 use crate::{icons, motion, style};
 
 // Lucide names the shared icon set has no constant for yet.
-const TIMER: &str = "icons/timer.svg";
-const GAUGE: &str = "icons/gauge.svg";
 
 // `text-[9px] leading-none`: the "1" over a repeat-one button.
 const BADGE_TEXT: Pixels = px(9.);
@@ -471,47 +466,6 @@ impl RenderOnce for Transport {
                 self.balanced && repeat.is_none() && shuffle.is_some(),
                 |row| row.child(div().w(metrics.side).flex_shrink_0()),
             )
-    }
-}
-
-/// The overflow beside the transport: where a sleep timer and a playback speed will live.
-#[derive(IntoElement)]
-pub struct TransportOverflow {
-    id: SharedString,
-    size: Pixels,
-    glyph: Pixels,
-}
-
-impl TransportOverflow {
-    pub fn new(id: impl Into<SharedString>, size: Pixels, glyph: Pixels) -> Self {
-        Self {
-            id: id.into(),
-            size,
-            glyph,
-        }
-    }
-}
-
-impl RenderOnce for TransportOverflow {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let menu: Menu = Rc::new(|menu, _, _| {
-            menu.label(t("playback_extras"))
-                .item(
-                    PopupMenuItem::new(t("sleep_timer"))
-                        .icon(icons::icon(TIMER))
-                        .disabled(true),
-                )
-                .item(
-                    PopupMenuItem::new(t("playback_speed"))
-                        .icon(icons::icon(GAUGE))
-                        .disabled(true),
-                )
-        });
-        MenuButton::new(self.id, menu).variant(MenuVariant::Icon {
-            size: self.size,
-            glyph: self.glyph,
-            tone: IconTone::default(),
-        })
     }
 }
 

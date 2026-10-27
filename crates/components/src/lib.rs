@@ -143,7 +143,5 @@ pub use track_list::{TrackActions, TrackDrag, TrackList, TrackListEvent, TrackLi
 pub use track_meta::{MarqueeText, MetaLayout, NowPlayingMeta, PlayingFromLink, TrackMarks};
 pub use track_row::TrackRow;
 pub use track_section::TrackSection;
-pub use transport::{
-    PlayPauseButton, RepeatButton, Transport, TransportMetrics, TransportOverflow, lit_accent,
-};
+pub use transport::{PlayPauseButton, RepeatButton, Transport, TransportMetrics, lit_accent};
 pub use volume_control::VolumeControl;
