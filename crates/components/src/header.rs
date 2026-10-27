@@ -155,7 +155,7 @@ impl MetaLine {
         }
     }
 
-    /// What it is, set before the first fact in a smaller bold type.
+    /// What it is, set before the first fact in a bolder, quieter ink.
     pub fn kind(mut self, kind: impl Into<SharedString>) -> Self {
         self.kind = Some(kind.into());
         self
@@ -184,7 +184,6 @@ impl RenderOnce for MetaLine {
         };
         let kind = self.kind.map(|kind| {
             div()
-                .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(style::white(0.4, cx))
                 .child(kind)
@@ -220,14 +219,9 @@ pub enum HeaderLayout {
     /// The cover, then the words, then the actions, along one row.
     #[default]
     Row,
-    /// A narrow column for a page that puts its list beside it.
-    Column,
     /// The artwork behind the words, edge to edge.
     Banner,
 }
-
-/// `w-80`: the column layout's width, a cover and a little air.
-const COLUMN: Pixels = px(320.);
 
 /// The block every detail page opens with: the cover, what it is, and what you can do to it.
 #[derive(IntoElement)]
@@ -443,43 +437,6 @@ impl DetailHeader {
             .into_any_element()
     }
 
-    fn column(mut self, cx: &App) -> AnyElement {
-        let cover = self.cover_element();
-        let facts = self.facts(true, None);
-        v_flex()
-            .w(COLUMN)
-            .flex_shrink_0()
-            .items_start()
-            .gap_5()
-            .pt_2()
-            .child(div().shadow_2xl().child(cover))
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap_2()
-                    .children(self.eyebrow)
-                    .child(
-                        div()
-                            .text_3xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title),
-                    )
-                    .children(facts)
-                    .children(self.description.map(|text| description(text, cx))),
-            )
-            .when(!self.actions.is_empty(), |column| {
-                column.child(
-                    h_flex()
-                        .mt_1()
-                        .gap_3()
-                        .items_center()
-                        .flex_wrap()
-                        .children(self.actions),
-                )
-            })
-            .into_any_element()
-    }
-
     fn banner(mut self, window: &Window, cx: &App) -> AnyElement {
         let facts = self.facts(true, Some(style::white(0.7, cx)));
         let radius = style::to_px(style::radius_2xl(), window);
@@ -547,7 +504,6 @@ impl RenderOnce for DetailHeader {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         match self.layout {
             HeaderLayout::Row => self.row(cx),
-            HeaderLayout::Column => self.column(cx),
             HeaderLayout::Banner => self.banner(window, cx),
         }
     }
