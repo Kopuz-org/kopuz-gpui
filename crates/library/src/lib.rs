@@ -988,7 +988,7 @@ impl Library {
                 .children((0..3).map(|_| {
                     skeleton::band(
                         self.grid.columns(),
-                        px(self.tile.width()),
+                        self.grid.tile_width(px(self.tile.width())),
                         facet.round_tiles(),
                         cx,
                     )

@@ -41,9 +41,9 @@ impl AlbumCollection {
                 albums.len(),
                 TILE,
                 mode,
-                move |_: &mut V, index, _, cx| match mode {
+                move |_: &mut V, index, width, _, cx| match mode {
                     GridMode::Tiles => album_tile(&albums[index])
-                        .size(TILE_COVER)
+                        .size(width - (TILE - TILE_COVER))
                         .frame(Frame::Card)
                         .into_any_element(),
                     GridMode::Rows => album_row(&albums[index])

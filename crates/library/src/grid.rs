@@ -138,7 +138,9 @@ impl Library {
                 self.total(),
                 px(self.tile.width()),
                 mode,
-                move |this: &mut Library, index, _, cx| this.cell(index, mode, facet, cx),
+                move |this: &mut Library, index, width, _, cx| {
+                    this.cell(index, width, mode, facet, cx)
+                },
             )
             .visit(|this: &mut Library, shown, window, cx| this.ensure_window(&shown, window, cx))
             .rail(rail)
@@ -149,12 +151,12 @@ impl Library {
     fn cell(
         &mut self,
         index: usize,
+        width: Pixels,
         mode: GridMode,
         facet: Facet,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         profile::elements::built();
-        let width = px(self.tile.width());
         let Some(tile) = self.tile_at(index).cloned() else {
             return match mode {
                 GridMode::Tiles => {
