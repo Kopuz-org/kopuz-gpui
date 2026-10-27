@@ -16,6 +16,8 @@ use crate::router::Router;
 const TOAST_GAP: gpui_kit::Pixels = gpui_kit::px(16.);
 /// Material's surface-container-low: the text colour at 4% over the window.
 const PANE_TINT: f32 = 0.04;
+/// How often the live theme rereads its palette file, the Dioxus app's interval.
+const LIVE_POLL: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Toasts rise from the bottom edge, so they clear the player bar only while it sits there.
 fn place_toasts(cx: &mut gpui_kit::App) {
@@ -89,6 +91,8 @@ pub struct Shell {
     system_artwork: Option<api::ArtworkRef>,
     // On its own timer: GPUI only renders on a change, and an idle app is when covers want releasing.
     _heartbeat: Task<()>,
+    // matugen and pywal rewrite their palette when the wallpaper changes, and nothing announces it.
+    _live_theme: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -104,6 +108,30 @@ impl Shell {
                     store::Residents::sweep(window, cx)
                 });
                 if swept.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Rereads the live palette while it is the theme; a file that has not changed costs one read.
+    fn live_theme(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LIVE_POLL).await;
+                let followed = this.update_in(cx, |this, window, cx| {
+                    if this.applied_theme.0 != theme::LIVE {
+                        return;
+                    }
+                    let path = ConfigModel::global(cx)
+                        .read(cx)
+                        .config()
+                        .ui
+                        .live_theme_path
+                        .clone();
+                    theme::follow_live(&path, Some(window), cx);
+                });
+                if followed.is_err() {
                     return;
                 }
             }
@@ -182,6 +210,7 @@ impl Shell {
             applied_theme,
             system_artwork: None,
             _heartbeat: Self::heartbeat(window, cx),
+            _live_theme: Self::live_theme(window, cx),
             _subscriptions: subscriptions,
         }
     }

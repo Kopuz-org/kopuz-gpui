@@ -1,0 +1,5 @@
+# Add to ~/.config/matugen/config.toml, with kopuz.json copied to ~/.config/matugen/templates/.
+# The Dioxus app reads the same file, so one template recolors both.
+[templates.kopuz]
+input_path = "~/.config/matugen/templates/kopuz.json"
+output_path = "~/.config/kopuz/matugen.json"

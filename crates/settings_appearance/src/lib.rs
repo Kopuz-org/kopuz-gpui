@@ -222,6 +222,26 @@ impl AppearanceSettings {
                 .setting(self.theme(cfg)),
             cx,
         );
+        // Shown only while it is the theme: the path means nothing to any other.
+        if cfg.ui.theme == theme::LIVE {
+            push(
+                &mut rows,
+                SettingRow::new(t("live_theme_file"))
+                    .bind("live_theme_path", cx)
+                    .description(
+                        theme::live_path(&cfg.ui.live_theme_path)
+                            .display()
+                            .to_string(),
+                    )
+                    .control(self.path_row(
+                        "live_theme_path",
+                        cfg.ui.live_theme_path.clone(),
+                        t("choose_palette"),
+                        cx,
+                    )),
+                cx,
+            );
+        }
         push(
             &mut rows,
             toggle_row(
@@ -371,7 +391,7 @@ impl AppearanceSettings {
                 ),
             cx,
         );
-        // TODO(parity): titlebar_mode, ui_style (no Vaxry layout), settings_layout and the live theme.
+        // TODO(parity): titlebar_mode, ui_style (no Vaxry layout) and settings_layout.
         rows
     }
 
@@ -391,6 +411,7 @@ impl AppearanceSettings {
             .map(|palette| (palette.name.to_string(), theme_label(palette.name)))
             .collect();
         options.push((theme::SYSTEM.to_string(), t("system_colors")));
+        options.push((theme::LIVE.to_string(), t("live_theme")));
         let mut custom: Vec<(String, SharedString)> = cfg
             .ui
             .custom_themes
@@ -418,6 +439,7 @@ fn path_edit(key: &str, value: String) -> Option<SettingsEdit> {
             BackgroundEdit::CustomBackgroundPath(value),
         )),
         "custom_font_path" => Some(SettingsEdit::Ui(UiEdit::CustomFontPath(value))),
+        "live_theme_path" => Some(SettingsEdit::Ui(UiEdit::LiveThemePath(value))),
         other => {
             tracing::warn!(key = other, "no path setting by that name");
             None

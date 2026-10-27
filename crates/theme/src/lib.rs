@@ -2,6 +2,7 @@
 
 mod accent;
 mod contrast;
+mod live;
 mod palettes;
 mod system;
 
@@ -16,6 +17,7 @@ pub use accent::{
     ACCENT_TWEEN, Surface, accent_for, accent_from, ambient, ground, swatches, wash_for,
 };
 pub use contrast::{AA, AA_LARGE, contrast, luminance, readable, readable_at, readable_on};
+pub use live::{LIVE, follow_live, live_colors, live_path, reset_live};
 pub use palettes::{BUILT_IN, palette};
 pub use system::{SYSTEM, system_colors};
 
@@ -100,6 +102,30 @@ impl Colors {
             progress: get("progress")?,
             danger: get("danger")?,
         })
+    }
+
+    /// Set the tokens `vars` names, by the editor's variable names; the rest stay as they are.
+    fn overlay(&mut self, vars: &HashMap<String, String>) {
+        for (key, value) in vars {
+            let token = match key.as_str() {
+                "bg" => &mut self.bg,
+                "raised" => &mut self.raised,
+                "surface" => &mut self.surface,
+                "text" => &mut self.text,
+                "text-muted" => &mut self.text_muted,
+                "accent" => &mut self.accent,
+                "accent-soft" => &mut self.accent_soft,
+                "accent-alt" => &mut self.accent_alt,
+                "accent-deep" => &mut self.accent_deep,
+                "highlight" => &mut self.highlight,
+                "highlight-dark" => &mut self.highlight_dark,
+                "progress" => &mut self.progress,
+                "danger" => &mut self.danger,
+                _ => continue,
+            };
+            *token = value.clone();
+        }
+        self.dark = is_dark(&self.bg);
     }
 }
 
@@ -203,7 +229,12 @@ pub fn apply_config(config: &Ui, window: Option<&mut Window>, cx: &mut App) {
         }
         return;
     }
-    // "album-art" and "live" recolor the default from a picture; until that lands they are it.
+    if name == LIVE {
+        reset_live(cx);
+        follow_live(&config.live_theme_path, window, cx);
+        return;
+    }
+    // "album-art" recolors the default from the cover; until that lands it is the default.
     apply_named("default", window, cx);
 }
 
