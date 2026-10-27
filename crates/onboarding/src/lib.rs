@@ -499,7 +499,15 @@ impl Render for FirstRun {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .bg(cx.theme().background)
-            .child(frame.child(body))
+            // At least the window's height and centred in it; a taller step still scrolls from its top.
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_h_full()
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(frame.child(body)),
+            )
     }
 }
 
