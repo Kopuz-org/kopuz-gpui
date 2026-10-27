@@ -102,7 +102,10 @@ struct Gesture {
 impl Gesture {
     /// Some(sideways) once decided; the row takes sideways gestures and leaves the rest to the page.
     fn feed(&mut self, delta: Point<f32>, now: Instant) -> Option<bool> {
-        if self.last.is_none_or(|last| now.duration_since(last) >= GESTURE_GAP) {
+        if self
+            .last
+            .is_none_or(|last| now.duration_since(last) >= GESTURE_GAP)
+        {
             *self = Gesture::default();
         }
         self.last = Some(now);
@@ -237,7 +240,10 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, &(x, y))| {
-                gesture.feed(Point::new(x, y), start + Duration::from_millis(10 * i as u64))
+                gesture.feed(
+                    Point::new(x, y),
+                    start + Duration::from_millis(10 * i as u64),
+                )
             })
             .collect()
     }
@@ -245,14 +251,22 @@ mod tests {
     #[test]
     fn a_vertical_swipe_with_a_sideways_first_wobble_stays_vertical() {
         let mut gesture = Gesture::default();
-        let seen = feed(&mut gesture, &[(1., 0.2), (0.5, 3.), (2., 9.), (3., 1.)], Instant::now());
+        let seen = feed(
+            &mut gesture,
+            &[(1., 0.2), (0.5, 3.), (2., 9.), (3., 1.)],
+            Instant::now(),
+        );
         assert_eq!(seen, [None, None, Some(false), Some(false)]);
     }
 
     #[test]
     fn a_sideways_swipe_is_held_through_its_vertical_jitter() {
         let mut gesture = Gesture::default();
-        let seen = feed(&mut gesture, &[(6., 1.), (0., 4.), (5., 0.)], Instant::now());
+        let seen = feed(
+            &mut gesture,
+            &[(6., 1.), (0., 4.), (5., 0.)],
+            Instant::now(),
+        );
         assert_eq!(seen, [Some(true), Some(true), Some(true)]);
     }
 

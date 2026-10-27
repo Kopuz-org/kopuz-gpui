@@ -8,9 +8,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
-    StyledImage as _, Window, div, img, linear_color_stop, linear_gradient, px, relative,
+    AnyElement, App, Bounds, Corners, ElementId, ImageSource, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Window, canvas, div, img,
+    linear_color_stop, linear_gradient, px, relative,
 };
 
 use crate::icon_button::{IconButton, IconTone};
@@ -207,26 +208,31 @@ impl RenderOnce for Cover {
             .justify_center()
             .bg(style::white(style::RAISED, cx))
             .map(|frame| match &self.artwork {
-                Some(artwork) => frame.child({
-                    let faint = style::white(style::TEXT_FAINT, cx);
-                    img(store::artwork_source(artwork, self.hq))
-                        .size(drawn)
-                        .flex_shrink_0()
-                        // GPUI masks are rects, so the picture rounds itself, widened by its overhang to meet the frame's curve.
-                        .rounded(radius + (drawn - self.size) / 2.)
-                        .object_fit(ObjectFit::Cover)
-                        // A cover that will not load is otherwise a blank square, which reads as slow.
-                        .with_fallback(move || {
-                            if let Some(spot) = &fell_back {
-                                spot.broken();
-                            }
-                            Icon::default()
-                                .path(placeholder)
-                                .size(glyph)
-                                .text_color(faint)
-                                .into_any_element()
-                        })
-                }),
+                Some(artwork) => frame
+                    .child({
+                        let faint = style::white(style::TEXT_FAINT, cx);
+                        img(store::artwork_source(artwork, self.hq))
+                            .size(self.size)
+                            .flex_shrink_0()
+                            .rounded(radius)
+                            .object_fit(ObjectFit::Cover)
+                            // A cover that will not load is otherwise a blank square, which reads as slow.
+                            .with_fallback(move || {
+                                if let Some(spot) = &fell_back {
+                                    spot.broken();
+                                }
+                                Icon::default()
+                                    .path(placeholder)
+                                    .size(glyph)
+                                    .text_color(faint)
+                                    .into_any_element()
+                            })
+                    })
+                    .when(drawn > self.size, |frame| {
+                        frame
+                            .relative()
+                            .child(zoomed(artwork, self.hq, drawn / self.size, radius))
+                    }),
                 None => frame.child(
                     Icon::default()
                         .path(self.placeholder)
@@ -241,6 +247,31 @@ impl RenderOnce for Cover {
             })
             .into_any_element()
     }
+}
+
+/// The grown picture, painted cropped to the frame: GPUI masks are rects, so only the image itself can round the crop.
+fn zoomed(artwork: &ArtworkRef, hq: bool, scale: f32, radius: Pixels) -> impl IntoElement {
+    let source = store::artwork_source(artwork, hq);
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let ImageSource::Custom(load) = &source else {
+                return;
+            };
+            let Some(Ok(data)) = load(window, cx) else {
+                return;
+            };
+            let fit = ObjectFit::Cover.get_bounds(bounds, data.size(0));
+            let grown = Bounds::centered_at(fit.center(), fit.size.map(|side| side * scale));
+            if let Err(error) =
+                window.paint_image(bounds, grown, Corners::all(radius), data, 0, false)
+            {
+                tracing::debug!(%error, "zoomed cover");
+            }
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
