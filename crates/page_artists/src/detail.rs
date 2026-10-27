@@ -162,6 +162,7 @@ impl ArtistDetail {
             show_index: true,
             show_cover: true,
             show_album: true,
+            show_artist: true,
             track_numbers: false,
             selectable: true,
         };

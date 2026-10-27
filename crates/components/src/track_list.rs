@@ -24,6 +24,7 @@ pub struct TrackListOptions {
     pub show_index: bool,
     pub show_cover: bool,
     pub show_album: bool,
+    pub show_artist: bool,
     pub track_numbers: bool,
     pub selectable: bool,
 }
@@ -34,6 +35,7 @@ impl Default for TrackListOptions {
             show_index: true,
             show_cover: true,
             show_album: true,
+            show_artist: true,
             track_numbers: false,
             selectable: true,
         }
@@ -380,7 +382,7 @@ impl TrackList {
 
     /// The columns the rows draw, for a page's header to sit over them.
     pub fn layout(&self) -> Layout {
-        columns::standard(self.options.show_album)
+        columns::standard(self.options.show_album, self.options.show_artist)
     }
 
     fn row(&self, index: usize, columns: &Layout, cx: &mut Context<Self>) -> AnyElement {

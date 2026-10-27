@@ -188,10 +188,16 @@ impl AlbumDetail {
 
     fn rebuild_groups(&mut self, cx: &mut Context<Self>) {
         let remote = self.capabilities.albums == AlbumPresentation::Remote;
+        // One artist on every row is already the header's eyebrow.
+        let various = self
+            .rows
+            .first()
+            .is_some_and(|first| self.rows.iter().any(|row| row.artist != first.artist));
         let options = TrackListOptions {
             show_index: true,
             show_cover: false,
             show_album: false,
+            show_artist: various,
             track_numbers: true,
             selectable: !remote,
         };

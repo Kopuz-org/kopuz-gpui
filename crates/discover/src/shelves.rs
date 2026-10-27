@@ -189,6 +189,7 @@ impl Shelves {
                     show_index: true,
                     show_cover: true,
                     show_album: false,
+                    show_artist: true,
                     track_numbers: false,
                     selectable: false,
                 })
