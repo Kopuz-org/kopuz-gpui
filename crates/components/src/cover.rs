@@ -144,28 +144,38 @@ impl Cover {
             None => 0.,
         };
         let hq = self.hq;
+        let rounded = self.rounded;
         div()
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .when_some(self.rounded, |frame, radius| frame.rounded(radius))
+            .when_some(rounded, |frame, radius| frame.rounded(radius))
             .when_some(self.artwork, |frame, artwork| {
                 frame.child(
                     img(store::artwork_source(&artwork, hq))
                         .absolute()
                         .top(relative(bleed))
                         .left(relative(bleed))
-                        .right(relative(bleed))
-                        .bottom(relative(bleed))
+                        // An auto size would be the image's own pixels, so insets alone never stretch it.
+                        .w(relative(1. - 2. * bleed))
+                        .h(relative(1. - 2. * bleed))
+                        // A clip is square, so the picture and the wash carry the corner themselves.
+                        .when_some(rounded, |img, radius| img.rounded(radius))
                         .object_fit(ObjectFit::Cover),
                 )
             })
             .when_some(self.scrim, |frame, scrim| {
-                frame.child(div().absolute().inset_0().bg(linear_gradient(
-                    0.,
-                    linear_color_stop(style::black(scrim.foot, cx), 0.),
-                    linear_color_stop(style::black(scrim.top, cx), scrim.reach),
-                )))
+                frame.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .when_some(rounded, |wash, radius| wash.rounded(radius))
+                        .bg(linear_gradient(
+                            0.,
+                            linear_color_stop(style::black(scrim.foot, cx), 0.),
+                            linear_color_stop(style::black(scrim.top, cx), scrim.reach),
+                        )),
+                )
             })
             .into_any_element()
     }
