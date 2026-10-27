@@ -411,6 +411,7 @@ impl AppearanceSettings {
             .map(|palette| (palette.name.to_string(), theme_label(palette.name)))
             .collect();
         options.push((theme::SYSTEM.to_string(), t("system_colors")));
+        options.push((theme::ALBUM_ART.to_string(), t("album_art_gradient")));
         options.push((theme::LIVE.to_string(), t("live_theme")));
         let mut custom: Vec<(String, SharedString)> = cfg
             .ui

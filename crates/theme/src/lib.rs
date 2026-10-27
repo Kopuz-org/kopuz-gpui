@@ -21,6 +21,9 @@ pub use live::{LIVE, follow_live, live_colors, live_path, reset_live};
 pub use palettes::{BUILT_IN, palette};
 pub use system::{SYSTEM, system_colors};
 
+/// The default palette, with the playing cover's light washed over the window behind it.
+pub const ALBUM_ART: &str = "album-art";
+
 /// A built-in Kopuz theme: the same thirteen colors the themes and the editor use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Palette {
@@ -234,7 +237,7 @@ pub fn apply_config(config: &Ui, window: Option<&mut Window>, cx: &mut App) {
         follow_live(&config.live_theme_path, window, cx);
         return;
     }
-    // "album-art" recolors the default from the cover; until that lands it is the default.
+    // Album art is the default palette; its cover light is `ambient`'s, and anything unknown is plain default.
     apply_named("default", window, cx);
 }
 

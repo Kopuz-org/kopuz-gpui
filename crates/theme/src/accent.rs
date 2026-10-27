@@ -87,6 +87,14 @@ pub fn wash_for(surface: Surface, window: &mut Window, cx: &mut App) -> Option<H
 
 /// The cover that lights the window and how far, or `None` where a preference keeps it the theme's.
 pub fn ambient(cx: &App) -> Option<(ArtworkRef, Spread)> {
+    // The album art theme is that light, so neither preference can turn it down.
+    if store::ConfigModel::global(cx).read(cx).config().ui.theme == crate::ALBUM_ART {
+        return PlayerModel::global(cx)
+            .read(cx)
+            .track()
+            .and_then(|track| track.artwork.clone())
+            .map(|artwork| (artwork, Spread::Full));
+    }
     let spread = match store::layout(cx).ambient {
         Ambient::Off => return None,
         Ambient::Glow => Spread::Glow,
