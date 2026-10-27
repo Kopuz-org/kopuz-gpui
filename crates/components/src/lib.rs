@@ -98,9 +98,7 @@ pub use filter_bar::{FilterBar, FilterChip, FilterEntry};
 pub use folders::{FolderBrowser, FolderList, parent_dir, pick_folders};
 pub use genre::{GENRE_TILE, GENRE_TILE_GAP, GenreCard};
 pub use grid::{GridMode, JumpRail, TileGrid, rail_letter};
-pub use header::{
-    DetailHeader, HeaderLayout, MetaLine, PageHeader, TitleSize, detail_header_skeleton,
-};
+pub use header::{DetailHeader, HeaderLayout, MetaLine, PageHeader, detail_header_skeleton};
 pub use heading::{Heading, SectionHeading};
 pub use icon_button::{FollowButton, IconButton, IconTone};
 pub use job::{JobLayout, JobLine, JobStop, ProgressBar};

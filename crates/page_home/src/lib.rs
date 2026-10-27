@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use api::{AlbumPage, ArtistPage, Page, StatsView, Table, TrackFilter, TrackPage, TrackSort};
 use components::format::t;
-use components::{EmptyState, PageHeader, TitleSize, icons};
+use components::{EmptyState, PageHeader, icons};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -322,12 +322,9 @@ impl Render for Home {
     }
 }
 
-/// `text-4xl font-black` "Home"; its shelves are arranged in Settings → Interface.
+/// "Home", titled like every page; its shelves are arranged in Settings → Interface.
 fn heading(_: &App) -> AnyElement {
-    PageHeader::new(t("home"))
-        .size(TitleSize::Display)
-        .flush()
-        .into_any_element()
+    PageHeader::new(t("home")).flush().into_any_element()
 }
 
 /// How many of the most-played tracks are resolved to name their artists.

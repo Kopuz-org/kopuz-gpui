@@ -11,15 +11,10 @@ use gpui_kit::{
     Pixels, RenderOnce, SharedString, Styled, Window, div, px, rems,
 };
 
-/// How big a page's title is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum TitleSize {
-    /// `text-3xl font-semibold`, every page but one.
-    #[default]
-    Page,
-    /// `text-4xl font-black`, the home page's greeting.
-    Display,
-}
+/// `text-3xl` on its `leading-9`: every page's title.
+const TITLE: (f32, f32) = (1.875, 2.25);
+/// `text-sm` on its `leading-5`: the count beside it.
+const COUNT: (f32, f32) = (0.875, 1.25);
 
 /// The title block every page opens with, with its actions on the right.
 #[derive(IntoElement)]
@@ -28,7 +23,6 @@ pub struct PageHeader {
     subtitle: Option<SharedString>,
     count: Option<SharedString>,
     icon: Option<&'static str>,
-    size: TitleSize,
     flush: bool,
     actions: Vec<AnyElement>,
 }
@@ -40,7 +34,6 @@ impl PageHeader {
             subtitle: None,
             count: None,
             icon: None,
-            size: TitleSize::Page,
             flush: false,
             actions: Vec::new(),
         }
@@ -63,11 +56,6 @@ impl PageHeader {
         self
     }
 
-    pub fn size(mut self, size: TitleSize) -> Self {
-        self.size = size;
-        self
-    }
-
     /// No space of its own under it, for a page that spaces its column itself.
     pub fn flush(mut self) -> Self {
         self.flush = true;
@@ -81,16 +69,35 @@ impl PageHeader {
 }
 
 impl RenderOnce for PageHeader {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let quiet =
             |text: SharedString| div().text_sm().text_color(style::slate_400(cx)).child(text);
         let title = div()
+            .text_size(rems(TITLE.0))
+            .line_height(rems(TITLE.1))
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().foreground)
-            .map(|title| match self.size {
-                TitleSize::Page => title.text_3xl().font_weight(FontWeight::SEMIBOLD),
-                TitleSize::Display => title.text_size(rems(2.25)).font_weight(FontWeight::BLACK),
-            })
             .child(self.title);
+        // Taffy aligns a text box's bottom, not its baseline, so the count is lowered by hand.
+        let font = window
+            .text_system()
+            .resolve_font(&window.text_style().font());
+        let baseline = |(size, line): (f32, f32)| {
+            window.text_system().baseline_offset(
+                font,
+                style::to_px(rems(size), window),
+                style::to_px(rems(line), window),
+            )
+        };
+        let lower = baseline(TITLE) - baseline(COUNT);
+        let count = self.count.map(|count| {
+            div()
+                .mt(lower)
+                .text_size(rems(COUNT.0))
+                .line_height(rems(COUNT.1))
+                .text_color(style::slate_400(cx))
+                .child(count)
+        });
         h_flex()
             .w_full()
             .justify_between()
@@ -113,13 +120,7 @@ impl RenderOnce for PageHeader {
                                         .text_color(cx.theme().primary_hover),
                                 )
                             })
-                            .child(
-                                h_flex()
-                                    .items_baseline()
-                                    .gap_3()
-                                    .child(title)
-                                    .children(self.count.map(quiet)),
-                            ),
+                            .child(h_flex().items_start().gap_3().child(title).children(count)),
                     )
                     .children(self.subtitle.map(quiet)),
             )
