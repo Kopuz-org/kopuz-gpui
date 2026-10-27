@@ -6,8 +6,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    ScrollHandle, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled, Window,
-    div, linear_color_stop, linear_gradient, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    linear_color_stop, linear_gradient, px,
 };
 
 use crate::heading::{Heading, SectionHeading};
@@ -24,6 +24,7 @@ const FORWARD: u64 = 6;
 const HANDLE: u64 = 7;
 const ROW: u64 = 8;
 const FRAME: u64 = 9;
+const GESTURE: u64 = 11;
 const GLIDE: u64 = 40;
 /// An arrow's hover and size ride on its own channel, offset by these.
 const ARROW_HOVER: u64 = 10;
@@ -133,6 +134,7 @@ impl RenderOnce for Carousel {
                 .read(cx)
                 .clone(),
         };
+        let wheel = scroll::sideways(motion::channel(&id, GESTURE), &handle, window, cx);
         let stride = self.tile + self.gap;
         scroll::smooth_x(motion::channel(&id, GLIDE), &handle, stride, window, cx);
         let (over, pointer) = motion::hovered(motion::channel(&id, HOVER), window, cx);
@@ -222,10 +224,8 @@ impl RenderOnce for Carousel {
                             .pt_2()
                             .pb_6()
                             .items_start()
-                            .overflow_x_scroll()
-                            // Without this a bare wheel notch would scroll the page and slide the row at once.
-                            .restrict_scroll_to_axis()
-                            .on_scroll_wheel(wheel(handle.clone()))
+                            .overflow_x_hidden()
+                            .on_scroll_wheel(wheel)
                             .track_scroll(&handle)
                             .children(cells),
                     )
@@ -246,18 +246,6 @@ fn window_of(handle: &ScrollHandle, stride: Pixels, count: usize) -> (usize, usi
     let first = ((-handle.offset().x.as_f32() / stride).floor().max(0.) as usize).min(count);
     let reach = (width.as_f32() / stride).ceil() as usize + 2;
     (first, (first + reach).min(count))
-}
-
-/// Shift and the wheel drives the row sideways, since a bare notch belongs to the page.
-fn wheel(handle: ScrollHandle) -> impl Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static {
-    move |event, window, cx| {
-        let delta = event.delta.pixel_delta(window.line_height());
-        if !event.modifiers.shift || delta.y == px(0.) {
-            return;
-        }
-        scroll::nudge_x(&handle, -delta.y);
-        cx.stop_propagation();
-    }
 }
 
 /// One arrow's nudge: a viewport's worth, so a click lands the next screenful of tiles.

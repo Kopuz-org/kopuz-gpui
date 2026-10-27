@@ -104,6 +104,7 @@ impl Category {
 pub struct Settings {
     category: Category,
     scroll: gpui_kit::ScrollHandle,
+    fan: gpui_kit::ScrollHandle,
     search: Entity<InputState>,
     searching: bool,
     appearance: Entity<AppearanceSettings>,
@@ -133,6 +134,7 @@ impl Settings {
         let mut settings = Self {
             category,
             scroll: gpui_kit::ScrollHandle::new(),
+            fan: gpui_kit::ScrollHandle::new(),
             search,
             searching: false,
             appearance: cx.new(|cx| AppearanceSettings::new(window, cx)),
@@ -219,7 +221,7 @@ impl Settings {
 
 impl Settings {
     /// The category fan, as its top-bar branch: the CD disc is rotated clip-paths GPUI cannot draw.
-    fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = Category::ALL.iter().map(|category| {
             Tab::new(category.slug(), category.icon()).label(Some(category.label()))
         });
@@ -237,8 +239,14 @@ impl Settings {
             .w_full()
             .flex_none()
             .mb_4()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
+            .overflow_x_hidden()
+            .track_scroll(&self.fan)
+            .on_scroll_wheel(components::scroll::sideways(
+                "settings-fan-wheel",
+                &self.fan,
+                window,
+                cx,
+            ))
             .border_b_1()
             .border_color(style::white(FAN_BORDER, cx))
             .bg(components::settings::panel_background(FAN_BG, cx))
@@ -309,7 +317,7 @@ impl Render for Settings {
                             .when(!locks.is_empty(), |page| {
                                 page.child(self.managed_notice(&locks))
                             })
-                            .child(self.rail(cx))
+                            .child(self.rail(window, cx))
                             .when(empty, |page| {
                                 page.child(EmptyState::new(t_with(
                                     "no_results_found",
