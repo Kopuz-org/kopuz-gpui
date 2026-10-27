@@ -212,8 +212,8 @@ impl RenderOnce for Cover {
                     img(store::artwork_source(artwork, self.hq))
                         .size(drawn)
                         .flex_shrink_0()
-                        // The frame's mask is a rect, so the picture rounds its own corners.
-                        .rounded(radius)
+                        // GPUI masks are rects, so the picture rounds itself, widened by its overhang to meet the frame's curve.
+                        .rounded(radius + (drawn - self.size) / 2.)
                         .object_fit(ObjectFit::Cover)
                         // A cover that will not load is otherwise a blank square, which reads as slow.
                         .with_fallback(move || {
