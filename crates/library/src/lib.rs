@@ -25,9 +25,9 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Render,
-    ScrollStrategy, SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
-    actions, div, px,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Pixels,
+    Point, Render, ScrollStrategy, SharedString, Styled as _, Subscription, Task,
+    UniformListScrollHandle, Window, actions, div, px,
 };
 use store::layout::{Column, Density, TileSize, ViewMode};
 use store::{
@@ -138,6 +138,8 @@ pub struct Library {
     search: Entity<InputState>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    // Where each facet was scrolled to, so switching back lands where it was left.
+    offsets: HashMap<Facet, Point<Pixels>>,
     // The tiles share the table's scroller, so a jump lands the same index in either.
     grid: components::TileGrid,
 
@@ -281,6 +283,7 @@ impl Library {
             focus: components::focus::stop_handle(cx),
             grid: components::TileGrid::new("library-grid").sharing(scroll.clone()),
             scroll,
+            offsets: HashMap::new(),
             tracks,
             albums,
             artists,
@@ -390,8 +393,10 @@ impl Library {
             return;
         }
         let typed = filters.search.clone();
+        let left = self.filters.facet;
         self.filters = filters;
         self.selection.clear();
+        self.turn(left);
         self.search
             .update(cx, |state, cx| state.set_value(typed, window, cx));
         self.read_layout(cx);
@@ -421,15 +426,28 @@ impl Library {
         if filters == self.filters {
             return;
         }
-        let facet_changed = filters.facet != self.filters.facet;
+        let left = self.filters.facet;
         self.filters = filters;
         self.selection.clear();
-        if facet_changed {
+        if left != self.filters.facet {
             self.read_layout(cx);
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.turn(left);
         }
         self.publish(push, cx);
         self.refetch(cx);
+    }
+
+    /// Keep where `left` was scrolled to, and put the facet now showing back where it was.
+    fn turn(&mut self, left: Facet) {
+        let showing = self.filters.facet;
+        if showing == left {
+            return;
+        }
+        let mut state = self.scroll.0.borrow_mut();
+        self.offsets.insert(left, state.base_handle.offset());
+        state.deferred_scroll_to_item = None;
+        let back = self.offsets.get(&showing).copied().unwrap_or_default();
+        state.base_handle.set_offset(back);
     }
 
     pub(crate) fn filters(&self) -> &Filters {
