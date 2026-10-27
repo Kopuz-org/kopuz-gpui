@@ -205,6 +205,11 @@ impl SourcesModel {
         offers && !self.offline_reads()
     }
 
+    /// A listing's `offline` filter: `Some(true)` keeps it to what plays from a copy here.
+    pub fn offline_filter(&self) -> Option<bool> {
+        (self.capabilities().downloads && self.offline_reads()).then_some(true)
+    }
+
     /// The active source's capabilities; all off until sources load.
     pub fn capabilities(&self) -> SourceCapabilities {
         self.active()

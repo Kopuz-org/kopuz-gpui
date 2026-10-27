@@ -25,8 +25,6 @@ use store::{
 
 use crate::ops;
 
-// TODO(offline): filtering the listing to downloaded tracks waits on an offline seam the checklist flags as wrong.
-
 // `w-64 h-64` on the showcase, `max-w-[300px]` on the catalog-styled page.
 const HERO_COVER: Pixels = px(256.);
 const REMOTE_COVER: Pixels = px(300.);
@@ -97,7 +95,10 @@ impl AlbumDetail {
         let downloads = DownloadsModel::global(cx);
         let subscriptions = vec![
             cx.observe(&album, |this, _, cx| this.sync(cx)),
-            cx.observe(&sources, |this, _, cx| this.sync(cx)),
+            cx.observe(&sources, |this, _, cx| {
+                this.sync(cx);
+                this.refresh_rows(cx);
+            }),
             cx.observe(&tracks, |this, _, cx| this.refresh_rows(cx)),
             cx.observe(&remote, |this, _, cx| this.refresh_rows(cx)),
             cx.observe(&downloads, |this, _, cx| {
@@ -169,10 +170,14 @@ impl AlbumDetail {
     }
 
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
+        let offline = SourcesModel::global(cx).read(cx).offline_filter().is_some();
         let mut rows = match self.remote.read(cx).value().cloned().flatten() {
-            Some(detail) if !detail.tracks.is_empty() => detail.tracks,
+            Some(detail) if !offline && !detail.tracks.is_empty() => detail.tracks,
             _ => self.tracks.read(cx).value().cloned().unwrap_or_default(),
         };
+        if offline {
+            rows.retain(|track| track.offline || track.cached);
+        }
         ops::in_album_order(&mut rows);
         if rows != self.rows {
             self.keys = ops::keys_of(&rows).into();
