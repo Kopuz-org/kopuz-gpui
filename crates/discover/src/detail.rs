@@ -265,7 +265,7 @@ impl Render for CatalogArtist {
             .child(
                 v_flex()
                     .w_full()
-                    .px_10()
+                    .px(components::style::page_inset())
                     .pt_6()
                     .pb_10()
                     .gap_8()

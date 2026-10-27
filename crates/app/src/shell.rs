@@ -3,7 +3,7 @@
 use gpui_kit::component::{ActiveTheme as _, Root, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Styled,
     Subscription, Task, Window, div, px,
 };
 use gpui_kit::{FocusHandle, InteractiveElement as _, actions};
@@ -308,6 +308,26 @@ impl Render for Shell {
         // A skin with rounded panes sets the page and the side panel apart as tonal cards.
         let skin = components::style::chrome();
         let paned = skin.pane_radius > px(0.);
+        let docked = [
+            (nav_left, skin.rail_width),
+            (playlists_open, playlists_width),
+            (panel_open && connected, panel_width),
+        ];
+        let beside: Pixels = docked
+            .iter()
+            .filter(|(open, _)| *open)
+            .map(|(_, width)| *width)
+            .sum();
+        let gaps = match paned {
+            true => {
+                let between = docked.iter().filter(|(open, _)| *open).count() as f32;
+                let edges = if nav_left { 1.5 } else { 3. };
+                skin.pane_gap * (between + edges)
+            }
+            false => px(0.),
+        };
+        // Pages render after this returns, so they read the inset of the pane they are drawn in.
+        components::style::set_page_pane(window.viewport_size().width - beside - gaps);
         let card = |pane: gpui_kit::Div| match paned {
             true => pane
                 .rounded(skin.pane_radius)
@@ -359,7 +379,7 @@ impl Render for Shell {
                                 .relative()
                                 // A disconnect dims the page and banners over it rather than
                                 // replacing the window, so what was on screen stays on screen.
-                                .child(topbar::content_frame().h_full().child(page))
+                                .child(page)
                                 .child(self.overlays.clone())
                                 .child(self.debug_overlay.clone()),
                         )
