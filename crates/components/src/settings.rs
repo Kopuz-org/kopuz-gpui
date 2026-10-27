@@ -441,6 +441,7 @@ pub fn section(title: impl Into<SharedString>) -> Section {
         title: title.into(),
         rows: Vec::new(),
         opaque: false,
+        alone: false,
     }
 }
 
@@ -449,12 +450,19 @@ pub struct Section {
     title: SharedString,
     rows: Vec<AnyElement>,
     opaque: bool,
+    alone: bool,
 }
 
 impl Section {
     /// Its contents are cards, not searchable rows, so the filter can only go by this title.
     pub fn opaque(mut self) -> Self {
         self.opaque = true;
+        self
+    }
+
+    /// The only section on its tab, whose label already names it, so it has no header until a search stacks it with others.
+    pub fn alone(mut self) -> Self {
+        self.alone = true;
         self
     }
 }
@@ -480,9 +488,10 @@ impl RenderOnce for Section {
             }
         }
         let searching = query(cx).is_some();
+        let headless = self.alone && !searching;
         let open = window.use_keyed_state(scoped("section-open", &self.title), cx, |_, _| true);
         // A filtered pass must not leave a match hidden inside a section that was collapsed earlier.
-        let expanded = searching || *open.read(cx);
+        let expanded = searching || headless || *open.read(cx);
         let last = self.rows.len().saturating_sub(1);
         let (over, hovered) = motion::hovered(scoped("section-hover", &self.title), window, cx);
         let header_target = if over {
@@ -506,41 +515,43 @@ impl RenderOnce for Section {
             .border_color(style::white(CARD_BORDER, cx))
             .bg(panel_background(CARD_BG, cx))
             .shadow_lg()
-            .child(
-                h_flex()
-                    .id(scoped("section", &self.title))
-                    .w_full()
-                    .gap_3()
-                    .px_5()
-                    .py_3()
-                    .justify_between()
-                    .items_center()
-                    .bg(header_bg)
-                    .cursor_pointer()
-                    .on_hover(motion::track(hovered))
-                    .on_click(move |_, _, cx| {
-                        open.update(cx, |held, cx| {
-                            *held = !*held;
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(style::white(HEADING, cx))
-                            .child(SharedString::from(self.title.to_uppercase())),
-                    )
-                    .child(
-                        icons::icon(if expanded {
-                            icons::CHEVRON_UP
-                        } else {
-                            icons::CHEVRON_DOWN
+            .when(!headless, |card| {
+                card.child(
+                    h_flex()
+                        .id(scoped("section", &self.title))
+                        .w_full()
+                        .gap_3()
+                        .px_5()
+                        .py_3()
+                        .justify_between()
+                        .items_center()
+                        .bg(header_bg)
+                        .cursor_pointer()
+                        .on_hover(motion::track(hovered))
+                        .on_click(move |_, _, cx| {
+                            open.update(cx, |held, cx| {
+                                *held = !*held;
+                                cx.notify();
+                            });
                         })
-                        .with_size(style::text_11())
-                        .text_color(style::white(HEADING, cx)),
-                    ),
-            )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(style::white(HEADING, cx))
+                                .child(SharedString::from(self.title.to_uppercase())),
+                        )
+                        .child(
+                            icons::icon(if expanded {
+                                icons::CHEVRON_UP
+                            } else {
+                                icons::CHEVRON_DOWN
+                            })
+                            .with_size(style::text_11())
+                            .text_color(style::white(HEADING, cx)),
+                        ),
+                )
+            })
             .when(expanded, |card| {
                 card.child(
                     v_flex()

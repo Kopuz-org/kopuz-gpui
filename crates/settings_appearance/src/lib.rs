@@ -448,7 +448,11 @@ impl Render for AppearanceSettings {
             .pb_4()
             .pr_2()
             .when(self.shows("general"), |panel| {
-                panel.child(section(t("general")).children(self.general(&cfg, cx)))
+                panel.child(
+                    section(t("general"))
+                        .alone()
+                        .children(self.general(&cfg, cx)),
+                )
             })
             .when(self.shows("appearance"), |panel| {
                 panel.child(section(t("appearance")).children(self.appearance(&cfg, cx)))

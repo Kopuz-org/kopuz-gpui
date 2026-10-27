@@ -198,7 +198,7 @@ impl PlaybackSettings {
             .config()
             .library
             .offline_quality;
-        section(t("offline_downloads")).children(
+        section(t("offline_downloads")).alone().children(
             SettingRow::new(t("download_quality"))
                 .bind("offline_quality", cx)
                 .description(t("download_quality_description"))
@@ -229,6 +229,7 @@ impl PlaybackSettings {
             .unwrap_or(0);
 
         section(t("metadata"))
+            .alone()
             .children(components::settings::when_unfiltered(
                 div().px_5().py_2p5().child(self.artwork.clone()),
                 cx,
@@ -302,6 +303,7 @@ impl PlaybackSettings {
         let sample_rate = config.playback.sample_rate_mode;
 
         section(t("player_settings"))
+            .alone()
             .children(
                 SettingRow::new(t("crossfade"))
                     .bind("crossfade_seconds", cx)
@@ -393,6 +395,7 @@ impl PlaybackSettings {
             .system
             .tracing_enabled;
         section(t("logs"))
+            .alone()
             .children(
                 toggle_row(
                     "tracing_enabled",
