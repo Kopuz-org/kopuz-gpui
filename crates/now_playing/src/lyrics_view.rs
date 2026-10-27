@@ -317,7 +317,7 @@ impl LyricsView {
             cx.observe(&playhead, |this, _, cx| this.on_playhead(cx)),
             cx.observe(&config, |_, _, cx| cx.notify()),
         ];
-        Self {
+        let mut view = Self {
             lyrics: Lyrics::Idle,
             key: None,
             generation: 0,
@@ -330,7 +330,10 @@ impl LyricsView {
             slide: None,
             _fetch: None,
             _subscriptions: subscriptions,
-        }
+        };
+        // A panel opened on a track already loaded sees no change to follow, so it asks now.
+        view.track_changed(&player, cx);
+        view
     }
 
     /// A tick only matters here once the sung line changes, or the list has drifted off its parking spot.
