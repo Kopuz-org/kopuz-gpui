@@ -597,8 +597,10 @@ impl Default for Home {
 
 /// The home shelves, in their designed order.
 pub const SHELVES: &[&str] = &[
+    "hero",
     "for_you",
     "jump_back_in",
+    "listen_now",
     "recently_added",
     "made_for_you",
     "top_artists",
@@ -1262,15 +1264,12 @@ mod tests {
     fn moving_a_shelf_changes_what_the_page_draws() {
         let mut home = Home::default();
         home.step("jump_back_in", -1);
-        assert_eq!(&home.visible()[..2], &["jump_back_in", "for_you"]);
+        assert_eq!(&home.visible()[1..3], &["jump_back_in", "for_you"]);
     }
 
     #[test]
-    fn for_you_leads_a_fresh_home() {
-        assert_eq!(
-            &Home::default().visible()[..2],
-            &["for_you", "jump_back_in"]
-        );
+    fn the_hero_and_then_for_you_lead_a_fresh_home() {
+        assert_eq!(&Home::default().visible()[..2], &["hero", "for_you"]);
     }
 
     fn saved(names: &[&str]) -> Home {
@@ -1296,7 +1295,9 @@ mod tests {
         assert_eq!(
             home.visible(),
             &[
+                "listen_now",
                 "recently_added",
+                "hero",
                 "for_you",
                 "jump_back_in",
                 "made_for_you",
@@ -1314,7 +1315,9 @@ mod tests {
         assert_eq!(
             home.order,
             [
+                "listen_now",
                 "recently_added",
+                "hero",
                 "for_you",
                 "jump_back_in",
                 "made_for_you",
@@ -1331,7 +1334,7 @@ mod tests {
         home.hidden.push("jump_back_in".into());
         let visible = home.visible();
         assert!(!visible.contains(&"jump_back_in"));
-        assert_eq!(&visible[..2], &["recently_added", "for_you"]);
+        assert_eq!(&visible[1..4], &["recently_added", "hero", "for_you"]);
         assert_eq!(visible.last(), Some(&"recently_played"));
     }
 

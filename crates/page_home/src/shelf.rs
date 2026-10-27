@@ -31,7 +31,9 @@ pub(crate) fn carousel(shelf: &Shelf, handle: &ScrollHandle) -> Carousel {
 /// The i18n key a shelf is titled by.
 pub(crate) fn title(name: &str) -> &'static str {
     match name {
+        "hero" => "home_section_hero",
         "jump_back_in" => "jump_back_in",
+        "listen_now" => "listen_now",
         "for_you" => "for_you",
         "recently_added" => "recently_added",
         "made_for_you" => "made_for_you",
