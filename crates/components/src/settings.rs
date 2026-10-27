@@ -64,6 +64,11 @@ pub fn select_width() -> Rems {
     rems(13.75)
 }
 
+/// `h-8`, the one height every settings control is drawn at, so a row of them lines up.
+pub fn control_height() -> Rems {
+    rems(2.)
+}
+
 /// `w-40`, the track every settings slider is drawn at.
 fn slider_width() -> Rems {
     rems(10.)
@@ -154,21 +159,36 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Choice<T> {
             .find(|(value, _)| *value == self.current)
             .map(|(_, label)| label.clone())
             .unwrap_or_else(|| t("choose"));
+        let locked = self.locked;
         let trigger = Button::new(self.id)
             .outline()
-            .justify_between()
-            .label(label)
+            .small()
+            .h(control_height())
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .justify_between()
+                    .child(div().min_w_0().truncate().child(label))
+                    .when(!locked, |content| {
+                        content.child(
+                            icons::icon(icons::CHEVRON_DOWN)
+                                .with_size(px(14.))
+                                .flex_shrink_0(),
+                        )
+                    }),
+            )
             .map(|trigger| match self.fill {
                 true => trigger.flex_1(),
                 false => trigger.w(select_width()),
             });
         // A disabled trigger still opens its dropdown, so a locked one gets none.
-        if self.locked {
+        if locked {
             return trigger.disabled(true).into_any_element();
         }
         let (current, options, write) = (self.current, self.options, self.write);
         trigger
-            .icon(icons::icon(icons::CHEVRON_DOWN))
             .dropdown_menu(move |mut menu, _, _| {
                 for (value, label) in &options {
                     let item = PopupMenuItem::new(label.clone()).checked(*value == current);
@@ -759,13 +779,13 @@ impl RenderOnce for SettingRow {
 /// What a toggle answers with; both halves share one handler, so it is counted, not moved.
 type Answer = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
-/// `w-48`, the track the thumb slides along.
+/// The track the thumb slides along: as wide as a choice's trigger, so the column of controls is one width.
 fn toggle_width() -> Rems {
-    rems(12.)
+    select_width()
 }
 
-/// `inset-inline-start: 4px`, the gap the thumb keeps from the track's ends.
-const THUMB_INSET: f32 = 4.;
+/// The gap the thumb keeps from the track's ends.
+const THUMB_INSET: f32 = 2.;
 /// `border`, which the thumb's `50%` resolves against the padding box without.
 const TOGGLE_BORDER: f32 = 1.;
 
@@ -826,11 +846,11 @@ impl Toggle {
         let half = h_flex()
             .id(id)
             .flex_1()
-            .h_8()
+            .h_full()
             .items_center()
             .justify_center()
-            .rounded(style::radius_lg())
-            .text_size(style::text_11())
+            .rounded(style::radius_md())
+            .text_xs()
             .font_weight(FontWeight::BOLD)
             .text_color(text)
             .child(label);
@@ -870,19 +890,20 @@ impl RenderOnce for Toggle {
         let thumb = div()
             .absolute()
             .left(offset)
-            .h_8()
+            .top(px(THUMB_INSET))
+            .bottom(px(THUMB_INSET))
             .w(half - px(THUMB_INSET))
-            .rounded(style::radius_lg())
+            .rounded(style::radius_md())
             .bg(style::white(style::HOVER, cx));
         let on = self.half(true, t("enabled"), window, cx);
         let off = self.half(false, t("disabled"), window, cx);
         h_flex()
             .relative()
-            .w_48()
-            .h_10()
-            .p_1()
+            .w(toggle_width())
+            .h(control_height())
+            .p(px(THUMB_INSET))
             .items_center()
-            .rounded(style::radius_xl())
+            .rounded(style::radius_lg())
             .border_1()
             .border_color(style::white(style::BORDER_SOFT, cx))
             .bg(style::white(style::RAISED, cx))
