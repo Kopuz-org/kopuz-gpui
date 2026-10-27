@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, px,
+    Window, div, px, rems,
 };
 use store::{Navigator, Pictured, Route, Target};
 
@@ -313,11 +313,16 @@ impl RenderOnce for Tile {
         .when_some(click, |tile, click| {
             tile.on_click(move |event, window, cx| click(event, window, cx))
         })
-        .child(cover)
-        .child(lines)
-        .when(focused || self.cursor, |tile| {
-            tile.child(crate::focus::ring(style::radius_xl(), cx))
-        });
+        // The ring traces the cover: around a bare tile it would hug the title's first letter.
+        .child(
+            div()
+                .relative()
+                .child(cover)
+                .when(focused || self.cursor, |cover| {
+                    cover.child(crate::focus::ring(rems(radius / window.rem_size()), cx))
+                }),
+        )
+        .child(lines);
         tile.with_context_menu(menus::pictured(self.menu.map(menus::menu_for), picture))
     }
 }
