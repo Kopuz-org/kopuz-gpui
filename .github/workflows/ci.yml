@@ -1,0 +1,55 @@
+name: ci
+
+# Releases are cut from Kopuz-org/kopuz, which carries this repo as a submodule. This checks it against kopuz master.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    env:
+      SQLX_OFFLINE: "true"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: kopuz-gpui
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Kopuz-org/kopuz
+          path: kopuz
+          persist-credentials: false
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libssl-dev libasound2-dev libopus-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev
+
+      # The toolchain and its components come from kopuz-gpui's rust-toolchain.toml.
+      - name: Install the toolchain
+        working-directory: kopuz-gpui
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kopuz-gpui
+
+      - name: Build against kopuz master
+        run: kopuz-gpui/scripts/use-kopuz.sh kopuz
+
+      - name: Check
+        working-directory: kopuz-gpui
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          scripts/check_hover.sh
