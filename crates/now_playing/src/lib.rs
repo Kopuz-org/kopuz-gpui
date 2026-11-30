@@ -25,7 +25,7 @@ use gpui_kit::{
     Render, Subscription, Task, Window,
 };
 use store::layout::SheetTab;
-use store::{Chrome, ConfigModel, FavoritesModel, PlayerModel, QueueModel, SourcesModel};
+use store::{Chrome, ConfigModel, FavoritesModel, HubModel, PlayerModel, QueueModel, SourcesModel};
 
 pub use bar::{bar_height, utility_metrics};
 pub use lyrics_view::LyricsView;
@@ -202,7 +202,14 @@ impl NowPlaying {
                 |_, _, cx| cx.notify(),
             ),
             cx.observe(&FavoritesModel::global(cx), |_, _, cx| cx.notify()),
-            cx.observe(&ConfigModel::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&ConfigModel::global(cx), |this, _, cx| {
+                this.forget_devices(cx);
+                cx.notify();
+            }),
+            cx.observe(&HubModel::global(cx), |this, _, cx| {
+                this.forget_devices(cx);
+                cx.notify();
+            }),
             cx.observe(&store::LayoutModel::global(cx), |this, _, cx| {
                 this.tab = store::layout(cx).sheet.tab;
                 cx.notify();
