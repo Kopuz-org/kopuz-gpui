@@ -1,6 +1,6 @@
 # Report: kopuz's GPUI app on Android (gpui-mobile spike)
 
-Branch `gpui-mobile-spike`. Everything is under `spikes/gpui-mobile/`. Nothing outside that folder
+Branch `gpui-mobile-spike`. Everything is under `mobile/`. Nothing outside that folder
 changed, and the legacy app is untouched. The details behind this summary are in `ANALYSIS.md` (how the
 frontends reach the daemon, and what the GPUI app depends on), `UPSTREAM.md` (gpui-pre-mobile against
 kopuz's versions, plus the build recipe) and `FOREGROUND_SERVICE.md` (the on-device daemon plan).
@@ -18,11 +18,11 @@ property `debug.kopuz.spike.addr` is set, which `scripts/run-dev.sh` does.
 platform becomes active, and again on the next three ticks. The screenshot 2 s after resume is now 0%
 black (it was 100% black before). The runtime density change is still not applied (upstream).
 
-**The real app runs.** `apps/kopuz/app` now has a library target, `kopuz_app`. Its old `main` body is
+**The real app runs.** `crates/app` now has a library target, `kopuz_app`. Its old `main` body is
 `run()`, and an Android-only `run_in_process` opens the main window from the `Application::run`
 callback rather than from a task, because of gpui-pre-mobile's lock (see above). `link::init_in_process`
 hands the in-process `Arc<dyn KopuzApi>` to the same supervisor and event relay that desktop uses.
-The host package `spikes/gpui-mobile/kopuz-android` builds `apps/kopuz/app` with gpui-kit 0.6.4
+The host package `mobile/kopuz-android` builds `crates/app` with gpui-kit 0.6.4
 for aarch64-linux-android. On the emulator it opened its real first-run screen, and a tap went
 through to the real shell, with no crash. **That proves gpui-kit 0.6.4 builds and runs on Android.**
 The root `Cargo.toml` and `Cargo.lock` are unchanged; the Android build lives in the spike's own

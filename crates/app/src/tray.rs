@@ -289,7 +289,7 @@ fn sync(cx: &mut App) {
 
 /// The logo as RGBA, or `None` with a warning.
 fn logo() -> Option<image::RgbaImage> {
-    match image::load_from_memory(include_bytes!("../../../legacy/kopuz/assets/logo-128.png")) {
+    match image::load_from_memory(include_bytes!("../../../assets/logo-128.png")) {
         Ok(image) => Some(image.into_rgba8()),
         Err(error) => {
             tracing::warn!(%error, "could not read the tray icon");

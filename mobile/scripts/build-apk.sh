@@ -27,7 +27,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 SPIKE_DIR=$(dirname -- "$SCRIPT_DIR")
-REPO=$(dirname -- "$(dirname -- "$SPIKE_DIR")")
+. "$SCRIPT_DIR/kopuz-dir.sh"
 . "$SCRIPT_DIR/env.sh"
 
 profile=release
@@ -119,8 +119,9 @@ set -- link -o "$UNSIGNED" -I "$PLATFORM_JAR" \
 [ "$profile" = debug ] && set -- "$@" --debug-mode
 RES_DIR="$ANDROID_DIR/res"
 if [ "$app" = kopuz ]; then
-    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO/Cargo.toml" | head -n 1)
-    [ -n "$version" ] || { echo "build-apk.sh: no version in $REPO/Cargo.toml" >&2; exit 1; }
+    # Kopuz has one version, kopuz's own.
+    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$KOPUZ_DIR/Cargo.toml" | head -n 1)
+    [ -n "$version" ] || { echo "build-apk.sh: no version in $KOPUZ_DIR/Cargo.toml" >&2; exit 1; }
     code=$(version_code "$version") || { echo "build-apk.sh: $version has no android versionCode" >&2; exit 1; }
     echo "== version $version ($code)"
     set -- "$@" --version-name "$version" --version-code "$code"
@@ -129,7 +130,7 @@ if [ "$app" = kopuz ]; then
     rm -rf "$RES_DIR"
     cp -R "$ANDROID_DIR/res" "$RES_DIR"
     mkdir -p "$RES_DIR/mipmap-xxxhdpi"
-    cp "$REPO/apps/legacy/kopuz/assets/logo.png" "$RES_DIR/mipmap-xxxhdpi/ic_launcher.png"
+    cp "$GPUI_DIR/assets/logo.png" "$RES_DIR/mipmap-xxxhdpi/ic_launcher.png"
 fi
 if [ -d "$RES_DIR" ]; then
     "$AAPT2" compile --dir "$RES_DIR" -o "$BUILD/$NAME-res.zip"
@@ -153,7 +154,10 @@ if [ -d "$ANDROID_DIR/java" ]; then
     find "$ANDROID_DIR/java" "$JAVA_OUT/gen" -name '*.java' >"$JAVA_OUT/sources.txt"
     # Kotlin first, reading the Java sources: each side calls into the other.
     if [ -f "$ANDROID_DIR/kotlin-sources.txt" ]; then
-        sed "s|^|$REPO/|" "$ANDROID_DIR/kotlin-sources.txt" >"$JAVA_OUT/kotlin-sources.txt"
+        # Each listed file is this repo's, or else kopuz's (the daemon's half of the media session).
+        while IFS= read -r source; do
+            if [ -f "$GPUI_DIR/$source" ]; then echo "$GPUI_DIR/$source"; else echo "$KOPUZ_DIR/$source"; fi
+        done <"$ANDROID_DIR/kotlin-sources.txt" >"$JAVA_OUT/kotlin-sources.txt"
         cat "$JAVA_OUT/sources.txt" >>"$JAVA_OUT/kotlin-sources.txt"
         if command -v kotlinc >/dev/null 2>&1; then
             set -- kotlinc

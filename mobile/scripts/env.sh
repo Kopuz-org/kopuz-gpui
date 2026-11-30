@@ -1,7 +1,7 @@
 # Android toolchain environment for the GPUI mobile spike (POSIX sh, macOS or Linux).
 #
-#   . spikes/gpui-mobile/scripts/env.sh     # source it; status is 1 when a path is missing
-#   sh spikes/gpui-mobile/scripts/env.sh    # run it to print what it sets
+#   . mobile/scripts/env.sh     # source it; status is 1 when a path is missing
+#   sh mobile/scripts/env.sh    # run it to print what it sets
 #
 # Overridable: ANDROID_HOME, ANDROID_NDK_VERSION, ANDROID_API, BUILD_TOOLS_VERSION, PLATFORM.
 # The C compiler, C++ compiler and archiver are exported under their per-target

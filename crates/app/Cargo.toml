@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 publish = false
 
-# The app itself; main.rs runs it on the desktop, spikes/gpui-mobile/kopuz-android on Android.
+# The app itself; main.rs runs it on the desktop, mobile/kopuz-android on Android.
 [lib]
 name = "kopuz_app"
 path = "src/lib.rs"
@@ -28,8 +28,8 @@ identifier = "moe.kopuz.kopuz"
 publisher = "temidaradev"
 authors = ["temidaradev"]
 category = "Music"
-license-file = "../../../LICENSE"
-icons = ["../../legacy/kopuz/assets/logo.png", "../../legacy/kopuz/assets/app.ico"]
+license-file = "../../LICENSE"
+icons = ["../../assets/logo.png", "../../assets/app.ico"]
 # Where "Listen on Kopuz" links land: the website hands the Discord button to kopuz://j/.
 deep-link-protocols = [{ schemes = ["kopuz"] }]
 # The app spawns kopuzd from its own directory, so both land side by side in every format.
@@ -41,14 +41,14 @@ binaries = [
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"
-info-plist-path = "../../../packaging/kopuz/Info.plist"
+info-plist-path = "../../packaging/kopuz/Info.plist"
 
 [package.metadata.packager.nsis]
-installer-icon = "../../legacy/kopuz/assets/app.ico"
-template = "../../../packaging/kopuz/installer.nsi"
+installer-icon = "../../assets/app.ico"
+template = "../../packaging/kopuz/installer.nsi"
 
 [package.metadata.packager.wix]
-fragment-paths = ["../../../packaging/kopuz/stop-kopuzd.wxs"]
+fragment-paths = ["../../packaging/kopuz/stop-kopuzd.wxs"]
 custom-action-refs = ["StopKopuzd"]
 
 [dependencies]

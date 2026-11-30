@@ -1,0 +1,76 @@
+name: lint
+
+# Releases are cut from Kopuz-org/kopuz, which carries this repo as a submodule; this only checks it.
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# A new push to a pull request makes its running checks moot.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust-lint:
+    env:
+      SQLX_OFFLINE: true
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: clippy
+            run: cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
+          - check: clippy-release
+            run: cargo clippy --workspace --all-targets --release -- -D warnings
+          - check: test
+            run: cargo test --workspace
+    name: rust-lint (${{ matrix.check }})
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: kopuz-gpui
+          persist-credentials: false
+
+      # The daemon contract this repo builds against: kopuz master, checked out beside it.
+      - uses: actions/checkout@v4
+        with:
+          repository: Kopuz-org/kopuz
+          path: kopuz
+          persist-credentials: false
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake pkg-config \
+            libopus-dev libasound2-dev \
+            libssl-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libx11-xcb-dev libvulkan-dev \
+            libfontconfig1-dev libfreetype6-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kopuz-gpui
+          key: ${{ matrix.check }}
+
+      - name: Build against that kopuz
+        run: kopuz-gpui/scripts/use-kopuz.sh kopuz
+
+      - name: Run ${{ matrix.check }}
+        working-directory: kopuz-gpui
+        run: ${{ matrix.run }}
+
+  frontend-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: scripts/check_hover.sh

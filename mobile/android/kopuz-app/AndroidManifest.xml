@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Kopuz on Android: the GPUI app (apps/kopuz/app, hosted by spikes/gpui-mobile/kopuz-android).
+  Kopuz on Android: the GPUI app (crates/app, hosted by mobile/kopuz-android).
   It installs as moe.kopuz.kopuz, the id the legacy app shipped under, so it updates that install
   in place and opens the same library (files/kopuz.db). scripts/build-apk.sh injects the
   workspace version and the launcher icon, drawn from the legacy app's logo.

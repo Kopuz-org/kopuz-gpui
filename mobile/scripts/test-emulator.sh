@@ -166,7 +166,9 @@ done
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 SPIKE_DIR=$(dirname -- "$SCRIPT_DIR")
-REPO_DIR=$(CDPATH='' cd -- "$SPIKE_DIR/../.." && pwd)
+. "$SCRIPT_DIR/kopuz-dir.sh"
+# The host kopuzd is built from the kopuz checkout.
+REPO_DIR=$KOPUZ_DIR
 LOGS="$SPIKE_DIR/build/logs"
 . "$SCRIPT_DIR/env.sh" || exit 2
 . "$SCRIPT_DIR/lib-host-daemon.sh"

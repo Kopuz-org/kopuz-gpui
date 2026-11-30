@@ -4,8 +4,8 @@ fn main() {
     #[cfg(target_os = "windows")]
     {
         let icon = match std::env::var("KOPUZ_FLAVOR").as_deref() {
-            Ok("nightly") => "../../../packaging/kopuz-nightly/app.ico",
-            _ => "../../legacy/kopuz/assets/app.ico",
+            Ok("nightly") => "../../packaging/kopuz-nightly/app.ico",
+            _ => "../../assets/app.ico",
         };
         println!("cargo:rerun-if-changed={icon}");
         let mut res = winres::WindowsResource::new();

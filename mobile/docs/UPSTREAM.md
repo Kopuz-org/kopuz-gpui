@@ -156,14 +156,14 @@ packages/maps and in iOS files.
 > (plus `Cargo.toml` and `src/`). The results are in REPORT.md. The names below have been corrected to
 > match the real files.
 
-Layout: `spikes/gpui-mobile/{Cargo.toml, src/, android/AndroidManifest.xml, scripts/{env,build-apk,test-emulator}.sh, docs/}`.
+Layout: `mobile/{Cargo.toml, src/, android/AndroidManifest.xml, scripts/{env,build-apk,test-emulator}.sh, docs/}`.
 Put `target/` and `build/` (which holds the debug keystore) in a spike `.gitignore`.
 Before the first build, run `cp ../../Cargo.lock .` so the lock starts with kopuz's exact versions
 (gpui-pre-* 0.3.5, wgpu 29.0.4, cosmic-text 0.19). Without that, gpui-kit's caret requirements may resolve
 to newer crates. Cargo drops the unused entries.
 
 ```toml
-# spikes/gpui-mobile/Cargo.toml
+# mobile/Cargo.toml
 [package]
 name = "kopuz-mobile-spike"
 version = "0.0.0"
@@ -196,7 +196,7 @@ debug = "line-tables-only"
 ```
 
 ```rust
-// spikes/gpui-mobile/src/lib.rs  (API per gpui-pre 0.3.5; compile-check)
+// mobile/src/lib.rs  (API per gpui-pre 0.3.5; compile-check)
 #![cfg(target_os = "android")]
 use gpui::{App, Application, Context, SharedString, Window, WindowOptions, div, prelude::*, px, rgb};
 use gpui_mobile::android::jni;
@@ -233,7 +233,7 @@ fn android_main(app: android_activity::AndroidApp) {
 ```
 
 ```xml
-<!-- spikes/gpui-mobile/android/AndroidManifest.xml -->
+<!-- mobile/android/AndroidManifest.xml -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="moe.kopuz.gpuispike" android:versionCode="1" android:versionName="0.0.1">
   <uses-permission android:name="android.permission.INTERNET"/>
@@ -252,7 +252,7 @@ fn android_main(app: android_activity::AndroidApp) {
 ```
 
 ```sh
-# spikes/gpui-mobile/scripts/build-apk.sh, with scripts/env.sh inlined  (run from spikes/gpui-mobile; sh, macOS)
+# mobile/scripts/build-apk.sh, with scripts/env.sh inlined  (run from mobile; sh, macOS)
 set -eu
 SDK="$HOME/Library/Android/sdk"; NDK="$SDK/ndk/26.3.11579264"
 TC="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"; BT="$SDK/build-tools/36.1.0"; API=31

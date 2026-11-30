@@ -5,9 +5,9 @@ No builds were run. Line numbers point at the code as it was read.
 
 ## 1. How each frontend reaches the daemon
 
-### 1.1 GPUI app (`apps/kopuz/link`)
+### 1.1 GPUI app (`crates/link`)
 
-- **Address selection** happens in `apps/kopuz/app/src/main.rs:74-84` (`daemon_address`):
+- **Address selection** happens in `crates/app/src/main.rs:74-84` (`daemon_address`):
   1. `KOPUZ_DAEMON_ADDR=host:port` gives `link::Address::Tcp(host)`, and the app never starts its own daemon.
   2. `KOPUZ_SOCKET=/path` gives `Address::Socket(path)`, again with no self-start.
   3. Otherwise it uses `link::default_socket_path()` (= `proto::default_socket_path`, `shared/proto/src/lib.rs:35-59`):
@@ -16,7 +16,7 @@ No builds were run. Line numbers point at the code as it was read.
 - **Transport** is `client::GrpcApi` (`apps/common/client/src/lib.rs`). `Address` is defined at `:39`, `GrpcApi::connect_tcp(addr)` at `:83`
   (tonic, `http://{addr}`, lazy), and `GrpcApi::new(path)` at `:97` (Unix socket through `tokio::net::UnixStream`, `:56`; named pipe on Windows).
   Both connect lazily and never block. There are no credentials: socket mode is the access control (`:8-15`).
-- **Runtime**: `link::init(address, start_own, cx)` (`apps/kopuz/link/src/lib.rs:210`) builds its own multi-thread tokio runtime
+- **Runtime**: `link::init(address, start_own, cx)` (`crates/link/src/lib.rs:210`) builds its own multi-thread tokio runtime
   with 2 workers named `kopuz-link` (`:212-217`). It stores `Link { api: Arc<dyn KopuzApi>, runtime handle, gate }` and
   a `Connection` entity as a GPUI `Global` (`:237-242`). The runtime is kept alive in `GlobalLink._runtime`.
 - **Calls**: `Link::call(|api| async { api.x().await }) -> Call<T>` (`:120`) runs on the link runtime and can be awaited from a
@@ -102,10 +102,10 @@ fn events(&self) -> EventStream; // BoxStream<'static, ApiEvent>                
 
 - Types:
   - `TrackFilter` (`library.rs:131`): `Default` lists everything.
-  - `Page { offset: u32, limit: u32 }` (`library.rs:116`): the default limit is `DEFAULT_PAGE_LIMIT`, and `store::all()` uses `u32::MAX` (`apps/kopuz/store/src/lib.rs:93`).
+  - `Page { offset: u32, limit: u32 }` (`library.rs:116`): the default limit is `DEFAULT_PAGE_LIMIT`, and `store::all()` uses `u32::MAX` (`crates/store/src/lib.rs:93`).
   - `TrackPage { total, offset, items: Vec<TrackInfo> }` (`library.rs:216`).
   - `TrackInfo { key, title, artist, album, duration_ms, .. }` (`library.rs:25`).
-- Play a track the way the GPUI app does (`apps/kopuz/store/src/actions.rs:34-44`, `play_tracks`):
+- Play a track the way the GPUI app does (`crates/store/src/actions.rs:34-44`, `play_tracks`):
   ```rust
   api.set_queue(SetQueueRequest { mode: QueueMode::Replace,
       context: QueueContext::Tracks { keys }, start_index: Some(i), shuffle: None }).await
@@ -128,7 +128,7 @@ fn events(&self) -> EventStream; // BoxStream<'static, ApiEvent>                
   No feature flags are set on gpui-kit.
 - `gpui-component 0.6.4` depends on `core-text`, `objc2-app-kit` and `windows 0.58` (target-gated), plus `notify`, `lsp-types`,
   `markdown`, `ropey` and `resvg 0.45`.
-- App-level: `image 0.25` (jpeg/png/webp, `Cargo.toml:37`), `tray-icon 0.21` (mac/win only, `apps/kopuz/app/Cargo.toml:88-89`),
+- App-level: `image 0.25` (jpeg/png/webp, `Cargo.toml:37`), `tray-icon 0.21` (mac/win only, `crates/app/Cargo.toml:88-89`),
   `tikv-jemallocator` (`:91-92`), `winres`. In `now_playing`: `objc2*`, `block2`, `dispatch2`, `core-video` and `core-foundation` for
   AVFoundation video, all gated to macOS. `settings_interface` uses `fontdb`. `profile` uses `tracing-chrome` and `tikv-jemalloc-ctl`. `store`, `profile` and
   `settings_playback` use `directories`. `rfd` is in the workspace but no GPUI crate uses it (they use gpui `prompt_for_paths`).
@@ -206,7 +206,7 @@ Dependency facts (from each `Cargo.toml`):
 
 ## 4. Recommendation for the spike
 
-1. A new crate under `spikes/gpui-mobile/` (cdylib) using `gpui-pre` + `gpui-pre-mobile` only, plus `api` and `client` from the workspace.
+1. A new crate under `mobile/` (cdylib) using `gpui-pre` + `gpui-pre-mobile` only, plus `api` and `client` from the workspace.
    No gpui-kit, no `link`, no `store`.
 2. Connect over TCP: on the Mac run `kopuzd --socket <tmp>.sock --listen 127.0.0.1:<PORT>` and `adb reverse tcp:<PORT> tcp:<PORT>`.
    The app uses `GrpcApi::connect_tcp("127.0.0.1:<PORT>")`, from a constant or an intent extra, since Android has no env vars.

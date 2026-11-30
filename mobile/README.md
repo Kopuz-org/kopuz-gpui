@@ -9,7 +9,7 @@ only kopuz frontend for Android (it also covers macOS).
 There are now two APKs, and neither needs a host daemon:
 
 - **Kopuz for Android** (`kopuz-android/`, package `moe.kopuz.kopuz`, launcher label "Kopuz"). It
-  is `apps/kopuz/app` itself, with its real views, theme, components and navigation, running through
+  is `crates/app` itself, with its real views, theme, components and navigation, running through
   gpui-pre-mobile with the kopuz daemon core in-process. The layout is adapted for touch screens. It
   is the Android app releases ship: it takes over the legacy app's package id and library, so it
   updates an existing install in place, and it serves Android Auto. Build it with
@@ -62,7 +62,7 @@ What the real app gates out on Android is listed in `docs/REPORT.md` ("Real app 
 ## Layout
 
 ```
-spikes/gpui-mobile/
+mobile/
   Cargo.toml, Cargo.lock   standalone crate kopuz-mobile-spike, cdylib libkopuz_mobile_spike.so  (app builder)
   src/                     android_main, the GPUI view, the tokio/GrpcApi bridge                (app builder)
   android/                 AndroidManifest.xml (NativeActivity, lib_name, INTERNET)             (packager)
@@ -89,7 +89,7 @@ spikes/gpui-mobile/
 
 ## Build
 
-From `spikes/gpui-mobile`:
+From `mobile`:
 
 ```sh
 scripts/build-apk.sh
