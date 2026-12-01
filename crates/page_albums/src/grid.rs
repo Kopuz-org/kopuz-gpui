@@ -13,10 +13,12 @@ use config::{AlbumSortField, AlbumViewMode, SortCriterion};
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled,
-    Subscription, Window, div,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled, Subscription, Window, div,
 };
-use store::{ConfigModel, LayoutModel, Query};
+use store::{ConfigModel, LayoutModel, PlayerModel, Query, SourcesModel};
+
+use crate::ops;
 
 // TODO(offline): filtering the grid to downloaded albums waits on an offline seam the checklist flags as wrong.
 
@@ -43,13 +45,17 @@ impl Albums {
             // The sort lives in the prefs, so a change there is a change to the order.
             cx.observe(&prefs, |this, _, cx| this.reorder(cx)),
             cx.observe(&config, |_, _, cx| cx.notify()),
+            // The tile of the playing album is marked, so a track change is a frame.
+            PlayerModel::observe_now_playing(cx),
         ];
+        let mut grid = AlbumCollection::new("albums-scroll");
+        grid.set_on_play(|album, _, cx| ops::play_album(album.id.clone(), cx));
         Self {
             albums,
             asked,
             visible: Rc::from([]),
             sort_fields: Vec::new(),
-            grid: AlbumCollection::new("albums-scroll"),
+            grid,
             _subscriptions: subscriptions,
         }
     }
@@ -115,6 +121,13 @@ impl Render for Albums {
             AlbumViewMode::Grid => GridMode::Tiles,
             AlbumViewMode::List => GridMode::Rows,
         };
+        let playing = PlayerModel::global(cx)
+            .read(cx)
+            .track()
+            .filter(|track| !track.album_id.is_empty())
+            .map(|track| SharedString::from(track.album_id.clone()));
+        self.grid.set_playing(playing);
+        let offline = SourcesModel::global(cx).read(cx).offline_reads();
         let empty = self.visible.is_empty();
         let bands = (!empty).then(|| {
             self.grid
@@ -148,9 +161,15 @@ impl Render for Albums {
                         .detail(reason),
                     ),
                     (None, false, None) => body.child(Loading::new()),
-                    (None, true, None) => {
-                        body.child(EmptyState::new(t("no_albums_found")).icon(icons::DISC))
-                    }
+                    (None, true, None) if offline => body.child(EmptyState::offline()),
+                    (None, true, None) => body.child(
+                        EmptyState::new(t("no_albums_found"))
+                            .icon(icons::DISC)
+                            .detail(t("add_music_to_get_started"))
+                            .action(t("add_source"), |_, _, cx| {
+                                store::SetupModel::start_over(cx)
+                            }),
+                    ),
                 }
             }))
     }

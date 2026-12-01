@@ -56,8 +56,10 @@ impl Library {
             tile.offline = self.playlist_offline.get(&playlist.id).cloned();
             // A server's playlists all come from it, which the Dioxus flat layout said on every card.
             if !capabilities.folders {
-                tile.subtitle =
-                    SharedString::from(format!("{} • {}", t("server_playlist"), tile.subtitle));
+                tile.subtitle = t_with(
+                    "server_playlist_detail",
+                    &[("detail", tile.subtitle.to_string().into())],
+                );
             }
             tile
         };

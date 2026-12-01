@@ -1,7 +1,7 @@
 //! One shelf card: the shared tile, sized for a shelf, with what its play button starts.
 
 use api::QueueContext;
-use components::{PlayState, TileRow, style};
+use components::{PlayState, Slot, TileRow, style};
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Pixels, Styled as _, div, px};
 use store::{PlayerModel, QueueModel, actions};
 
@@ -62,8 +62,9 @@ impl Now {
     }
 }
 
-pub(crate) fn card(tile: &Tile, now: &Now, size: Pixels) -> AnyElement {
+pub(crate) fn card(tile: &Tile, now: &Now, size: Pixels, slot: Slot) -> AnyElement {
     let mut card = components::Tile::new(tile.key.clone(), tile.title.clone())
+        .slot(slot)
         .subtitle(tile.subtitle.clone())
         .artwork(tile.artwork.as_ref())
         .size(size)

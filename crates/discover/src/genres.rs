@@ -220,7 +220,7 @@ impl Render for Genre {
             .when(::theme::mobile::is_compact(cx), |page| page.px_4().pt_4())
             .child(
                 PageHeader::new(self.name.clone())
-                    .subtitle(track_count(count))
+                    .when(settled, |header| header.subtitle(track_count(count)))
                     .when(count > 0, |header| {
                         header.action(
                             DetailActions::new("genre", self.keys.clone())

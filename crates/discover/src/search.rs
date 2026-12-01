@@ -66,7 +66,7 @@ pub(crate) struct CatalogSearch {
     paging: bool,
     /// The cursor that just failed, kept so the reader can ask for it again.
     stalled: Option<String>,
-    error: Option<SharedString>,
+    error: Option<states::Failure>,
     // An answer for a query or filter since left behind, or one landing after a freeze, is dropped.
     asks: Asks,
     scroll: ScrollHandle,
@@ -190,7 +190,7 @@ impl CatalogSearch {
                     Ok(results) => this.show(results, cx),
                     Err(error) => {
                         this.held = None;
-                        this.error = Some(states::catalog_failure(&error));
+                        this.error = Some(states::Failure::of(&error, cx));
                         this.shelves
                             .update(cx, |shelves, cx| shelves.set(Vec::new(), cx));
                     }
@@ -304,8 +304,9 @@ impl CatalogSearch {
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(message) = self.error.clone() {
-            return EmptyState::failed(message, cx.listener(|this, _, _, cx| this.load(cx)))
+        if let Some(failure) = self.error.clone() {
+            return failure
+                .state(cx.listener(|this, _, _, cx| this.load(cx)))
                 .into_any_element();
         }
         match self.held {
@@ -318,9 +319,18 @@ impl CatalogSearch {
             .icon(icons::SEARCH)
             .into_any_element(),
             _ => div()
+                .relative()
                 .w_full()
-                .when(self.loading, |shelves| shelves.opacity(FADED))
-                .child(self.shelves.clone())
+                .child(
+                    div()
+                        .w_full()
+                        .when(self.loading, |shelves| shelves.opacity(FADED))
+                        .child(self.shelves.clone()),
+                )
+                // The shelves held answer the previous query, so they take no clicks.
+                .when(self.loading, |held| {
+                    held.child(div().absolute().inset_0().occlude())
+                })
                 .into_any_element(),
         }
     }
@@ -340,6 +350,11 @@ impl Render for CatalogSearch {
                 ))
         });
         let body = self.body(cx);
+        // A scrollbar drag, a key or a window tall enough to need no scrolling asks for more too.
+        if !self.loading && !self.paging && self.stalled.is_none() {
+            let page = cx.entity();
+            cx.defer(move |cx| page.update(cx, |this, cx| this.page_on_scroll(cx)));
+        }
         v_flex()
             .flex_1()
             .min_h_0()

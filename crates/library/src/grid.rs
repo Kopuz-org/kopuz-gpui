@@ -2,11 +2,12 @@
 
 use api::{AlbumInfo, ArtistInfo, PlaylistInfo, QueueContext};
 use components::format::t_with;
+use components::style;
 use components::{
     DownloadToggle, Frame, GridMode, JumpRail, PlayState, TileRow, ToggleSize, rail_letter,
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, IntoElement, Pixels, SharedString, Window, px,
+    AnyElement, App, ClickEvent, Context, IntoElement, Pixels, SharedString, Window, px, rems,
 };
 use store::layout::ViewMode;
 use store::{Navigator, Pictured, PlayerModel, Route, Target, actions};
@@ -138,7 +139,9 @@ impl Library {
                 self.total(),
                 tile,
                 mode,
-                move |this: &mut Library, index, _, cx| this.cell(index, mode, facet, cx),
+                move |this: &mut Library, index, window, cx| {
+                    this.cell(index, mode, facet, window, cx)
+                },
             )
             .visit(|this: &mut Library, shown, window, cx| this.ensure_window(&shown, window, cx))
             .rail(rail)
@@ -160,6 +163,7 @@ impl Library {
         index: usize,
         mode: GridMode,
         facet: Facet,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         profile::elements::built();
@@ -177,7 +181,7 @@ impl Library {
             };
         };
         match mode {
-            GridMode::Tiles => self.card(&tile, index, width, facet, cx),
+            GridMode::Tiles => self.card(&tile, index, width, facet, window, cx),
             GridMode::Rows => self.line_of(&tile, index, facet, cx),
         }
     }
@@ -188,6 +192,7 @@ impl Library {
         index: usize,
         width: Pixels,
         facet: Facet,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let corner = tile.offline.clone().map(|(keys, offline)| {
@@ -198,7 +203,7 @@ impl Library {
         });
         let (cover, frame) = match components::phone::is_compact(cx) {
             true => (width, Frame::Bare),
-            false => (width - px(32.), Frame::Card),
+            false => (width - style::to_px(rems(2.), window), Frame::Card),
         };
         let card = components::Tile::new(tile.id.clone(), tile.title.clone())
             .subtitle(tile.subtitle.clone())
@@ -207,6 +212,7 @@ impl Library {
             .round(facet.round_tiles())
             .placeholder(tile.placeholder)
             .frame(frame)
+            .tab_stop(false)
             .playing(tile.playing)
             .selected(self.selection.contains(&tile.id))
             .cursor(self.selection.cursor() == Some(index))
@@ -252,6 +258,7 @@ impl Library {
             .artwork(tile.artwork.as_ref())
             .round(facet.round_tiles())
             .placeholder(tile.placeholder)
+            .tab_stop(false)
             .playing(tile.playing)
             .selected(self.selection.contains(&tile.id))
             .cursor(self.selection.cursor() == Some(index))
@@ -302,8 +309,26 @@ impl Library {
         if self.total() < RAIL_FROM || self.sort().field != "title" {
             return None;
         }
-        let present = self.rail_letters.clone()?;
         let page = cx.entity().downgrade();
+        if !self.whole {
+            let letters = self.letters.read(cx);
+            let offsets = match (self.filters().facet, letters.is_stale()) {
+                (Facet::Albums | Facet::Artists, false) => letters.value().cloned()?,
+                _ => return None,
+            };
+            if offsets.is_empty() {
+                return None;
+            }
+            return Some(JumpRail::new_offsets(
+                "library-rail",
+                offsets,
+                move |offset, window, cx| {
+                    page.update(cx, |this, cx| this.jump_to_offset(offset, window, cx))
+                        .ok();
+                },
+            ));
+        }
+        let present = self.rail_letters.clone()?;
         Some(JumpRail::new(
             "library-rail",
             present,
@@ -312,6 +337,15 @@ impl Library {
                     .ok();
             },
         ))
+    }
+
+    /// Land on an entry of a paged catalog, and ask for the window around it before it scrolls into view.
+    fn jump_to_offset(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        self.selection.set_cursor(Some(offset));
+        self.jump_to(offset);
+        let reach = self.grid.columns().max(1) * 4;
+        self.ensure_window(&(offset..offset + reach), window, cx);
+        cx.notify();
     }
 
     fn jump_to_letter(&mut self, letter: char, cx: &mut Context<Self>) {

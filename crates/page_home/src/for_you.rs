@@ -1,15 +1,14 @@
 //! The "For you" row: the mix once it is in, pulsing tiles while it is asked for, and why it failed.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use components::format::t;
-use components::{Carousel, SectionHeading, icons, motion, skeleton, style};
+use components::{Carousel, EmptyState, SectionHeading, icons, motion, skeleton, style};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
+use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, IntoElement, ParentElement as _, ScrollHandle,
-    SharedString, Styled, Window, div, pulsating_between, px,
+    AnyElement, App, IntoElement, ParentElement as _, ScrollHandle, SharedString, Styled, Window,
+    div, px,
 };
 use store::{ForYouModel, ForYouState};
 
@@ -89,10 +88,11 @@ pub(crate) fn row(
                     .trailing(refresh(cx)),
             )
             .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(store::human(error)),
+                EmptyState::failed(t("for_you_failed"), |_, _, cx| {
+                    ForYouModel::global(cx).update(cx, |model, cx| model.refresh(cx));
+                })
+                .detail(store::human(error))
+                .compact(),
             )
             .into_any_element(),
         None => placeholder(title, strapline, true, cx),
@@ -111,7 +111,7 @@ fn placeholder(
         title,
         PLACEHOLDERS,
         tile_size(cx),
-        |slot, _, cx| pulsing(slot, cx),
+        |slot, _, _, cx| pulsing(slot, cx),
     )
     .gap(px(GAP))
     .strapline(strapline);
@@ -122,16 +122,11 @@ fn placeholder(
 }
 
 fn pulsing(slot: usize, cx: &App) -> AnyElement {
-    div()
-        .child(skeleton::shelf_tile(tile_size(cx), cx))
-        .with_animation(
-            SharedString::from(format!("for-you-pulse-{slot}")),
-            Animation::new(Duration::from_millis(1100))
-                .repeat()
-                .with_easing(pulsating_between(0.4, 1.)),
-            |tile, delta| tile.opacity(delta),
-        )
-        .into_any_element()
+    motion::pulse(
+        div().child(skeleton::shelf_tile(tile_size(cx), cx)),
+        SharedString::from(format!("for-you-pulse-{slot}")),
+        cx,
+    )
 }
 
 fn refresh(cx: &App) -> impl IntoElement {

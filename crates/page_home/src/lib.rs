@@ -17,17 +17,18 @@ use std::rc::Rc;
 use api::{
     AlbumPage, AlbumQuery, ArtistPage, Page, StatsView, Table, TrackFilter, TrackPage, TrackSort,
 };
+use components::dialogs::{self, ConfirmKind};
 use components::format::t;
-use components::{EmptyState, PageHeader, TitleSize, icons, style};
+use components::{EmptyState, PageHeader, TitleSize, icons, skin, style};
 use config::{AlbumSortField, ListenNowStyle, SortCriterion, SortDirection};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Global,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
 };
 use store::layout::Ordered;
 use store::{
@@ -128,6 +129,8 @@ pub struct Home {
     hero_album: Option<String>,
     // Customize home: every shelf in its place, hidden ones too, with its controls over it.
     editing: bool,
+    // Held while arranging, so Escape reaches the page.
+    focus: FocusHandle,
     artists: Entity<Query<ArtistPage>>,
     recents: Entity<Query<TrackPage>>,
     // A ranking needs both the counts and the tracks they name.
@@ -284,6 +287,7 @@ impl Home {
             hero_tracks,
             hero_album: None,
             editing: false,
+            focus: cx.focus_handle(),
             artists,
             recents,
             stats,
@@ -537,7 +541,7 @@ impl Render for Home {
                             ),
                         ),
                         _ if shelf.name == "listen_now" && listed => {
-                            shelf::rows(shelf, &shared.now, cx)
+                            shelf::rows(shelf, &shared.now, window, cx)
                         }
                         _ => shelf::shelf(shelf, &handle, &shared.now, cards::tile_size(cx)),
                     })
@@ -597,6 +601,17 @@ impl Render for Home {
         };
         v_flex()
             .id("home")
+            .key_context("Home")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                match this.editing && event.keystroke.key == "escape" {
+                    true => {
+                        this.editing = false;
+                        cx.notify();
+                    }
+                    false => cx.propagate(),
+                }
+            }))
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.page)
@@ -606,7 +621,7 @@ impl Render for Home {
                     .pt(components::phone::PAGE_PAD)
                     .pb_16()
                     .gap_6(),
-                false => page.p_8().pb_32().gap_12(),
+                false => page.p(skin::arrangement().pages.padding).pb_32().gap_12(),
             })
             .child(heading)
             .children(banner)
@@ -628,8 +643,9 @@ impl Home {
         let actions = match self.editing {
             false => h_flex().child(
                 pill("home-customize", icons::SETTINGS, "customize_home", cx).on_click(
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         this.editing = true;
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 ),
@@ -638,11 +654,20 @@ impl Home {
                 .gap_2()
                 .child(
                     pill("home-reset", icons::REFRESH, "reset_home", cx).on_click(
-                        move |_, _, cx| {
-                            LayoutModel::edit(cx, |layout| match catalog {
-                                true => layout.catalog_home = Default::default(),
-                                false => layout.home = Default::default(),
-                            })
+                        move |_, window, cx| {
+                            dialogs::confirm(
+                                ConfirmKind::Reset,
+                                t("customize_home"),
+                                t("reset_home_confirm"),
+                                move |_, cx| {
+                                    LayoutModel::edit(cx, |layout| match catalog {
+                                        true => layout.catalog_home = Default::default(),
+                                        false => layout.home = Default::default(),
+                                    })
+                                },
+                                window,
+                                cx,
+                            )
                         },
                     ),
                 )
@@ -712,6 +737,28 @@ impl Home {
                     })
                 })
         });
+        let height = |id: &'static str, glyph: &'static str, tip: &'static str, delta: i64| {
+            Button::new(id)
+                .small()
+                .custom(style::quiet_button(style::slate_400(cx), cx))
+                .label(glyph)
+                .tooltip(t(tip))
+                .on_click(move |_, _, cx| {
+                    LayoutModel::edit(cx, |layout| {
+                        let range = hero::HEIGHT;
+                        let next = i64::from(layout.ui.hero_height) + delta;
+                        layout.ui.hero_height =
+                            next.clamp(i64::from(*range.start()), i64::from(*range.end())) as u32;
+                    })
+                })
+        };
+        let hero_size = (name == "hero").then(|| {
+            let step = i64::from(hero::HEIGHT_STEP);
+            h_flex()
+                .gap_1()
+                .child(height("home-hero-shorter", "−", "hero_shorter", -step))
+                .child(height("home-hero-taller", "+", "hero_taller", step))
+        });
         h_flex()
             .w_full()
             .justify_between()
@@ -738,6 +785,7 @@ impl Home {
                     .gap_1()
                     .items_center()
                     .children(listen_now)
+                    .children(hero_size)
                     .child(step(-1, icons::CHEVRON_UP, "move_up", !row.first))
                     .child(step(1, icons::CHEVRON_DOWN, "move_down", !row.last))
                     .child(visibility),

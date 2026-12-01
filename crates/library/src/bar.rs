@@ -16,7 +16,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, FontWeight, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div,
+    Styled as _, Window, div, px,
 };
 use store::layout::{Density, TileSize, ViewMode};
 use store::{JobsModel, Link, SourcesModel, Target};
@@ -33,6 +33,7 @@ impl Library {
         let switch = (!self.standalone()).then(|| self.facet_switch(cx));
         let filter_bar = self.filter_bar(cx);
         let capabilities = SourcesModel::global(cx).read(cx).capabilities();
+        let plays_order = self.sort().field == "plays";
         let syncing = JobsModel::global(cx)
             .read(cx)
             .progress(JobKind::FavoritesSync)
@@ -77,11 +78,14 @@ impl Library {
             return self.phone_chrome(count, &capabilities, status, switch, filter_bar, cx);
         }
         let controls = self.controls(cx);
-        let stats = self.stat_cards(cx);
+        // The counts already stand in the header, and the cards would leave a short window little list.
+        let stats = (window.viewport_size().height >= px(820.))
+            .then(|| self.stat_cards(cx))
+            .flatten();
         let mut header = PageHeader::new(self.title())
             .count(self.count_label(count, cx))
             .flush()
-            .when(self.is_activity(), |header| {
+            .when(self.is_activity() && plays_order, |header| {
                 header.subtitle(t("most_played_tracks"))
             })
             .action(controls);
@@ -187,15 +191,38 @@ impl Library {
                 this.set_filters(cleared, true, cx);
             }));
         let liked = self.is_liked();
-        for chip in Chip::ALL
+        let capabilities = SourcesModel::global(cx).read(cx).capabilities();
+        let shown: Vec<Chip> = Chip::ALL
             .iter()
             .copied()
             .filter(|chip| filters.applies(*chip))
             .filter(|chip| !(liked && *chip == Chip::Favorites))
-        {
+            .filter(|chip| self.offered(*chip, &filters, &capabilities, cx))
+            .collect();
+        for chip in shown {
             bar = bar.chip(self.chip(chip, &filters, cx));
         }
         bar.into_any_element()
+    }
+
+    /// Whether the source and the library have anything behind a chip; one that is lit stays so it can be cleared.
+    fn offered(
+        &self,
+        chip: Chip,
+        filters: &Filters,
+        capabilities: &SourceCapabilities,
+        cx: &App,
+    ) -> bool {
+        match chip {
+            Chip::Downloaded => capabilities.downloads || filters.downloaded,
+            Chip::Folder => {
+                (capabilities.scan_folders && !scan_roots(cx).is_empty())
+                    || filters.folder.is_some()
+            }
+            Chip::Genre => !self.known_genres(cx).is_empty() || filters.genre.is_some(),
+            Chip::Years => !decades(self.year_span(cx)).is_empty() || filters.years.is_some(),
+            Chip::Favorites => true,
+        }
     }
 
     /// One chip: lit when it is narrowing, and carrying its own menu when it picks a value.
@@ -397,9 +424,10 @@ impl Library {
                 header.count(self.count_label(count, cx))
             })
             .flush()
-            .when(self.is_activity(), |header| {
-                header.subtitle(t("most_played_tracks"))
-            })
+            .when(
+                self.is_activity() && self.sort().field == "plays",
+                |header| header.subtitle(t("most_played_tracks")),
+            )
             .when_some(summary, |header, summary| header.subtitle(summary));
         let controls = self.phone_controls(capabilities, cx);
         v_flex()
@@ -664,7 +692,7 @@ impl Library {
         let page = cx.entity().downgrade();
         self.quiet(
             "library-density",
-            icons::GRID,
+            icons::ROWS,
             t(density_label_key(held)),
             cx,
         )
@@ -805,33 +833,38 @@ impl Library {
         let target = self.pill_target();
         let run = cx.entity().downgrade();
         let cancel = cx.entity().downgrade();
-        Some(
-            commands::selection_bar(
-                "library-selection",
-                count,
-                target,
-                move |command, _, window, cx| {
-                    run.update(cx, |this, cx| this.run_on_selection(command, window, cx))
-                        .ok();
-                },
-                cx,
-            )
-            .on_cancel(move |_, cx| {
-                cancel
-                    .update(cx, |this, cx| {
-                        this.selection.clear();
-                        cx.notify();
-                    })
+        // The dots menu runs through the same callback, so `run_on_selection` guards it too.
+        let pill = commands::selection_bar(
+            "library-selection",
+            count,
+            target,
+            move |command, _, window, cx| {
+                run.update(cx, |this, cx| this.run_on_selection(command, window, cx))
                     .ok();
-            })
-            .into_any_element(),
+            },
+            cx,
         )
+        .lift(crate::PILL_LIFT)
+        .on_cancel(move |_, cx| {
+            cancel
+                .update(cx, |this, cx| {
+                    this.selection.clear();
+                    cx.notify();
+                })
+                .ok();
+        });
+        Some(pill.into_any_element())
     }
 
     /// What the pill's labels describe; under select-all the keys are fetched when a verb is pressed.
     fn pill_target(&self) -> Target {
         if let Some(target) = self.picked_target() {
             return target;
+        }
+        let picked = self.selection.picked().len();
+        if !self.selection.is_everything() && picked > 1 {
+            let label = t_with("library_selected", &[("count", picked.into())]);
+            return Target::tracks(Vec::new(), label);
         }
         Target::tracks(Vec::new(), t("library_whole_selection"))
     }
@@ -883,6 +916,9 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.resolving {
+            return;
+        }
         if let Some(target) = self.picked_target() {
             command.perform(target, window, cx);
             self.selection.clear();
@@ -891,21 +927,26 @@ impl Library {
         }
         let label = t("library_whole_selection");
         let resolve = self.resolve_selection(cx);
+        self.resolving = true;
         self._resolve = Some(cx.spawn_in(window, async move |this, cx| {
             let keys = match resolve.await {
                 Ok(keys) => keys,
                 // Said out loud, or the verb pressed would just do nothing.
                 Err(error) => {
                     tracing::warn!(%error, "could not resolve the selection");
-                    this.update(cx, |_, cx| store::Notices::failed(&error, cx))
-                        .ok();
+                    this.update(cx, |this, cx| {
+                        this.resolving = false;
+                        store::Notices::failed(&error, cx)
+                    })
+                    .ok();
                     return;
                 }
             };
-            if keys.is_empty() {
-                return;
-            }
             this.update_in(cx, |this, window, cx| {
+                this.resolving = false;
+                if keys.is_empty() {
+                    return;
+                }
                 command.perform(Target::tracks(keys, label.clone()), window, cx);
                 this.selection.clear();
                 cx.notify();
@@ -962,6 +1003,10 @@ async fn gather(
     playlists: Vec<(String, Vec<String>)>,
 ) -> Result<Vec<String>, api::ApiError> {
     if picked.is_empty() {
+        // Playlists are always held whole, so select-all there arrives as explicit ids.
+        if facet == Facet::Playlists {
+            return Ok(Vec::new());
+        }
         // Select-all: the listing entire, read once rather than held as keys; a folder chip is the
         // listing the page draws.
         let page = match folder {

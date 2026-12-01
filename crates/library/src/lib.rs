@@ -33,6 +33,7 @@ use gpui_kit::{
     ScrollStrategy, SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
     actions, div, px,
 };
+use gpui_kit::{Rems, rems};
 use store::layout::{Column, Density, TileSize, ViewMode};
 use store::{
     DownloadsModel, LayoutModel, Link, Navigator, Pager, PlayerModel, PlaylistsModel, Query,
@@ -47,6 +48,9 @@ const FILTER_DELAY: Duration = Duration::from_millis(180);
 
 /// How long a type-ahead run stays open before the next letter starts a new one.
 const TYPE_AHEAD_GAP: Duration = Duration::from_millis(900);
+
+/// How far above the listing's foot the selection pill floats.
+pub(crate) const PILL_LIFT: Rems = rems(2.5);
 
 /// On a phone, the room the listing's scroller keeps after its last line; the shell already sets the page
 /// above the now-playing bar and the tab bar, so this is only breathing room. Nothing on desktop.
@@ -211,6 +215,8 @@ pub struct Library {
     stats: Entity<Query<StatsView>>,
     counts: Entity<Query<Counts>>,
     years: Entity<Query<Option<(u16, u16)>>>,
+    // Where each jump letter starts in a paged catalog, asked only while the listing is not held whole.
+    letters: Entity<Query<Vec<api::LetterOffset>>>,
     meta_asked: MetaAsks,
 
     // Derived on change, never in render: a notify from the playhead would otherwise rebuild these.
@@ -245,6 +251,8 @@ pub struct Library {
 
     filter_delay: store::Debounce,
     _resolve: Option<Task<()>>,
+    // A selection verb is fetching its keys; a second press waits for it.
+    resolving: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -352,6 +360,13 @@ impl Library {
             )
         });
         let years = cx.new(|cx| Query::new(&[Table::Albums], year_span, cx));
+        let letters = cx.new(|cx| {
+            Query::held(
+                &[Table::Tracks, Table::Albums, Table::Artists],
+                Vec::new(),
+                cx,
+            )
+        });
         let counts = cx.new(|cx| match standalone {
             true => Query::new(&[], |_| async move { Ok(Counts::default()) }, cx),
             false => Query::new(&[Table::Tracks, Table::Albums, Table::Artists], counts, cx),
@@ -380,6 +395,7 @@ impl Library {
                 cx.notify();
             }),
             cx.observe(&years, |_, _, cx| cx.notify()),
+            cx.observe(&letters, |_, _, cx| cx.notify()),
             // A retag can move an album's genre; only the albums on screen are asked again.
             cx.subscribe(
                 &store::Invalidation::global(cx),
@@ -431,6 +447,7 @@ impl Library {
             stats,
             counts,
             years,
+            letters,
             meta_asked: MetaAsks::default(),
             rows: Vec::new(),
             lines: Vec::new(),
@@ -455,6 +472,7 @@ impl Library {
             frozen: false,
             filter_delay: store::Debounce::default(),
             _resolve: None,
+            resolving: false,
             _subscriptions: subscriptions,
         };
         page.read_layout(cx);
@@ -648,8 +666,43 @@ impl Library {
             Facet::Artists => self.fetch_artists(page, false, cx),
             Facet::Playlists => self.rebuild(cx),
         }
+        self.fetch_letters(cx);
         self.request_meta(cx);
         self.auto_sync(cx);
+    }
+
+    /// Ask where each letter starts, for the rail of a catalog too long to hold whole.
+    fn fetch_letters(&mut self, cx: &mut Context<Self>) {
+        if self.whole || self.sort.field != "title" {
+            return;
+        }
+        match self.filters.facet {
+            Facet::Albums => {
+                let query = self.filters.album_query(&self.sort);
+                self.letters.update(cx, |letters, cx| {
+                    letters.set_fetch(
+                        move |api| {
+                            let query = query.clone();
+                            async move { api.album_letters(query).await }
+                        },
+                        cx,
+                    )
+                });
+            }
+            Facet::Artists => {
+                let query = self.filters.artist_query(&self.sort);
+                self.letters.update(cx, |letters, cx| {
+                    letters.set_fetch(
+                        move |api| {
+                            let query = query.clone();
+                            async move { api.artist_letters(query).await }
+                        },
+                        cx,
+                    )
+                });
+            }
+            _ => {}
+        }
     }
 
     /// Read the albums the loaded rows belong to, once the table shows something only an album knows.
@@ -1157,6 +1210,11 @@ impl Library {
 
     fn select_everything(&mut self, cx: &mut Context<Self>) {
         self.selection.select_everything();
+        // A held grid names its own tiles; left as "everything" it would gather every matching track.
+        if self.filters.facet != Facet::Tracks && self.whole {
+            let ids: Vec<String> = self.tiles.iter().map(|tile| tile.id.to_string()).collect();
+            self.selection.resolve(ids);
+        }
         cx.notify();
     }
 
@@ -1176,6 +1234,9 @@ impl Library {
 
     /// Enter on the keyboard cursor: play the row, or open the tile.
     fn activate(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.stale(cx) {
+            return;
+        }
         let Some(index) = self.selection.cursor() else {
             cx.propagate();
             return;
@@ -1211,6 +1272,8 @@ impl Render for Library {
         let chrome = self.chrome(window, cx);
         let body = self.body(window, cx);
         let bar = self.selection_bar(cx);
+        let picking = bar.is_some();
+        let clearance = style::to_px(components::selection::clearance(PILL_LIFT), window);
         let compact = components::phone::is_compact(cx);
         components::page()
             .when(compact, |page| {
@@ -1256,9 +1319,14 @@ impl Render for Library {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     // A held value that answers the previous filters is dimmed, never blanked.
                     .when(dimmed, |body| body.opacity(0.55))
-                    .child(body),
+                    .when(picking, |body| body.pb(clearance))
+                    .child(body)
+                    .when(dimmed, |body| {
+                        body.child(div().absolute().inset_0().occlude())
+                    }),
             )
             .children(bar)
     }

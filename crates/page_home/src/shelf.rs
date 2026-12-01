@@ -4,7 +4,8 @@ use components::format::t;
 use components::{Carousel, Heading, SectionHeading};
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement as _, Pixels, ScrollHandle, Styled as _, div, px,
+    AnyElement, App, IntoElement, ParentElement as _, Pixels, ScrollHandle, Styled as _, Window,
+    div, px,
 };
 
 use crate::cards::{GAP, Now, card, row};
@@ -14,11 +15,14 @@ pub(crate) fn shelf(shelf: &Shelf, handle: &ScrollHandle, now: &Now, size: Pixel
     carousel(shelf, handle, now, size).into_any_element()
 }
 
-/// Listen Now as `ListenNowStyle::List` draws it: a two-column grid of album rows, one column on a phone.
-pub(crate) fn rows(shelf: &Shelf, now: &Now, cx: &App) -> AnyElement {
-    let columns = match components::phone::is_compact(cx) {
-        true => 1,
-        false => 2,
+/// Listen Now as `ListenNowStyle::List` draws it: a grid of album rows, one to three columns by width.
+pub(crate) fn rows(shelf: &Shelf, now: &Now, window: &Window, cx: &App) -> AnyElement {
+    let width = window.viewport_size().width;
+    let columns = match (components::phone::is_compact(cx), width) {
+        (true, _) => 1,
+        (_, width) if width >= px(1400.) => 3,
+        (_, width) if width >= px(900.) => 2,
+        _ => 1,
     };
     v_flex()
         .w_full()
@@ -44,7 +48,7 @@ pub(crate) fn carousel(shelf: &Shelf, handle: &ScrollHandle, now: &Now, size: Pi
         t(title(shelf.name)),
         tiles.len(),
         size,
-        move |index, _, _| card(&tiles[index], &now, size),
+        move |index, slot, _, _| card(&tiles[index], &now, size, slot),
     )
     .gap(px(GAP))
     .heading(match shelf.form {

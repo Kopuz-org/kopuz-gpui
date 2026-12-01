@@ -1,5 +1,8 @@
 //! The tracks facet: the shared table with moveable, resizable, hideable columns, groups, and paging.
 
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,7 +21,7 @@ use gpui_kit::{
     SharedString, Styled as _, WeakEntity, Window, div, uniform_list,
 };
 use store::layout::{Column, Density};
-use store::{Target, actions};
+use store::{Link, Target, actions};
 
 use crate::columns::{self, MAX_WIDTH, MIN_WIDTH};
 use crate::filters;
@@ -83,6 +86,9 @@ impl Library {
     }
 
     pub(crate) fn play_from(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.stale(cx) {
+            return;
+        }
         if let Some(context) = self.filter_context() {
             let queue = store::QueueModel::global(cx);
             let key = self.track_at(index).map(|track| track.key.clone());
@@ -118,18 +124,24 @@ impl Library {
             .size_full()
             .gap_2()
             .child(self.header(table::visible(&self.columns), cx))
-            .children(sticky.map(|name| {
-                h_flex()
+            .when(grouped, |column| {
+                // The slot is always there, so the list does not jump when the first heading scrolls off.
+                let slot = h_flex()
                     .w_full()
+                    .h(style::list_row())
+                    .flex_shrink_0()
                     .px_2()
-                    .py_1()
+                    .items_center()
                     .rounded(style::radius_lg())
-                    .bg(style::white(style::RAISED, cx))
+                    .when(sticky.is_some(), |slot| {
+                        slot.bg(style::white(style::RAISED, cx))
+                    })
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::white(style::TEXT_SECONDARY, cx))
-                    .child(name)
-            }))
+                    .children(sticky);
+                column.child(slot)
+            })
             .child(
                 div().flex_1().min_h_0().child(
                     uniform_list(
@@ -266,6 +278,7 @@ impl Library {
             .drag(TrackDrag {
                 keys: drag_keys,
                 label: drag_label,
+                origin: None,
             })
             .on_click(cx.listener({
                 let key = key.clone();
@@ -278,13 +291,22 @@ impl Library {
                         let offset = this.pager.offset();
                         let whole = this.whole;
                         let rows = this.rows.clone();
-                        this.selection.extend_to(index, move |slot| {
+                        let missing = Cell::new(None::<(usize, usize)>);
+                        this.selection.extend_to(index, |slot| {
                             let at = match whole {
                                 true => Some(slot),
                                 false => slot.checked_sub(offset),
-                            }?;
-                            rows.get(at).map(|row| row.key.clone())
+                            };
+                            let key = at.and_then(|at| rows.get(at)).map(|row| row.key.clone());
+                            if key.is_none() {
+                                let (low, high) = missing.get().unwrap_or((slot, slot));
+                                missing.set(Some((low.min(slot), high.max(slot))));
+                            }
+                            key
                         });
+                        if let Some((low, high)) = missing.get() {
+                            this.fetch_range(low..high + 1, index, cx);
+                        }
                     } else if this.selection.is_active() {
                         this.selection.toggle(&key, index);
                     } else {
@@ -312,6 +334,58 @@ impl Library {
             }))
             .menu(menu)
             .into_any_element()
+    }
+
+    /// A shift-click reached rows no page holds yet: read them, then extend again with their keys in hand.
+    fn fetch_range(&mut self, range: Range<usize>, index: usize, cx: &mut Context<Self>) {
+        let page = store::paging::page(range.start, range.len());
+        let filter = self.filters.track_filter(&self.sort);
+        let folder = self.filters.folder.clone();
+        let call = Link::global(cx).call(move |api| {
+            let (filter, folder) = (filter.clone(), folder.clone());
+            async move {
+                match folder {
+                    Some(prefix) => api.folder_tracks(prefix, page).await,
+                    None => api.tracks(filter, page).await,
+                }
+            }
+        });
+        let start = range.start;
+        cx.spawn(async move |this, cx| {
+            let reply = call.await;
+            this.update(cx, |this, cx| match reply {
+                Ok(read) => {
+                    if !this.selection.is_active() {
+                        return;
+                    }
+                    let fetched: HashMap<usize, String> = read
+                        .items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(at, track)| (start + at, track.key))
+                        .collect();
+                    let (offset, whole) = (this.pager.offset(), this.whole);
+                    let rows = this.rows.clone();
+                    this.selection.extend_to(index, |slot| {
+                        let at = match whole {
+                            true => Some(slot),
+                            false => slot.checked_sub(offset),
+                        };
+                        at.and_then(|at| rows.get(at))
+                            .map(|row| row.key.clone())
+                            .or_else(|| fetched.get(&slot).cloned())
+                    });
+                    cx.notify();
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the rows a range selection spans");
+                    store::Notices::failed(&error, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The header: a sort control per column, a grip between them, and a menu to hide them.

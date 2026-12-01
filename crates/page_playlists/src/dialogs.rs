@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use components::dialogs::{DialogSize, FormDialog, FormFooter};
 use components::format::t;
-use components::{PickItem, PickList, QuickCreate};
+use components::{FieldProblem, PickItem, PickList, QuickCreate};
 use components::{icons, style};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
@@ -22,12 +22,20 @@ type Save = Rc<dyn Fn(String, &mut App)>;
 struct TextPrompt {
     value: Entity<InputState>,
     save: Save,
+    initial: SharedString,
+    error: Option<SharedString>,
 }
 
 impl TextPrompt {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let value = self.value.read(cx).value().trim().to_string();
         if value.is_empty() {
+            self.error = Some(t("playlist_name_required"));
+            cx.notify();
+            return;
+        }
+        if value == self.initial.trim() {
+            window.close_dialog(cx);
             return;
         }
         (self.save)(value, cx);
@@ -37,7 +45,11 @@ impl TextPrompt {
 
 impl Render for TextPrompt {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w_full().child(Input::new(&self.value))
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(Input::new(&self.value))
+            .children(self.error.clone().map(FieldProblem::new))
     }
 }
 
@@ -53,6 +65,8 @@ pub(crate) fn open_rename(
     let prompt = cx.new(|cx| TextPrompt {
         value: cx.new(|cx| InputState::new(window, cx).default_value(value.clone())),
         save: Rc::new(save),
+        initial: value.clone(),
+        error: None,
     });
     let field = prompt.read(cx).value.clone();
     let submit = prompt.clone();
@@ -69,10 +83,20 @@ struct FolderPicker {
     playlist_id: String,
     name: Entity<InputState>,
     creating: bool,
+    error: Option<SharedString>,
 }
 
 impl FolderPicker {
     fn move_into(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        let holds = PlaylistsModel::global(cx)
+            .read(cx)
+            .folders()
+            .iter()
+            .any(|held| held.id == folder && held.playlist_ids.contains(&self.playlist_id));
+        if holds {
+            window.close_dialog(cx);
+            return;
+        }
         let playlist = self.playlist_id.clone();
         actions::run(cx, move |api| async move {
             api.move_playlist(playlist, Some(folder)).await
@@ -81,8 +105,13 @@ impl FolderPicker {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.creating {
+            return;
+        }
         let name = self.name.read(cx).value().trim().to_string();
         if name.is_empty() {
+            self.error = Some(t("playlist_name_required"));
+            cx.notify();
             return;
         }
         let playlist = self.playlist_id.clone();
@@ -100,7 +129,13 @@ impl Render for FolderPicker {
             .read(cx)
             .folders()
             .iter()
-            .map(|folder| PickItem::new(folder.id.clone(), folder.name.clone()).icon(icons::FOLDER))
+            .map(|folder| {
+                let current = folder.playlist_ids.contains(&self.playlist_id);
+                PickItem::new(folder.id.clone(), folder.name.clone()).icon(match current {
+                    true => icons::CHECK,
+                    false => icons::FOLDER,
+                })
+            })
             .collect();
         let (on_pick, on_create) = (cx.weak_entity(), cx.weak_entity());
         v_flex()
@@ -124,11 +159,13 @@ impl Render for FolderPicker {
                     }),
             )
             .when(self.creating, |column| {
-                column.child(QuickCreate::new(&self.name).on_create(move |window, cx| {
-                    on_create
-                        .update(cx, |this, cx| this.create(window, cx))
-                        .ok();
-                }))
+                column
+                    .child(QuickCreate::new(&self.name).on_create(move |window, cx| {
+                        on_create
+                            .update(cx, |this, cx| this.create(window, cx))
+                            .ok();
+                    }))
+                    .children(self.error.clone().map(FieldProblem::new))
             })
             .child(
                 Button::new("new-folder")
@@ -136,8 +173,12 @@ impl Render for FolderPicker {
                     .text_sm()
                     .icon(icons::icon(icons::FOLDER))
                     .label(t("new_folder"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.creating = !this.creating;
+                        this.error = None;
+                        if this.creating {
+                            this.name.update(cx, |state, cx| state.focus(window, cx));
+                        }
                         cx.notify();
                     })),
             )
@@ -150,6 +191,7 @@ pub(crate) fn open_folder_picker(playlist_id: String, window: &mut Window, cx: &
         playlist_id,
         name: cx.new(|cx| InputState::new(window, cx).placeholder(t("folder_name"))),
         creating: false,
+        error: None,
     });
     let create = picker.clone();
     FormDialog::new(t("move_to_folder"))

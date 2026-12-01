@@ -3,10 +3,10 @@
 use api::JobKind;
 use components::dialogs::FormDialog;
 use components::format::t;
-use components::{ErrorBanner, PathField, ProgressBar, style};
+use components::{ErrorBanner, PathField, ProgressBar, icons, style};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
@@ -27,6 +27,7 @@ struct Rip {
     // A folder the picker chose, applied on the next frame since the input needs the window.
     picked: Option<String>,
     starting: bool,
+    cancelling: bool,
     job: Option<String>,
     outcome: Option<Outcome>,
     _start: Option<Task<()>>,
@@ -34,7 +35,8 @@ struct Rip {
 }
 
 enum Outcome {
-    Said(SharedString),
+    Done(SharedString),
+    Stopped(SharedString),
     Failed(SharedString),
 }
 
@@ -58,6 +60,7 @@ impl Rip {
             output,
             picked: None,
             starting: false,
+            cancelling: false,
             job: None,
             outcome: None,
             _start: None,
@@ -75,10 +78,11 @@ impl Rip {
             return;
         }
         self.job = None;
+        self.cancelling = false;
         self.outcome = Some(match (&event.error, event.ok) {
-            (Some(error), _) => Outcome::Failed(error.message.clone().into()),
-            (None, true) => Outcome::Said(t("cd_rip_finished")),
-            (None, false) => Outcome::Said(t("cd_rip_cancelled")),
+            (Some(error), _) => Outcome::Failed(store::human_body(error)),
+            (None, true) => Outcome::Done(t("cd_rip_finished")),
+            (None, false) => Outcome::Stopped(t("cd_rip_cancelled")),
         });
         cx.notify();
     }
@@ -123,7 +127,9 @@ impl Rip {
             .clone()
             .or_else(|| self.running(cx).map(|job| job.id.clone()));
         if let Some(id) = id {
+            self.cancelling = true;
             JobsModel::global(cx).update(cx, |jobs, cx| jobs.cancel(id, cx));
+            cx.notify();
         }
     }
 }
@@ -168,10 +174,22 @@ impl Render for Rip {
             })
             .map(|body| match &self.outcome {
                 Some(Outcome::Failed(error)) => body.child(ErrorBanner::new(error.clone()).icon()),
-                Some(Outcome::Said(said)) => {
+                Some(Outcome::Done(said)) => body.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .text_sm()
+                        .text_color(cx.theme().success)
+                        .child(icons::icon(icons::CHECK))
+                        .child(said.clone()),
+                ),
+                Some(Outcome::Stopped(said)) => {
                     body.child(div().text_sm().text_color(muted).child(said.clone()))
                 }
                 None => body,
+            })
+            .when(busy, |body| {
+                body.child(div().text_sm().text_color(muted).child(t("cd_rip_runs_on")))
             })
             .child(
                 h_flex()
@@ -180,14 +198,17 @@ impl Render for Rip {
                     .child(
                         Button::new("rip-close")
                             .ghost()
-                            .label(t("close"))
+                            .label(match busy {
+                                true => t("cd_rip_hide"),
+                                false => t("close"),
+                            })
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(match busy {
                         true => Button::new("rip-cancel")
                             .outline()
                             .label(t("cancel"))
-                            .loading(self.starting)
+                            .loading(self.starting || self.cancelling)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         false => Button::new("rip-start")
                             .primary()

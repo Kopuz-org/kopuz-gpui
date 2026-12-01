@@ -296,7 +296,8 @@ impl AlbumDetail {
         let cover = EditableCover::new(COVER, album.artwork.as_ref())
             .size(size)
             .rounded(radius)
-            .placeholder(icons::DISC);
+            .placeholder(icons::DISC)
+            .tooltip(t("choose_image"));
         if !self.capabilities.edit_tags {
             return cover;
         }
@@ -352,13 +353,11 @@ impl AlbumDetail {
                 )
                 .gap(px(0.));
                 match group.disc {
-                    Some(disc) => section
-                        .heading(
-                            SectionHeading::new(t_with("disc_heading", &[("number", disc.into())]))
-                                .heading(Heading::Group)
-                                .icon(icons::DISC),
-                        )
-                        .wash(true),
+                    Some(disc) => section.heading(
+                        SectionHeading::new(t_with("disc_heading", &[("number", disc.into())]))
+                            .heading(Heading::Group)
+                            .icon(icons::DISC),
+                    ),
                     None => section,
                 }
             }))
@@ -410,9 +409,8 @@ impl AlbumDetail {
         t_with("showcase_song_count", &[("count", self.rows.len().into())])
     }
 
-    fn minutes(&self) -> Option<String> {
-        self.total_ms
-            .map(|total| format!("{} {}", total / 60_000, t("min")))
+    fn minutes(&self) -> Option<SharedString> {
+        self.total_ms.map(components::format::total_duration)
     }
 
     fn standard_detail(
@@ -467,8 +465,8 @@ impl AlbumDetail {
             .action(
                 DetailActions::new("album", self.keys.clone())
                     .offline(self.offline)
-                    .shuffle_play(commands::shuffle_play)
                     .play(commands::play_all)
+                    .shuffle_play(commands::shuffle_play)
                     .album_radio(move |_, _, cx| actions::start_album_radio(album_id.clone(), cx))
                     .extra(select_all)
                     .when_some(rip, |actions, rip| actions.extra(rip))
@@ -503,10 +501,12 @@ impl AlbumDetail {
     fn remote_detail(
         &self,
         view: RemoteView,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let compact = ::theme::mobile::is_compact(cx);
+        let size = window.viewport_size();
+        let compact =
+            ::theme::mobile::is_compact(cx) || size.height < px(760.) || size.width < px(1100.);
         let cover = AlbumInfo {
             id: view.id.clone(),
             title: view.title.to_string(),
@@ -577,7 +577,14 @@ impl AlbumDetail {
                     .min_h_0()
                     .gap_10()
                     .items_start()
-                    .child(header)
+                    .child(
+                        v_flex()
+                            .id("album-remote-header")
+                            .h_full()
+                            .flex_shrink_0()
+                            .overflow_y_scroll()
+                            .child(header),
+                    )
                     .child(
                         v_flex()
                             .flex_1()

@@ -6,7 +6,8 @@ use api::QueueContext;
 use components::format::{t, t_with};
 use components::menus::WithContextMenu as _;
 use components::{
-    Cover, IconButton, IconTone, MenuButton, MenuVariant, Picture, Scrim, icons, menus, style,
+    Cover, IconButton, IconTone, MenuButton, MenuVariant, Picture, Scrim, focus, icons, menus,
+    style,
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
@@ -18,23 +19,24 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, linear_color_stop,
     linear_gradient, px, relative, rems,
 };
-use store::{FavoritesModel, LayoutModel, actions};
+use store::{FavoritesModel, LayoutModel, Navigator, actions};
 
 use crate::data::{Play, Tile};
 
-/// How tall the hero may be dragged, as the Dioxus edit mode clamps it.
-const HEIGHT: RangeInclusive<u32> = 140..=800;
+/// How tall the hero may be set, tall enough to hold its title and Play.
+pub(crate) const HEIGHT: RangeInclusive<u32> = 220..=800;
+/// The step of the shorter and taller buttons in edit mode.
+pub(crate) const HEIGHT_STEP: u32 = 40;
 /// The tallest a phone draws the hero.
 const PHONE_HEIGHT: u32 = 280;
+/// Below this height the hero tightens its padding and drops the artist line.
+const SHORT: u32 = 300;
 /// The hero's album title on a phone, where `text-5xl` would fit one word.
 const PHONE_TITLE: Pixels = px(28.);
 
 /// `w-11 h-11`: the heart and the dots beside Start listening.
 const SIDE_BUTTON: Pixels = px(44.);
 const SIDE_GLYPH: Pixels = px(18.);
-
-/// `h-3`, the grip along the hero's foot in edit mode.
-const GRIP: Pixels = px(12.);
 
 /// What the hero needs beyond its tile: how tall it is, the album's tracks for the heart, and whether it is being arranged.
 pub(crate) struct Hero<'a> {
@@ -68,7 +70,21 @@ pub(crate) fn hero(hero: Hero<'_>, window: &mut Window, cx: &mut App) -> AnyElem
     };
     let menu = menus::menu_for(tile.target.clone());
     let picture = Picture::new(tile.artwork.as_ref(), tile.pictured.clone());
-    frame
+    let handle = focus::handle("home-hero-focus", window, cx);
+    let ringed = focus::visible(handle.is_focused(window), cx);
+    let route = tile.route.clone();
+    let open = {
+        let route = route.clone();
+        move |_: &mut Window, cx: &mut App| {
+            if let Some(route) = route.clone() {
+                Navigator::navigate(route, cx);
+            }
+        }
+    };
+    let press = open.clone();
+    focus::stop(frame, &handle, open)
+        .when(route.is_some(), |frame| frame.cursor_pointer())
+        .on_click(move |_, window, cx| press(window, cx))
         .child(
             Cover::new(tile.artwork.as_ref())
                 .fill()
@@ -92,13 +108,23 @@ pub(crate) fn hero(hero: Hero<'_>, window: &mut Window, cx: &mut App) -> AnyElem
                     linear_color_stop(style::black(0.2, cx), 1.),
                 )),
         )
-        .child(body(tile, hero.keys, menu.clone(), cx))
+        .child(body(tile, hero.keys, menu.clone(), height, cx))
         .children(hero.editing.then(|| grip(height, window, cx)))
+        .when(ringed, |frame| {
+            frame.child(focus::ring(style::radius_xl(), cx))
+        })
         .with_context_menu(menus::pictured(Some(menu), picture))
 }
 
-fn body(tile: &Tile, keys: &[String], menu: components::Menu, cx: &mut App) -> AnyElement {
+fn body(
+    tile: &Tile,
+    keys: &[String],
+    menu: components::Menu,
+    height: u32,
+    cx: &mut App,
+) -> AnyElement {
     let compact = components::phone::is_compact(cx);
+    let short = height < SHORT;
     let favorites = FavoritesModel::global(cx).read(cx);
     let favorite = !keys.is_empty() && keys.iter().all(|key| favorites.is_favorite(key));
     let heart: Vec<String> = keys
@@ -115,9 +141,10 @@ fn body(tile: &Tile, keys: &[String], menu: components::Menu, cx: &mut App) -> A
         .absolute()
         .inset_0()
         .justify_center()
-        .map(|body| match compact {
-            true => body.p(components::phone::PAGE_PAD + px(4.)),
-            false => body.p_12(),
+        .map(|body| match (compact, short) {
+            (true, _) => body.p(components::phone::PAGE_PAD + px(4.)),
+            (false, true) => body.p_8(),
+            (false, false) => body.p_12(),
         })
         .child(
             div()
@@ -142,7 +169,7 @@ fn body(tile: &Tile, keys: &[String], menu: components::Menu, cx: &mut App) -> A
                 .text_color(cx.theme().foreground)
                 .child(tile.title.clone()),
         )
-        .when(!tile.subtitle.is_empty(), |body| {
+        .when(!tile.subtitle.is_empty() && !short, |body| {
             body.child(
                 div()
                     .flex_shrink_0()
@@ -232,7 +259,7 @@ fn grip(height: u32, window: &mut Window, cx: &mut App) -> AnyElement {
         .left_0()
         .right_0()
         .bottom_0()
-        .h(GRIP)
+        .h_3()
         .flex()
         .items_center()
         .justify_center()

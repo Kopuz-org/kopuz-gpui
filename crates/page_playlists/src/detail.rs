@@ -8,8 +8,8 @@ use components::track_list::{
     NowPlaying, TrackActions, TrackList, TrackListEvent, TrackListOptions,
 };
 use components::{
-    DetailActions, DetailHeader, EmptyState, HeaderLayout, Picture, TrackHeader,
-    detail_header_skeleton, icons, menus,
+    DetailActions, DetailHeader, EmptyState, HeaderLayout, IconButton, IconTone, Picture,
+    TrackHeader, detail_header_skeleton, icons, menus,
 };
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,6 +25,8 @@ use store::{
 
 /// The cover on a phone, where the header stacks into a column above the tracks.
 const PHONE_COVER: Pixels = px(128.);
+/// The select-all button matches the header's other round actions.
+const SELECT_ALL: Pixels = px(48.);
 
 pub struct PlaylistDetail {
     id: SharedString,
@@ -180,35 +182,7 @@ impl PlaylistDetail {
                 let keys = self.list.read(cx).keys();
                 actions::play_listing(keys, *index, cx);
             }
-            TrackListEvent::RemoveFromPlaylist(index) => {
-                let index = *index as u32;
-                let removed = self.list.read(cx).keys().get(index as usize).cloned();
-                let last = (self.list.read(cx).keys().len() as u32).saturating_sub(1);
-                actions::run(cx, {
-                    let id = id.clone();
-                    move |api| async move { api.remove_playlist_track(id, index).await }
-                });
-                let Some(key) = removed else { return };
-                // Re-adding appends, so the undo puts the row back where it was as well.
-                store::Notices::undo(
-                    components::format::t("track_removed_from_playlist"),
-                    move |cx| {
-                        let (id, key) = (id.clone(), key.clone());
-                        actions::run(cx, move |api| async move {
-                            api.add_playlist_tracks(id.clone(), vec![key]).await?;
-                            api.reorder_playlist(
-                                id,
-                                PlaylistReorder {
-                                    from: last,
-                                    to: index,
-                                },
-                            )
-                            .await
-                        });
-                    },
-                    cx,
-                );
-            }
+            TrackListEvent::RemoveFromPlaylist(indices) => self.remove_rows(indices.clone(), cx),
             TrackListEvent::Delete(keys) => {
                 let keys = keys.clone();
                 let from_disk = SourcesModel::global(cx)
@@ -236,12 +210,66 @@ impl PlaylistDetail {
         }
     }
 
+    /// Remove the rows highest-first so each index stays valid; the undo re-adds them and moves them back.
+    fn remove_rows(&mut self, mut indices: Vec<usize>, cx: &mut Context<Self>) {
+        let keys = self.list.read(cx).keys();
+        let len = keys.len();
+        indices.sort_unstable();
+        indices.dedup();
+        indices.retain(|index| *index < len);
+        if indices.is_empty() {
+            return;
+        }
+        let removed: Vec<String> = indices.iter().map(|index| keys[*index].clone()).collect();
+        let count = indices.len();
+        let id = self.id.to_string();
+        actions::run(cx, {
+            let (id, indices) = (id.clone(), indices.clone());
+            move |api| async move {
+                for index in indices.iter().rev() {
+                    api.remove_playlist_track(id.clone(), *index as u32).await?;
+                }
+                Ok::<(), api::ApiError>(())
+            }
+        });
+        let message = match count {
+            1 => t("track_removed_from_playlist"),
+            _ => t_with("tracks_removed_from_playlist", &[("count", count.into())]),
+        };
+        store::Notices::undo(
+            message,
+            move |cx| {
+                let (id, removed, indices) = (id.clone(), removed.clone(), indices.clone());
+                actions::run(cx, move |api| async move {
+                    api.add_playlist_tracks(id.clone(), removed).await?;
+                    for (at, to) in indices.iter().enumerate() {
+                        let from = (len - count + at) as u32;
+                        api.reorder_playlist(
+                            id.clone(),
+                            PlaylistReorder {
+                                from,
+                                to: *to as u32,
+                            },
+                        )
+                        .await?;
+                    }
+                    Ok::<(), api::ApiError>(())
+                });
+            },
+            cx,
+        );
+    }
+
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>, name: SharedString) {
         let id = self.id.to_string();
+        let body = t_with(
+            "playlist_delete_local_body",
+            &[("name", name.to_string().into())],
+        );
         components::dialogs::confirm(
             components::dialogs::ConfirmKind::Delete,
             t("delete_playlist"),
-            name,
+            body,
             move |_, cx| {
                 let id = id.clone();
                 actions::run(cx, move |api| async move { api.delete_playlist(id).await });
@@ -258,12 +286,20 @@ impl Render for PlaylistDetail {
         let compact = ::theme::mobile::is_compact(cx);
         let playlists = PlaylistsModel::global(cx);
         let loaded = playlists.read(cx).is_loaded();
+        let failure = playlists.read(cx).error().map(store::human);
         let playlist = playlists.read(cx).playlist(&self.id).cloned();
         let Some(playlist) = playlist else {
             // The page used to draw nothing at all while the catalog was still being read.
             return components::page()
                 .when(compact, |page| page.px_4().pt_4())
-                .child(if loaded {
+                .child(if let Some(reason) = failure.filter(|_| !loaded) {
+                    EmptyState::failed(t("library_read_failed"), |_, _, cx| {
+                        PlaylistsModel::global(cx).update(cx, |model, cx| model.refetch(cx))
+                    })
+                    .detail(reason)
+                    .flex()
+                    .into_any_element()
+                } else if loaded {
                     EmptyState::new(t("playlist_not_found"))
                         .icon(icons::LIST)
                         .flex()
@@ -281,6 +317,13 @@ impl Render for PlaylistDetail {
             id: self.id.clone(),
             name: name.clone(),
         });
+        let select_all = IconButton::new("playlist-select-all", icons::CHECK)
+            .size(SELECT_ALL)
+            .tone(IconTone::Outline)
+            .tooltip(t("select_all"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.list.update(cx, |list, cx| list.select_all(cx));
+            }));
         let header = DetailHeader::new(name.clone())
             .when(compact, |header| {
                 header.layout(HeaderLayout::Column).size(PHONE_COVER)
@@ -302,6 +345,7 @@ impl Render for PlaylistDetail {
                     .shuffle_play(commands::shuffle_play)
                     .radio(move |_, _, cx| actions::start_playlist_radio(radio_id.clone(), cx))
                     .download(commands::set_offline)
+                    .extra(select_all)
                     .delete(cx.listener(move |this, _, window, cx| {
                         this.delete(window, cx, name.clone())
                     })),
@@ -354,6 +398,24 @@ impl PlaylistDetail {
                     .min_h_0()
                     .child(components::skeleton::rows(10, px(56.), true, 3, cx))
                     .into_any_element();
+            }
+            if expected > 0 && query.is_settled() {
+                let sync = SourcesModel::global(cx).read(cx).capabilities().sync;
+                let mut state = EmptyState::new(t("playlist_tracks_unavailable"))
+                    .icon(icons::LIST)
+                    .detail(t("playlist_tracks_unavailable_detail"))
+                    .flex();
+                if sync {
+                    state = state.action(
+                        t("refresh"),
+                        cx.listener(|this, _, _, cx| {
+                            this.refreshed = false;
+                            this.request_refresh(cx);
+                            this.tracks.update(cx, |query, cx| query.refresh(cx));
+                        }),
+                    );
+                }
+                return state.into_any_element();
             }
             return EmptyState::new(t("playlist_empty"))
                 .icon(icons::LIST)
