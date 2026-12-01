@@ -15,10 +15,13 @@ use gpui_kit::{
 use store::Target;
 
 use crate::format::{t, t_with};
+use crate::icon_button::IconTone;
 use crate::menu_button::{MenuButton, MenuVariant};
-use crate::{dialogs, icons, menus, motion, style};
+use crate::{dialogs, icons, measure, menus, motion, phone, style};
 
 const FADE: u64 = 0;
+const ROOM: u64 = 1;
+const NATURAL: u64 = 2;
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -120,6 +123,14 @@ impl RenderOnce for SelectionBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
         let fade = motion::enter(motion::channel(&id, FADE), motion::MEDIUM, window, cx);
+        let compact = phone::is_compact(cx);
+        let room = measure::width(motion::channel(&id, ROOM), window, cx);
+        let natural = measure::width(motion::channel(&id, NATURAL), window, cx);
+        let iconic = compact
+            || matches!(
+                (room.get(cx), natural.get(cx)),
+                (Some(room), Some(natural)) if natural + px(32.) > room
+            );
         let ink = cx.theme().primary_foreground;
         let rule = style::black(0.2, cx);
         let divider = move || -> Div { div().w(px(1.)).h_5().flex_shrink_0().bg(rule) };
@@ -129,8 +140,11 @@ impl RenderOnce for SelectionBar {
             Button::new(SharedString::from(format!("{id}-{verb_id}")))
                 .custom(bare)
                 .icon(icons::icon(icon))
-                .label(label)
-                .font_weight(FontWeight::MEDIUM)
+                .map(|button| match iconic {
+                    true => button.tooltip(label.clone()).accessibility_label(label),
+                    false => button.label(label).font_weight(FontWeight::MEDIUM),
+                })
+                .when(compact, |button| button.size(phone::TOUCH_TARGET))
                 .on_click(move |_, window, cx| run(window, cx))
         };
         let verbs: Vec<AnyElement> = self
@@ -155,25 +169,43 @@ impl RenderOnce for SelectionBar {
         });
         let menu = self.menu.or_else(|| self.target.map(menus::menu_for));
         let more = menu.map(|menu| {
-            MenuButton::new(format!("{id}-more"), menu).variant(MenuVariant::Bare(ink))
+            let variant = match compact {
+                true => MenuVariant::Icon {
+                    size: phone::TOUCH_TARGET,
+                    glyph: px(18.),
+                    tone: IconTone::Quiet,
+                },
+                false => MenuVariant::Bare(ink),
+            };
+            MenuButton::new(format!("{id}-more"), menu)
+                .variant(variant)
+                .label(t("more_options"))
         });
         let cancel = self.cancel;
         div()
             .absolute()
             .bottom(self.lift)
-            .left_0()
-            .right_0()
+            .map(|frame| match compact {
+                true => frame.left_4().right_4(),
+                false => frame.left_0().right_0(),
+            })
             .flex()
             .justify_center()
             .opacity(fade)
+            .child(room.probe())
             .child(
                 h_flex()
                     // The pill floats over the list; a click on it must not reach the row beneath.
                     .occlude()
-                    .gap_4()
+                    .relative()
+                    .max_w_full()
+                    .map(|pill| match iconic {
+                        true => pill.gap_1().px_3(),
+                        false => pill.gap_4().px_6(),
+                    })
                     .items_center()
-                    .px_6()
                     .py_2p5()
+                    .when(!iconic, |pill| pill.child(natural.probe()))
                     .rounded(cx.theme().radius_full())
                     .bg(cx.theme().primary)
                     .text_color(ink)
@@ -194,6 +226,7 @@ impl RenderOnce for SelectionBar {
                             .custom(bare)
                             .icon(icons::icon(icons::CLOSE))
                             .tooltip(t("cancel"))
+                            .when(compact, |button| button.size(phone::TOUCH_TARGET))
                             .when_some(cancel, |button, cancel| {
                                 button.on_click(move |_, window, cx| cancel(window, cx))
                             }),

@@ -90,6 +90,8 @@ pub struct Genre {
     column: Option<(Column, SortDirection)>,
     // The rows' keys, taken once per answer rather than per frame.
     keys: Rc<[String]>,
+    // Whether the list draws its rows stacked, which leaves the column header nothing to head.
+    stacked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -134,6 +136,13 @@ impl Genre {
                 TrackListEvent::Delete(keys) => delete_tracks(keys.clone(), cx),
                 _ => {}
             }),
+            cx.observe(&list, |this, list, cx| {
+                let stacked = list.read(cx).stacked();
+                if stacked != this.stacked {
+                    this.stacked = stacked;
+                    cx.notify();
+                }
+            }),
             cx.observe(&sources, |this, _, cx| {
                 let actions = row_actions(cx);
                 this.list
@@ -147,6 +156,7 @@ impl Genre {
             list,
             column: None,
             keys: Rc::from([]),
+            stacked: false,
             _subscriptions: subscriptions,
         }
     }
@@ -210,7 +220,9 @@ impl Render for Genre {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .when(!compact, |body| body.child(self.column_header(cx)))
+                .when(!compact && !self.stacked, |body| {
+                    body.child(self.column_header(cx))
+                })
                 .child(div().flex_1().min_h_0().child(self.list.clone()))
                 .into_any_element()
         };

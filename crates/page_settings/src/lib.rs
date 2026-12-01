@@ -9,8 +9,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, px, rems,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Window, div, px, rems,
 };
 use settings_appearance::AppearanceSettings;
 use settings_interface::InterfaceSettings;
@@ -26,12 +26,12 @@ const FAN_BG: f32 = 0.92;
 const NOTICE: f32 = 0.70;
 /// A phone's categories, three to a line: all nine show at once without a strip to scroll sideways.
 const PHONE_COLUMNS: u16 = 3;
-/// A phone category's height: its glyph over its label, more than a touch target.
-const PHONE_CATEGORY: f32 = 56.;
+/// A portrait tablet's categories, five to a line: two rows, nothing left alone on the last.
+const TABLET_COLUMNS: u16 = 5;
 /// `text-white/70`, a category not chosen.
 const PHONE_IDLE: f32 = 0.70;
-/// Below this window width the CD rail gives way to the top rail.
-const DISC_MIN: gpui_kit::Pixels = px(1000.);
+/// Narrower than this the CD rail gives way to the top rail: its 15rem plus a 560px panel.
+const DISC_MIN: Pixels = px(800.);
 
 /// Which panel the rail is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,9 +254,13 @@ impl Settings {
 }
 
 impl Settings {
-    fn fan(&self, along: Along, bar: Bar, cx: &mut Context<Self>) -> TabStrip {
-        let tabs = Category::ALL.iter().map(|category| {
-            Tab::new(category.slug(), category.icon()).label(Some(category.label()))
+    fn fan(&self, along: Along, bar: Bar, iconic: bool, cx: &mut Context<Self>) -> TabStrip {
+        let current = self.category;
+        let tabs = Category::ALL.iter().map(move |category| {
+            let named = !iconic || *category == current;
+            Tab::new(category.slug(), category.icon())
+                .label(named.then(|| category.label()))
+                .tooltip((!named).then(|| category.label()))
         });
         TabStrip::new("settings-fan", along, bar)
             .roving("SettingsRail")
@@ -271,10 +275,18 @@ impl Settings {
 
     /// The category fan, as its top-bar branch. A mostly sideways scroll stops at the strip, or the page
     /// would read it as a vertical one.
-    fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let strip = self.fan(Along::Row, Bar::Rule, cx);
+    fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let room = components::measure::width("settings-fan-room", window, cx);
+        let natural = components::measure::width("settings-fan-natural", window, cx);
+        let iconic = matches!((room.get(cx), natural.get(cx)), (Some(room), Some(natural)) if natural > room);
+        let strip = div()
+            .relative()
+            .flex_none()
+            .child(self.fan(Along::Row, Bar::Rule, iconic, cx))
+            .when(!iconic, |strip| strip.child(natural.probe()));
         h_flex()
             .id("settings-fan-scroll")
+            .relative()
             .w_full()
             .flex_none()
             .mb_4()
@@ -290,17 +302,22 @@ impl Settings {
             .border_color(style::white(FAN_BORDER, cx))
             .bg(components::settings::panel_background(FAN_BG, cx))
             .child(strip)
+            .child(room.probe())
     }
 
-    /// A phone's fan: the categories in even rows of three, each its glyph over its label.
+    /// A phone's fan: the categories in even rows, each its glyph over its label.
     fn phone_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.category;
+        let columns = match components::phone::is_tablet(cx) {
+            true => TABLET_COLUMNS,
+            false => PHONE_COLUMNS,
+        };
         div()
             .w_full()
             .flex_none()
             .mb_4()
             .grid()
-            .grid_cols(PHONE_COLUMNS)
+            .grid_cols(columns)
             .gap_1()
             .children(Category::ALL.iter().copied().map(|category| {
                 let active = category == current;
@@ -310,7 +327,7 @@ impl Settings {
                         category.slug()
                     )))
                     .min_w_0()
-                    .min_h(px(PHONE_CATEGORY))
+                    .min_h(components::phone::TOUCH_TARGET)
                     .px_1()
                     .py_1()
                     .gap_1()
@@ -358,7 +375,7 @@ impl Settings {
             .border_r_1()
             .border_color(style::white(FAN_BORDER, cx))
             .bg(components::settings::panel_background(FAN_BG, cx))
-            .child(self.fan(Along::Column, Bar::Pill, cx))
+            .child(self.fan(Along::Column, Bar::Pill, false, cx))
     }
 
     /// The box that filters every category at once.
@@ -416,10 +433,15 @@ impl Render for Settings {
         let loaded = config.read(cx).is_loaded();
         let locks = config.read(cx).locks().to_vec();
         let compact = ::theme::mobile::is_compact(cx);
-        let disc = loaded && !compact && window.viewport_size().width >= DISC_MIN && {
-            let ui = &config.read(cx).config().ui;
-            ui.settings_layout == SettingsLayout::Cd && ui.ui_style != UiStyle::Material3
-        };
+        let room = components::measure::width("settings-page-width", window, cx);
+        let disc = loaded
+            && !compact
+            && !room.below_or(DISC_MIN, window.viewport_size().width < px(1000.), cx)
+            && {
+                let ui = &config.read(cx).config().ui;
+                ui.settings_layout == SettingsLayout::Cd && ui.ui_style != UiStyle::Material3
+            };
+        let rail = (loaded && !disc && !compact).then(|| self.rail(window, cx));
         let empty = self.searching && components::settings::nothing_matched(cx);
         // The sections note their rows as they draw, after this judgement; if they noted new ones,
         // judge again next frame so a search that matched nothing says so without another keystroke.
@@ -453,7 +475,7 @@ impl Render for Settings {
                             .when(!locks.is_empty(), |page| {
                                 page.child(self.managed_notice(&locks))
                             })
-                            .when(!disc && !compact, |page| page.child(self.rail(cx)))
+                            .children(rail)
                             .when(compact, |page| page.child(self.phone_rail(cx)))
                             .when(empty, |page| {
                                 page.child(EmptyState::new(t_with(
@@ -464,13 +486,19 @@ impl Render for Settings {
                             .child(self.panel())
                     }),
             );
-        if !disc {
-            return page.size_full().into_any_element();
-        }
-        h_flex()
+        let body = match disc {
+            false => page.size_full().into_any_element(),
+            true => h_flex()
+                .size_full()
+                .child(self.disc(cx))
+                .child(page.flex_1().min_w_0().h_full())
+                .into_any_element(),
+        };
+        div()
+            .relative()
             .size_full()
-            .child(self.disc(cx))
-            .child(page.flex_1().min_w_0().h_full())
+            .child(body)
+            .child(room.probe())
             .into_any_element()
     }
 }

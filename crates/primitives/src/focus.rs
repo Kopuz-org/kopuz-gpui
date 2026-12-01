@@ -205,20 +205,28 @@ pub fn handle(key: impl Into<SharedString>, window: &mut Window, cx: &mut App) -
     held.read(cx).clone()
 }
 
-/// One tab stop that is not part of a group: a card, a tile, or the bar's search field.
+/// A tab stop whose own `on_click` is its action: GPUI clicks the focused element on Enter and Space.
+pub fn tab_stop(element: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
+    element.track_focus(focus).tab_index(0)
+}
+
+/// A tab stop with no click of its own: Enter and Space run `open`, and only while it holds focus itself.
 pub fn stop(
     element: Stateful<Div>,
     focus: &FocusHandle,
     open: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    element
-        .track_focus(focus)
-        .tab_index(0)
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                open(window, cx);
-            }
-        })
+    let held = focus.clone();
+    tab_stop(element, focus).on_key_down(move |event: &KeyDownEvent, window, cx| {
+        let stroke = &event.keystroke;
+        let pressed =
+            matches!(stroke.key.as_str(), "enter" | "space") && !stroke.modifiers.modified();
+        if !pressed || !held.is_focused(window) {
+            return;
+        }
+        open(window, cx);
+        cx.stop_propagation();
+    })
 }
 
 /// A hover-only affordance rests here rather than vanishing: `Div::paint` drops a popup it hides.
@@ -235,6 +243,14 @@ pub fn reveal(shown: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, InputEvent as _, KeyUpEvent, Keystroke, ParentElement as _,
+        Render, StatefulInteractiveElement as _, TestAppContext, px,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     /// Walk a cursor the way `Roving` does, without a window to hold a focus handle.
     fn walk(axis: Axis, cursor: &mut usize, len: usize, key: &str) -> Step {
@@ -277,5 +293,68 @@ mod tests {
         let mut at = 0;
         assert_eq!(walk(Axis::Row, &mut at, 0, "right"), Step::Ignored);
         assert_eq!(walk(Axis::Row, &mut at, 0, "enter"), Step::Ignored);
+    }
+
+    struct Fixture {
+        outer: FocusHandle,
+        inner: FocusHandle,
+        opens: Rc<Cell<usize>>,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (opens, clicks) = (self.opens.clone(), self.clicks.clone());
+            let child = div()
+                .id("inner")
+                .size(px(40.))
+                .track_focus(&self.inner)
+                .tab_index(0)
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1));
+            stop(
+                div().id("outer").size(px(100.)),
+                &self.outer,
+                move |_, _| opens.set(opens.get() + 1),
+            )
+            .child(child)
+        }
+    }
+
+    fn press_enter(window: &mut Window, cx: &mut App) {
+        let enter = Keystroke::parse("enter").expect("enter parses");
+        window.dispatch_keystroke(enter.clone(), cx);
+        window.dispatch_event(KeyUpEvent { keystroke: enter }.to_platform_input(), cx);
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_nested_control_clicks_it_and_does_not_open_the_stop(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (outer, inner) = cx.update(|cx| (stop_handle(cx), stop_handle(cx)));
+        let (opens, clicks) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let view = cx.add_window({
+            let (outer, inner) = (outer.clone(), inner.clone());
+            let (opens, clicks) = (opens.clone(), clicks.clone());
+            move |window, cx| {
+                let fixture = cx.new(|_| Fixture {
+                    outer,
+                    inner,
+                    opens,
+                    clicks,
+                });
+                Root::new(fixture, window, cx)
+            }
+        });
+        cx.update_window(view.into(), |_, window, cx| {
+            window.render_frame(cx);
+            inner.focus(window, cx);
+            window.render_frame(cx);
+            press_enter(window, cx);
+            assert_eq!((opens.get(), clicks.get()), (0, 1));
+            outer.focus(window, cx);
+            window.render_frame(cx);
+            press_enter(window, cx);
+            assert_eq!(opens.get(), 1);
+        })
+        .expect("the window is open");
     }
 }

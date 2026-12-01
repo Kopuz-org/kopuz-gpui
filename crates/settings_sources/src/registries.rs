@@ -157,7 +157,7 @@ impl RadioRegistries {
                 move |this: &mut Self, checked: &bool, _, cx| this.toggle(url.clone(), *checked, cx)
             }))
             .when(!entry.is_default, |row| {
-                row.trailing(
+                row.trailing(components::phone::touch_height(
                     Button::new(SharedString::from(format!("delete-registry-{url}")))
                         .custom(style::tint_text_button(cx.theme().danger, cx))
                         .xsmall()
@@ -167,7 +167,8 @@ impl RadioRegistries {
                             let url = url.clone();
                             move |this: &mut Self, _, _, cx| this.delete(url.clone(), cx)
                         })),
-                )
+                    cx,
+                ))
             })
     }
 }
@@ -206,7 +207,7 @@ impl Render for RadioRegistries {
                             .map(|entry| self.entry(entry, locked, cx))
                             .collect::<Vec<_>>(),
                     )
-                    .child(
+                    .child(components::phone::touch_height(
                         Button::new("add-registry")
                             .custom(style::soft_button(cx.theme().foreground, cx))
                             .small()
@@ -215,7 +216,8 @@ impl Render for RadioRegistries {
                             .disabled(locked)
                             .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx)))
                             .self_start(),
-                    ),
+                        cx,
+                    )),
             ),
         )
     }

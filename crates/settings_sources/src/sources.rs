@@ -450,7 +450,7 @@ impl Sources {
                 card.status(self.status_line(source, cx))
             })
             .when(!source.active, |card| {
-                card.action(
+                card.action(components::phone::touch_height(
                     Button::new(SharedString::from(format!("switch-{id}")))
                         .custom(style::soft_button(cx.theme().foreground, cx))
                         .xsmall()
@@ -461,10 +461,11 @@ impl Sources {
                                 this.activate(id.clone(), window, cx)
                             }
                         })),
-                )
+                    cx,
+                ))
             })
             .when(!source.permanent, |card| {
-                card.action(
+                card.action(components::phone::touch_height(
                     Button::new(SharedString::from(format!("delete-{id}")))
                         .custom(style::tint_text_button(cx.theme().danger, cx))
                         .small()
@@ -492,7 +493,8 @@ impl Sources {
                                 );
                             }
                         })),
-                )
+                    cx,
+                ))
             })
             .when(picker, |card| card.child(self.remote_folders(source, cx)))
             .children(tools.and_then(|tools| tools.accounts.clone()))
@@ -529,14 +531,15 @@ impl Render for Sources {
                 })
                 .children(rows)
                 .child(
-                    gpui_kit::component::h_flex().child(
+                    gpui_kit::component::h_flex().child(components::phone::touch_height(
                         Button::new("add-source")
                             .custom(style::soft_button(cx.theme().foreground, cx))
                             .small()
                             .icon(icons::icon(icons::PLUS))
                             .label(t("add_source"))
                             .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx))),
-                    ),
+                        cx,
+                    )),
                 ),
         )
     }

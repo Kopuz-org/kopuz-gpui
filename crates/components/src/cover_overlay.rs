@@ -11,6 +11,7 @@ use crate::transport::PlayPauseButton;
 use crate::{icons, motion};
 
 const CORNER: u64 = 10;
+const TRAILING: u64 = 11;
 
 /// What a cover's play button shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -54,6 +55,7 @@ pub struct CoverOverlay {
     play: Option<PlayPauseButton>,
     play_shown: f32,
     corner: Option<AnyElement>,
+    trailing: Option<AnyElement>,
 }
 
 impl CoverOverlay {
@@ -67,6 +69,7 @@ impl CoverOverlay {
             play: None,
             play_shown: 1.,
             corner: None,
+            trailing: None,
         }
     }
 
@@ -104,6 +107,12 @@ impl CoverOverlay {
         self.corner = corner;
         self
     }
+
+    /// A control in the bottom corner, always shown, whose press is never a click on the card under it.
+    pub fn trailing(mut self, trailing: Option<AnyElement>) -> Self {
+        self.trailing = trailing;
+        self
+    }
 }
 
 impl RenderOnce for CoverOverlay {
@@ -125,6 +134,17 @@ impl RenderOnce for CoverOverlay {
                         .bottom_2()
                         .opacity(self.play_shown)
                         .child(play),
+                )
+            })
+            .when_some(self.trailing, |cover, trailing| {
+                cover.child(
+                    div()
+                        .id(motion::channel(&id, TRAILING))
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(trailing),
                 )
             })
             .when_some(self.corner, |cover, corner| {

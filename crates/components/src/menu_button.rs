@@ -9,6 +9,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
+use crate::format::t;
 use crate::icon_button::{IconButton, IconTone};
 use crate::menus::Menu;
 use crate::{focus, icons, motion, style};
@@ -51,6 +52,7 @@ pub struct MenuButton {
     menu: Menu,
     variant: MenuVariant,
     reveal: Reveal,
+    label: Option<SharedString>,
 }
 
 impl MenuButton {
@@ -60,7 +62,14 @@ impl MenuButton {
             menu,
             variant: MenuVariant::default(),
             reveal: Reveal::Always,
+            label: None,
         }
+    }
+
+    /// The tooltip and accessible name; "More options" unless a caller can name what the menu is for.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub fn variant(mut self, variant: MenuVariant) -> Self {
@@ -91,6 +100,7 @@ impl MenuButton {
 impl RenderOnce for MenuButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
+        let label = self.label.unwrap_or_else(|| t("more_options"));
         let state = window.use_keyed_state(motion::channel(&id, OPEN), cx, |_, _| false);
         let open = *state.read(cx);
         let menu = self.menu;
@@ -107,6 +117,8 @@ impl RenderOnce for MenuButton {
                 .size(size)
                 .glyph(glyph)
                 .tone(tone)
+                .tooltip(label.clone())
+                .accessibility_label(label.clone())
                 .host(move |button| {
                     button
                         .dropdown_menu(move |popup, window, cx| menu(popup, window, cx))
@@ -129,6 +141,8 @@ impl RenderOnce for MenuButton {
                     MenuVariant::Bare(ink) => button.custom(style::bare_button(ink, cx)),
                 };
                 button
+                    .tooltip(label.clone())
+                    .accessibility_label(label.clone())
                     .dropdown_menu(move |popup, window, cx| menu(popup, window, cx))
                     .on_open_change(on_open)
                     .into_any_element()

@@ -46,8 +46,6 @@ fn settle(current: Pixels, dragged: Pixels) -> Pixels {
         false => dragged,
     }
 }
-/// A window narrower than this opens with the panel closed.
-pub const NARROW_WINDOW: Pixels = px(1100.);
 
 /// Open the panel, or close it if it is already open; what `ctrl-b` does.
 pub fn toggle(cx: &mut App) {
@@ -141,9 +139,6 @@ pub struct PlaylistsPanel {
     rows: Vec<Row>,
     width: Pixels,
     roving: Roving,
-    // The window was too narrow to spare a column at launch; asking for the panel clears it.
-    suppressed: bool,
-    shown: bool,
     merged: bool,
     pins: Vec<Pin>,
     /// How many pinned rows lead the keyboard walk, before the playlists.
@@ -155,7 +150,7 @@ pub struct PlaylistsPanel {
 }
 
 impl PlaylistsPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         let playlists = PlaylistsModel::global(cx);
         let layout = LayoutModel::global(cx);
         let subscriptions = vec![
@@ -165,25 +160,15 @@ impl PlaylistsPanel {
                 cx.notify();
             }),
             cx.observe(&layout, |this: &mut Self, _, cx| {
-                let shown = store::layout(cx).panel.shown;
-                // Asking for the panel, either way, is what lifts a launch-time suppression.
-                if shown != this.shown {
-                    this.shown = shown;
-                    this.suppressed = false;
-                }
                 this.reread(cx);
                 this.fetch_art(cx);
                 cx.notify();
             }),
         ];
-        // A window too narrow to spare a column opens without one, without forgetting the setting.
-        let shown = store::layout(cx).panel.shown;
         let mut this = Self {
             rows: Vec::new(),
             width: px(store::layout(cx).panel.width),
             roving: Roving::new(Axis::Column, cx),
-            suppressed: shown && window.viewport_size().width < NARROW_WINDOW,
-            shown,
             merged: false,
             pins: Vec::new(),
             pinned_rows: 0,
@@ -215,7 +200,7 @@ impl PlaylistsPanel {
 
     /// Whether the shell should give the panel a slot at all.
     pub fn is_open(&self, cx: &App) -> bool {
-        store::layout(cx).panel.shown && !self.suppressed
+        store::layout(cx).panel.shown
     }
 
     fn reread(&mut self, cx: &App) {

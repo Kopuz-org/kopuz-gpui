@@ -466,8 +466,8 @@ impl DetailHeader {
         let pages = skin::arrangement().pages;
         let below = pages.hero_actions_below || fit.narrow;
         let hero_title = match fit.cramped {
-            true => rems(pages.hero_title.0.min(CRAMPED_TITLE)),
-            false => pages.hero_title,
+            true => rems(fit.title.0.min(ROW_TITLE_MEDIUM)),
+            false => fit.title,
         };
         if fit.cramped && self.size > CRAMPED_COVER {
             self.size = CRAMPED_COVER;
@@ -495,7 +495,6 @@ impl DetailHeader {
             .flex_wrap()
             .gap(pages.hero_gap)
             .items_end()
-            .child(fit.probe)
             .child(div().flex_shrink_0().child(cover))
             .child(
                 v_flex()
@@ -523,6 +522,13 @@ impl DetailHeader {
             // Upstream the actions are the row's third column, at its bottom-right, not under the facts.
             .children(beside)
             .into_any_element()
+    }
+
+    /// A phone's portrait header: the round cover and its words, stacked like the other layouts.
+    fn portrait_phone(mut self, cx: &App) -> AnyElement {
+        self.round = true;
+        self.size = self.size.min(PORTRAIT);
+        self.phone(cx)
     }
 
     /// A phone's header for the row and column layouts: the cover centred, then the words and the actions the full width under it.
@@ -743,13 +749,19 @@ const NARROW_ROW: Rems = rems(66.);
 const CRAMPED_ROW: Rems = rems(46.);
 const CRAMPED_HEIGHT: Pixels = px(760.);
 const CRAMPED_COVER: Pixels = px(192.);
-const CRAMPED_TITLE: f32 = 3.;
+/// A row title's size, in rems, once the header is cramped or only narrow.
+const ROW_TITLE_SMALL: f32 = 2.25;
+const ROW_TITLE_MEDIUM: f32 = 3.;
+/// The cover a portrait header shows when it stacks its words under it.
+const PORTRAIT_SMALL: Pixels = px(128.);
 
 /// How much room a row header has, read a frame late.
+#[derive(Clone, Copy)]
 struct Fit {
     narrow: bool,
     cramped: bool,
-    probe: AnyElement,
+    stack: bool,
+    title: Rems,
 }
 
 /// The full text of a title the header's width cuts short.
@@ -761,17 +773,41 @@ impl RenderOnce for DetailHeader {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let measured = measure::width("detail-header", window, cx);
         let short = window.viewport_size().height < CRAMPED_HEIGHT;
-        let fit = Fit {
-            narrow: measured.below(style::to_px(NARROW_ROW, window), cx),
-            cramped: short || measured.below(style::to_px(CRAMPED_ROW, window), cx),
-            probe: measured.probe(),
+        let viewport = window.viewport_size().width;
+        let below = |rems: Rems| {
+            let threshold = style::to_px(rems, window);
+            measured.below_or(threshold, viewport < threshold, cx)
         };
-        match self.layout {
+        let pages = skin::arrangement().pages;
+        let (stack, narrow) = (below(CRAMPED_ROW), below(NARROW_ROW));
+        let fit = Fit {
+            narrow,
+            cramped: short || stack,
+            stack,
+            title: match (stack, narrow) {
+                (true, _) => rems(pages.hero_title.0.min(ROW_TITLE_SMALL)),
+                (false, true) => rems(pages.hero_title.0.min(ROW_TITLE_MEDIUM)),
+                (false, false) => pages.hero_title,
+            },
+        };
+        let column = self.layout == HeaderLayout::Column && !phone::is_compact(cx);
+        let body = match self.layout {
             HeaderLayout::Row | HeaderLayout::Column if phone::is_compact(cx) => self.phone(cx),
+            HeaderLayout::Portrait if phone::is_compact(cx) => self.portrait_phone(cx),
             HeaderLayout::Row => self.row(fit, cx),
             HeaderLayout::Column => self.column(cx),
             HeaderLayout::Banner => self.banner(cx),
-            HeaderLayout::Portrait => self.portrait(cx),
+            HeaderLayout::Portrait => self.portrait(fit, cx),
+        };
+        // A side column sizes itself, so a full-width probe frame would take its row's width.
+        match column {
+            true => body,
+            false => div()
+                .relative()
+                .w_full()
+                .child(body)
+                .child(measured.probe())
+                .into_any_element(),
         }
     }
 }
@@ -808,34 +844,43 @@ pub fn detail_header_skeleton(size: Pixels, round: bool, cx: &App) -> impl IntoE
 }
 
 impl DetailHeader {
-    fn portrait(mut self, cx: &mut App) -> AnyElement {
+    fn portrait(mut self, fit: Fit, cx: &mut App) -> AnyElement {
         let facts = self.facts(true, Some(style::white(0.7, cx)));
+        let stacked = fit.stack;
+        let size = match stacked {
+            true => PORTRAIT_SMALL,
+            false => PORTRAIT,
+        };
+        let band = match stacked {
+            true => v_flex().items_start().gap_5().px_6().pt_10().pb_6(),
+            false => h_flex().items_end().gap_8().px_10().pt_24().pb_10(),
+        };
         div()
             .w_full()
             .child(
-                h_flex()
-                    .relative()
+                band.relative()
                     .w_full()
-                    .items_end()
-                    .gap_8()
-                    .px_10()
-                    .pt_24()
-                    .pb_10()
                     .child(
                         Cover::new(self.artwork.as_ref())
-                            .size(PORTRAIT)
-                            .rounded(PORTRAIT / 2.)
+                            .size(size)
+                            .rounded(size / 2.)
                             .hq(true),
                     )
                     .child(
                         v_flex()
-                            .flex_1()
                             .min_w_0()
+                            .map(|words| match stacked {
+                                true => words.w_full(),
+                                false => words.flex_1(),
+                            })
                             .gap_3()
                             .children(self.eyebrow)
                             .child(
                                 div()
-                                    .text_size(rems(3.))
+                                    .id("detail-title")
+                                    .tooltip(tip(self.title.clone()))
+                                    .line_clamp(2)
+                                    .text_size(rems(fit.title.0.min(3.)))
                                     .line_height(relative(TITLE_LEADING))
                                     .font_weight(FontWeight::BLACK)
                                     .child(self.title),
@@ -847,6 +892,7 @@ impl DetailHeader {
                                         .mt_2()
                                         .gap_3()
                                         .items_center()
+                                        .flex_wrap()
                                         .children(self.actions),
                                 )
                             }),

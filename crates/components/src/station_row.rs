@@ -16,7 +16,9 @@ use gpui_kit::{
 
 use crate::format::{t, t_with};
 use crate::icon_button::{IconButton, IconTone};
-use crate::{Badge, BadgeTone, Chip, ChipSize, ChipTone, Cover, icons, measure, motion, style};
+use crate::{
+    Badge, BadgeTone, Chip, ChipSize, ChipTone, Cover, icons, measure, motion, phone, style,
+};
 
 // `w-11 h-11` station art, and `rounded-md` on it; `Cover` only takes pixels.
 const ART: Pixels = px(44.);
@@ -489,6 +491,7 @@ impl RenderOnce for StationRow {
                             .custom(style::quiet_button(pin_tint, cx))
                             .rounded(px(999.))
                             .with_size(px(36.))
+                            .when(phone::is_touch(cx), |pin| pin.size(phone::TOUCH_TARGET))
                             .icon(
                                 icons::icon(if pinned { icons::CHECK } else { icons::PLUS })
                                     .xsmall(),

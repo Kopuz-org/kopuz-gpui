@@ -70,6 +70,20 @@ pub fn readable(color: Hsla, cx: &App) -> Hsla {
     readable_on(color, cx.theme().background)
 }
 
+/// `top` laid over `bottom` and flattened, so a translucent ink can be measured.
+pub fn over(top: Hsla, bottom: Hsla) -> Hsla {
+    let (t, b): (Rgba, Rgba) = (top.into(), bottom.into());
+    let a = t.a.clamp(0., 1.);
+    let mix = |x: f32, y: f32| x * a + y * (1. - a);
+    Rgba {
+        r: mix(t.r, b.r),
+        g: mix(t.g, b.g),
+        b: mix(t.b, b.b),
+        a: 1.,
+    }
+    .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +145,31 @@ mod tests {
         let background = hsla(0., 0., 0.5, 1.);
         let clamped = readable_at(hsla(0., 0., 0.55, 1.), background, 7.);
         assert!(clamped.l == 0. || clamped.l == 1., "{}", clamped.l);
+    }
+
+    #[test]
+    fn half_white_over_black_is_mid_grey() {
+        let flat: Rgba = over(hsla(0., 0., 1., 0.5), hex("#000000")).into();
+        for channel in [flat.r, flat.g, flat.b] {
+            assert!((channel - 0.5).abs() < 0.01, "{channel}");
+        }
+        assert_eq!(flat.a, 1.);
+    }
+
+    #[test]
+    fn an_opaque_top_covers_the_bottom() {
+        let top: Rgba = hex("#1e66f5").into();
+        let flat: Rgba = over(hex("#1e66f5"), hex("#eff1f5")).into();
+        assert!((flat.r - top.r).abs() < 1e-4);
+        assert!((flat.g - top.g).abs() < 1e-4);
+        assert!((flat.b - top.b).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_translucent_ink_measures_weaker_than_the_opaque_one() {
+        let (ink, ground) = (hex("#4c4f69"), hex("#eff1f5"));
+        let faded = over(Hsla { a: 0.45, ..ink }, ground);
+        assert!(contrast(faded, ground) < contrast(ink, ground));
     }
 
     #[test]

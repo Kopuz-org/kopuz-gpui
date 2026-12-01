@@ -198,6 +198,7 @@ impl RenderOnce for VolumeControl {
                             ThinSlider::new(self.id.clone(), &self.state)
                                 .filled(filled)
                                 .label(t("volume"))
+                                .key_step(0.05)
                                 .metrics(TRACK_HIT * scale, TRACK_BAR * scale, KNOB * scale)
                                 .knob(over || self.held),
                         ),

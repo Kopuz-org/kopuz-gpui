@@ -131,17 +131,20 @@ impl Toasts {
         cx: &mut Context<Self>,
     ) {
         let key = ElementId::from(id.clone());
-        let toast = toast.action(move |_, _, _| {
+        let toast = toast.action(move |_, _, cx| {
             let undo = undo.clone();
             let key = key.clone();
-            Button::new("undo")
-                .ghost()
-                .xsmall()
-                .label(undo.label.clone())
-                .on_click(move |_, window, cx| {
-                    undo.run(cx);
-                    window.remove_notification1::<Toast>(key.clone(), cx);
-                })
+            components::phone::touch_height(
+                Button::new("undo")
+                    .ghost()
+                    .xsmall()
+                    .label(undo.label.clone())
+                    .on_click(move |_, window, cx| {
+                        undo.run(cx);
+                        window.remove_notification1::<Toast>(key.clone(), cx);
+                    }),
+                cx,
+            )
         });
         window.push_notification(toast, cx);
         let key = ElementId::from(id.clone());
@@ -166,12 +169,15 @@ impl Toasts {
         );
         let toast = Notification::info(summary)
             .id1::<Toast>(ElementId::from(SharedString::new_static("downloads-batch")))
-            .action(|_, _, _| {
-                Button::new("view-downloads")
-                    .ghost()
-                    .xsmall()
-                    .label(t("view"))
-                    .on_click(|_, _, cx| crate::open_downloads(cx))
+            .action(|_, _, cx| {
+                components::phone::touch_height(
+                    Button::new("view-downloads")
+                        .ghost()
+                        .xsmall()
+                        .label(t("view"))
+                        .on_click(|_, _, cx| crate::open_downloads(cx)),
+                    cx,
+                )
             });
         window.push_notification(toast, cx);
     }

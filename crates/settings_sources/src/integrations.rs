@@ -383,8 +383,8 @@ impl Integrations {
                         }
                     }),
                 )
-                .child(
-                    Button::new(SharedString::from(format!("connect-browser-{id}")))
+                .child({
+                    let connect = Button::new(SharedString::from(format!("connect-browser-{id}")))
                         .custom(style::soft_button(cx.theme().foreground, cx))
                         .small()
                         .label(match busy {
@@ -399,8 +399,9 @@ impl Integrations {
                             move |this: &mut Self, _, _, cx| {
                                 this.connect_from_browser(id.clone(), selected.clone(), cx)
                             }
-                        })),
-                )
+                        }));
+                    components::phone::touch_height(connect, cx)
+                })
                 .into_any_element()
         };
         h_flex()
@@ -452,7 +453,7 @@ impl Integrations {
                                 "integration_connected",
                                 &[("name", name.to_string().into())],
                             )))
-                            .child(
+                            .child(components::phone::touch_height(
                                 Button::new(SharedString::from(format!("reconnect-{id}")))
                                     .ghost()
                                     .small()
@@ -462,11 +463,12 @@ impl Integrations {
                                     })
                                     .disabled(busy)
                                     .on_click(connect),
-                            ),
+                                cx,
+                            )),
                     )
                 } else {
                     row.child(
-                        h_flex().child(
+                        h_flex().child(components::phone::touch_height(
                             Button::new(SharedString::from(format!("connect-{id}")))
                                 .small()
                                 .custom(style::soft_button(cx.theme().foreground, cx))
@@ -479,7 +481,8 @@ impl Integrations {
                                 })
                                 .disabled(busy)
                                 .on_click(connect),
-                        ),
+                            cx,
+                        )),
                     )
                 }
             })

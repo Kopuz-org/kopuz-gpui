@@ -14,7 +14,7 @@ use components::{
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
     KeyDownEvent, ListAlignment, ListOffset, ListState, ParentElement as _, Render, SharedString,
     Stateful, Styled, Subscription, Window, div, list, px, rems,
 };
@@ -403,7 +403,11 @@ impl Radio {
         self.keys = keys;
     }
 
-    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        if !self.roving.is_focused(window) {
+            cx.propagate();
+            return;
+        }
         let modifiers = event.keystroke.modifiers;
         if modifiers.alt || modifiers.control || modifiers.platform {
             cx.propagate();
@@ -449,7 +453,7 @@ impl Radio {
             Line::ServerHeading => {
                 Self::heading(SectionHeading::new(t("radio_from_server"))).into_any_element()
             }
-            Line::Pinned(station, last) | Line::Server(station, last) => {
+            Line::Pinned(station, last) => {
                 let list = self.list.clone();
                 let this = cx.entity().downgrade();
                 let id = station.id.clone();
@@ -461,17 +465,16 @@ impl Radio {
                             .ok();
                     })
                     .on_resize(move |_, _| list.remeasure());
-                div()
-                    .w_full()
-                    .relative()
-                    .map(|slot| match last {
-                        true => slot.pb_8(),
-                        false => slot.pb_3(),
-                    })
-                    .child(row)
-                    .when(ringed, |slot| {
-                        slot.child(focus::ring(style::radius_xl(), cx))
-                    })
+                slot(row, last, ringed, cx).into_any_element()
+            }
+            Line::Server(station, last) => {
+                let list = self.list.clone();
+                let row = StationRow::new(&station)
+                    .playing(self.playback_of(&station))
+                    .on_play(Self::player(&station))
+                    .on_resize(move |_, _| list.remeasure());
+                slot(row, last, ringed, cx)
+                    .id(SharedString::from(format!("server-{}", station.id)))
                     .into_any_element()
             }
             Line::DirectoryHeading { stale, shown } => {
@@ -489,7 +492,7 @@ impl Radio {
                         .trailing(
                             div()
                                 .text_xs()
-                                .text_color(style::white(style::TEXT_MUTED, cx))
+                                .text_color(style::ink(style::TEXT_MUTED, cx))
                                 .child(t("radio_powered_by")),
                         ),
                 )
@@ -573,7 +576,9 @@ impl Radio {
             .flex_1()
             .min_h_0()
             .w_full()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
+            .on_key_down(
+                cx.listener(|this, event: &KeyDownEvent, window, cx| this.key(event, window, cx)),
+            )
             .child(
                 // Virtualized: a whole directory rebuilt on every scrolled frame is what made this page lag.
                 list(
@@ -597,6 +602,21 @@ impl Radio {
             }))
             .child(SearchField::new(&self.filter).cleanable(true))
     }
+}
+
+/// A pinned or server row's slot: the gap that follows it and the focus ring over it.
+fn slot(row: StationRow, last: bool, ringed: bool, cx: &App) -> Div {
+    div()
+        .w_full()
+        .relative()
+        .map(|slot| match last {
+            true => slot.pb_8(),
+            false => slot.pb_3(),
+        })
+        .child(row)
+        .when(ringed, |slot| {
+            slot.child(focus::ring(style::radius_xl(), cx))
+        })
 }
 
 /// What the directory says in place of stations.

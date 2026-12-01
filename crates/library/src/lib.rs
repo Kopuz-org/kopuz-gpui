@@ -438,7 +438,9 @@ impl Library {
             tile: TileSize::default(),
             search,
             focus: components::focus::stop_handle(cx),
-            grid: components::TileGrid::new("library-grid").sharing(scroll.clone()),
+            grid: components::TileGrid::new("library-grid")
+                .sharing(scroll.clone())
+                .stretch(true),
             scroll,
             tracks,
             albums,

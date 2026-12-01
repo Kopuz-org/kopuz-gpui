@@ -887,10 +887,14 @@ impl Render for LyricsView {
         let settling = self.follow(active, cx);
         // The sung words wear the cover's colour, clamped until it is legible on the background.
         let sung = sung_ink(window, cx);
-        let large = self.large;
+        let large = self.large && (!theme::mobile::is_compact(cx) || theme::mobile::is_tablet(cx));
         let scale = store::layout(cx).sheet.lyrics.scale();
         // `text-lg` on the sheet, `text-sm` in the panel, times the reader's size.
         let words_size = if large { 1.125 } else { 0.875 } * scale;
+        let ramp = match large {
+            true => self.depth,
+            false => PANEL_DEPTH,
+        };
         let (plain_ink, reading_ink) = (
             style::white(PLAIN_ALPHA, cx),
             style::white(READING_ALPHA, cx),
@@ -978,7 +982,7 @@ impl Render for LyricsView {
                         continue;
                     }
                     let (opacity, blur) =
-                        depth(index, anchor, is_lit, strength, self.depth, shown.as_ref());
+                        depth(index, anchor, is_lit, strength, ramp, shown.as_ref());
                     let row = LyricLine::new(index, start_ms(line), line.text.clone())
                         .scale(scale)
                         .reading(line.reading.clone())

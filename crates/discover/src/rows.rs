@@ -15,6 +15,11 @@ pub fn first_shelf(shelves: &[CatalogShelf]) -> Option<CatalogShelf> {
         .cloned()
 }
 
+/// Whether the source wants its user to sign in again, which a retry cannot fix.
+pub fn is_signed_out(error: &ApiError) -> bool {
+    error.code == ErrorCode::SourceAuthExpired
+}
+
 /// One read the landing waits on.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Fetch<T> {
@@ -109,6 +114,15 @@ pub fn landing(
     rows: &Fetch<DiscoverRows>,
     pages: &[Fetch<Option<CatalogShelf>>],
 ) -> Landing {
+    // A source signed out fails every row the same way, so the page says it once.
+    let signed_out = rows
+        .failure()
+        .into_iter()
+        .chain(pages.iter().filter_map(Fetch::failure))
+        .find(|error| is_signed_out(error));
+    if let Some(error) = signed_out {
+        return Landing::Failed(error.clone());
+    }
     let planned = plan(caps, rows, pages);
     if !planned.is_empty() {
         return Landing::Rows(planned);
@@ -309,6 +323,31 @@ mod tests {
         assert_eq!(
             landing(&youtube(), &rows(0, 0, 0), &pages),
             Landing::Rows(vec![(Row::Page(0), Fill::Failed)])
+        );
+    }
+
+    fn expired() -> ApiError {
+        ApiError::new(ErrorCode::SourceAuthExpired, "expired")
+    }
+
+    #[test]
+    fn a_signed_out_source_says_so_once_for_the_page() {
+        let pages = [
+            Fetch::Failed(expired()),
+            Fetch::Failed(expired()),
+            Fetch::Loading,
+        ];
+        assert_eq!(
+            landing(&youtube(), &rows(2, 0, 0), &pages),
+            Landing::Failed(expired())
+        );
+    }
+
+    #[test]
+    fn a_signed_out_discover_read_also_says_so_once() {
+        assert_eq!(
+            landing(&youtube(), &Fetch::Failed(expired()), &[]),
+            Landing::Failed(expired())
         );
     }
 

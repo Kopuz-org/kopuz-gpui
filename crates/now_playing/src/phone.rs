@@ -9,11 +9,12 @@ use components::{
     Cover, IconButton, IconTone, MetaLayout, NowPlayingMeta, Picture, PlayPauseButton,
     TransportMetrics, TransportOverflow, icons, lit_accent, style,
 };
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    ParentElement as _, Pixels, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px, size,
 };
 use store::layout::SheetTab;
 use store::{Chrome, PlayerModel, actions};
@@ -37,19 +38,31 @@ const TABLET_COLUMN: Pixels = px(640.);
 /// What the player keeps besides the artwork: header, title, marks, seek, transport, volume and the tab row.
 const CONTROLS_HEIGHT: Pixels = px(470.);
 const MIN_ARTWORK: Pixels = px(120.);
+/// The stage's own gap between the artwork and the title under it, `gap_4`.
+const TITLE_GAP: Pixels = px(16.);
+/// Android's back gesture strip at each side.
+const EDGE: Pixels = px(24.);
 const ROW_COVER: Pixels = px(56.);
 /// The seek bar's hit area and knob, grown for a finger.
 pub(crate) const SEEK_SCALE: f32 = 1.4;
-/// The player's transport: every button at least a touch target.
-const TRANSPORT: TransportMetrics = TransportMetrics {
-    side: TOUCH_TARGET,
-    step: px(56.),
-    play: px(72.),
-    side_glyph: px(20.),
-    step_glyph: px(28.),
-    play_glyph: px(30.),
-    gap: px(12.),
-};
+
+/// The player's transport in a column `width` wide: touch-sized buttons, the gap giving way first, then the steps.
+fn transport_for(width: Pixels, material: bool) -> TransportMetrics {
+    let step = match material && width < px(340.) {
+        true => px(48.),
+        false => px(56.),
+    };
+    let fixed = TOUCH_TARGET * 2. + step * 2. + px(72.);
+    TransportMetrics {
+        side: TOUCH_TARGET,
+        step,
+        play: px(72.),
+        side_glyph: px(20.),
+        step_glyph: px(28.),
+        play_glyph: px(30.),
+        gap: ((width - fixed) / 4.).clamp(px(8.), px(12.)),
+    }
+}
 
 fn set_player(open: bool, cx: &mut App) {
     Chrome::global(cx).update(cx, |chrome, cx| chrome.set_sheet(open, cx));
@@ -185,7 +198,7 @@ impl NowPlaying {
         };
         match swipe {
             Some(Swipe::Down) => set_player(false, cx),
-            swipe if skips => skip(swipe, cx),
+            swipe if skips && !self.pan_from_edge => skip(swipe, cx),
             _ => {}
         }
         cx.notify();
@@ -225,6 +238,7 @@ impl NowPlaying {
         let track = self.track(cx);
         let accent = lit_accent(window, cx);
         let muted = cx.theme().muted_foreground;
+        let room = self.artwork_room(window, cx);
 
         let header = h_flex()
             .id("sheet-header")
@@ -267,17 +281,28 @@ impl NowPlaying {
         };
         let body = match in_place {
             None => {
-                let stage = self.phone_stage(track.as_ref(), swap, window, cx);
+                let stage = self.phone_stage(track.as_ref(), swap, room, window, cx);
                 on_pan(
                     v_flex()
                         .id("sheet-stage")
                         .flex_1()
                         .min_h_0()
                         .w_full()
+                        .overflow_hidden()
                         .child(stage),
                     self.sheet_pan_listener(true, cx),
                     cx,
                 )
+                // Runs before the pan's own listener, so it sees where the touch began.
+                .on_scroll_wheel(cx.listener(
+                    |this, event: &gpui_kit::ScrollWheelEvent, window, _| {
+                        if event.touch_phase == gpui_kit::TouchPhase::Started {
+                            let x = event.position.x;
+                            this.pan_from_edge =
+                                x < EDGE || x > window.viewport_size().width - EDGE;
+                        }
+                    },
+                ))
                 .into_any_element()
             }
             Some(tab) => v_flex()
@@ -316,7 +341,11 @@ impl NowPlaying {
             .items_center()
             .gap_3()
             .child(div().w_full().children(self.seek.clone()))
-            .child(self.transport(TRANSPORT, true, cx))
+            .child(self.transport(
+                transport_for(room.width, components::skin::material()),
+                true,
+                cx,
+            ))
             .child(self.volume_control(true, cx).scale(volume_scale))
             .child(self.phone_tabs(accent, cx));
 
@@ -360,19 +389,40 @@ impl NowPlaying {
             .into_any_element()
     }
 
+    /// What the artwork may take: the stage as last laid out less its title, or a guess before the first frame.
+    fn artwork_room(&self, window: &Window, cx: &App) -> Size<Pixels> {
+        let fallback = {
+            let viewport = window.viewport_size();
+            let insets = safe_insets(cx);
+            let width = viewport.width - insets.left - insets.right - GUTTER * 2.;
+            let width = match is_tablet(cx) {
+                true => width.min(TABLET_COLUMN),
+                false => width,
+            };
+            size(
+                width,
+                viewport.height - insets.top - insets.bottom - CONTROLS_HEIGHT,
+            )
+        };
+        self.phone_room.map_or(fallback, |bounds| {
+            size(
+                bounds.size.width,
+                bounds.size.height - self.phone_title - TITLE_GAP,
+            )
+        })
+    }
+
     /// The artwork as large as the screen allows, with the title, artist and the track's marks under it.
     fn phone_stage(
         &self,
         track: Option<&api::TrackInfo>,
         swap: &SwapFrame,
+        room: Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let viewport = window.viewport_size();
-        let insets = safe_insets(cx);
-        let width = viewport.width - insets.left - insets.right - GUTTER * 2.;
-        let height = viewport.height - insets.top - insets.bottom - CONTROLS_HEIGHT;
-        let side = width.min(height).max(MIN_ARTWORK);
+        let side = room.width.min(room.height).max(MIN_ARTWORK);
+        let owner = cx.entity().downgrade();
         let radius = style::to_px(style::radius_xl(), window);
         let artwork = track.and_then(|track| track.artwork.clone());
         let picture = track.and_then(track_picture);
@@ -411,8 +461,20 @@ impl NowPlaying {
             .items_center()
             .justify_center()
             .gap_4()
+            .overflow_hidden()
             .child(cover)
             .children(track.map(|track| self.phone_title(track, swap, cx)))
+            .on_prepaint(move |bounds, window, cx| {
+                owner
+                    .update(cx, |this, cx| {
+                        if this.phone_room != Some(bounds) {
+                            this.phone_room = Some(bounds);
+                            cx.notify();
+                            window.request_animation_frame();
+                        }
+                    })
+                    .ok();
+            })
             .into_any_element()
     }
 
@@ -448,12 +510,24 @@ impl NowPlaying {
                 move |_, cx| actions::share_track(key.clone(), cx)
             });
 
+        let owner = cx.entity().downgrade();
         v_flex()
             .w_full()
             .items_center()
             .gap_1()
             .child(title)
             .child(marks)
+            .on_prepaint(move |bounds, window, cx| {
+                owner
+                    .update(cx, |this, cx| {
+                        if this.phone_title != bounds.size.height {
+                            this.phone_title = bounds.size.height;
+                            cx.notify();
+                            window.request_animation_frame();
+                        }
+                    })
+                    .ok();
+            })
     }
 
     /// Where else it can play, and the queue and lyrics, each shown in place of the artwork until tapped
@@ -493,5 +567,26 @@ impl NowPlaying {
                 "lyrics",
                 SheetTab::Lyrics,
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn total(metrics: TransportMetrics) -> Pixels {
+        metrics.side * 2. + metrics.step * 2. + metrics.play + metrics.gap * 4.
+    }
+
+    #[test]
+    fn a_360dp_phones_transport_fits_its_column() {
+        for material in [false, true] {
+            assert!(total(transport_for(px(320.), material)) <= px(320.));
+        }
+    }
+
+    #[test]
+    fn a_wide_column_keeps_the_full_gap() {
+        assert_eq!(transport_for(px(600.), false).gap, px(12.));
     }
 }

@@ -23,6 +23,9 @@ use store::{Link, Notice, Notices};
 // Measured geometry: the `w-24 h-24` cover, its `rounded-lg`, the `max-h-[60vh]` body.
 const COVER_SIZE: Pixels = px(96.);
 const BODY_HEIGHT: Pixels = px(360.);
+const BODY_SHARE: f32 = 1. / 3.;
+/// What the body holds besides its scroller, past the footer `body_room` already leaves out: the cover and its gap, and the edit row.
+const IN_BODY: Pixels = px(116.);
 const LOADING_HEIGHT: Pixels = px(160.);
 
 mod batch;
@@ -47,7 +50,7 @@ fn open(key: String, editable: bool, window: &mut Window, cx: &mut App) {
         .size(DialogSize::Wide)
         // An edit in progress is typed text; only Cancel or Save may end it.
         .closable_with(move |cx| !closable.read(cx).editing)
-        .dirty_with(move |cx| dirty.read(cx).editing)
+        .dirty_with(move |cx| dirty.read(cx).dirty(cx))
         .footer(FormFooter::None)
         .on_submit(move |window, cx| match submit.read(cx).editing {
             true => submit.update(cx, |this, cx| this.save(window, cx)),
@@ -64,10 +67,50 @@ enum CoverEdit {
     Set(PathBuf),
 }
 
+/// The editor's five texts, as loaded and as typed.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Fields {
+    title: String,
+    artist: String,
+    album: String,
+    track_number: String,
+    disc_number: String,
+}
+
+/// What a number field asks of the tag when it differs from what was loaded: its new value and whether to clear it.
+fn number_change(was: &str, is: &str) -> (Option<u32>, bool) {
+    if was == is {
+        return (None, false);
+    }
+    let change = numbered(is);
+    (change.value(), change == Numbered::Cleared)
+}
+
+/// The tags a save should write: only what differs from what was loaded.
+fn patch(key: &str, loaded: &Fields, typed: &Fields) -> TrackMetadataPatch {
+    let changed = |was: &str, is: &str| (was != is).then(|| is.to_string());
+    let (track_number, clear_track_number) =
+        number_change(&loaded.track_number, &typed.track_number);
+    let (disc_number, clear_disc_number) = number_change(&loaded.disc_number, &typed.disc_number);
+    TrackMetadataPatch {
+        key: key.to_string(),
+        title: changed(&loaded.title, &typed.title),
+        // Parked: the daemon writes `track.artist` for None, which drops an ARTISTS tag, so the artist is always sent.
+        artist: Some(typed.artist.clone()),
+        album: changed(&loaded.album, &typed.album),
+        track_number,
+        clear_track_number,
+        disc_number,
+        clear_disc_number,
+        cover: ArtworkChange::Keep,
+    }
+}
+
 struct MetadataDialog {
     key: String,
     editable: bool,
     track: Option<TrackInfo>,
+    loaded: Fields,
     read_error: Option<SharedString>,
     editing: bool,
     saving: bool,
@@ -120,6 +163,7 @@ impl MetadataDialog {
             key,
             editable,
             track: None,
+            loaded: Fields::default(),
             read_error: None,
             editing: false,
             saving: false,
@@ -147,12 +191,19 @@ impl MetadataDialog {
                 .collect::<Vec<_>>()
                 .join(", "),
         };
+        self.loaded = Fields {
+            title: track.title.clone(),
+            artist,
+            album: track.album.clone(),
+            track_number: number(track.track_number),
+            disc_number: number(track.disc_number),
+        };
         let fields = [
-            (&self.title, track.title.clone()),
-            (&self.artist, artist),
-            (&self.album, track.album.clone()),
-            (&self.track_number, number(track.track_number)),
-            (&self.disc_number, number(track.disc_number)),
+            (&self.title, self.loaded.title.clone()),
+            (&self.artist, self.loaded.artist.clone()),
+            (&self.album, self.loaded.album.clone()),
+            (&self.track_number, self.loaded.track_number.clone()),
+            (&self.disc_number, self.loaded.disc_number.clone()),
         ];
         for (input, value) in fields {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
@@ -162,8 +213,23 @@ impl MetadataDialog {
         cx.notify();
     }
 
-    fn value(&self, input: &Entity<InputState>, cx: &Context<Self>) -> String {
+    fn value(&self, input: &Entity<InputState>, cx: &App) -> String {
         input.read(cx).value().to_string()
+    }
+
+    fn typed(&self, cx: &App) -> Fields {
+        Fields {
+            title: self.value(&self.title, cx),
+            artist: self.value(&self.artist, cx),
+            album: self.value(&self.album, cx),
+            track_number: self.value(&self.track_number, cx),
+            disc_number: self.value(&self.disc_number, cx),
+        }
+    }
+
+    /// Whether the editor holds anything not yet saved.
+    fn dirty(&self, cx: &App) -> bool {
+        self.editing && (self.typed(cx) != self.loaded || !matches!(self.cover, CoverEdit::Keep))
     }
 
     /// A picture is shown unless the editor removed the one the track had.
@@ -206,26 +272,18 @@ impl MetadataDialog {
         )
     }
 
-    /// The editor sends the whole desired state, so a blank number clears that tag.
+    /// Only the fields that differ from what was loaded are sent, and a blank changed number clears that tag.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (bad_track, bad_disc) = self.unreadable(cx);
         // Saving now would leave both tags exactly as they are, which is not what the box says.
         if self.saving || bad_track || bad_disc {
             return;
         }
-        let track_number = numbered(&self.value(&self.track_number, cx));
-        let disc_number = numbered(&self.value(&self.disc_number, cx));
-        let patch = TrackMetadataPatch {
-            key: self.key.clone(),
-            title: Some(self.value(&self.title, cx)),
-            artist: Some(self.value(&self.artist, cx)),
-            album: Some(self.value(&self.album, cx)),
-            clear_track_number: track_number == Numbered::Cleared,
-            track_number: track_number.value(),
-            clear_disc_number: disc_number == Numbered::Cleared,
-            disc_number: disc_number.value(),
-            cover: ArtworkChange::Keep,
-        };
+        if !self.dirty(cx) {
+            self.cancel(window, cx);
+            return;
+        }
+        let patch = patch(&self.key, &self.loaded, &self.typed(cx));
         let cover = self.cover.clone();
         self.saving = true;
         self.failure = None;
@@ -421,13 +479,39 @@ impl Render for MetadataDialog {
             .transition(Transition::new(motion::MEDIUM).easing(Easing::EaseOut))
             .sample(window, cx)
             .progress;
+        let height = components::dialogs::body_room(window, cx).map_or_else(
+            || BODY_HEIGHT.max(window.viewport_size().height * BODY_SHARE),
+            |room| (room - IN_BODY).clamp(px(120.), BODY_HEIGHT),
+        );
         v_flex()
             .gap_4()
+            .on_action(cx.listener(
+                |this, _: &gpui_kit::base::actions::Cancel, window, cx| match (
+                    this.editing,
+                    this.dirty(cx),
+                ) {
+                    (false, _) => cx.propagate(),
+                    (true, false) => this.cancel(window, cx),
+                    (true, true) => {
+                        let view = cx.entity().downgrade();
+                        components::dialogs::confirm(
+                            components::dialogs::ConfirmKind::Discard,
+                            t("form_discard_title"),
+                            t("form_discard_body"),
+                            move |window, cx| {
+                                view.update(cx, |this, cx| this.cancel(window, cx)).ok();
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            ))
             .child(div().child(self.cover(editing, cx)))
             .child(
                 div()
                     .id("metadata-body")
-                    .max_h(BODY_HEIGHT)
+                    .max_h(height)
                     .overflow_y_scroll()
                     .opacity(switched)
                     .child(if editing {
@@ -470,7 +554,7 @@ impl Render for MetadataDialog {
                                 .primary()
                                 .label(if self.saving { t("saving") } else { t("save") })
                                 .loading(self.saving)
-                                .disabled(self.saving || blocked)
+                                .disabled(self.saving || blocked || !self.dirty(cx))
                                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                         ),
                 )
@@ -510,6 +594,63 @@ fn numbered(text: &str) -> Numbered {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn loaded() -> Fields {
+        Fields {
+            title: "Song".into(),
+            artist: "A, B".into(),
+            album: "Album".into(),
+            track_number: "3".into(),
+            disc_number: "1".into(),
+        }
+    }
+
+    #[test]
+    fn an_untouched_editor_sends_only_the_artist() {
+        let patch = patch("k", &loaded(), &loaded());
+        assert_eq!(patch.title, None);
+        assert_eq!(patch.album, None);
+        assert_eq!(patch.artist.as_deref(), Some("A, B"));
+        assert_eq!((patch.track_number, patch.disc_number), (None, None));
+        assert!(!patch.clear_track_number && !patch.clear_disc_number);
+    }
+
+    #[test]
+    fn blanking_the_track_number_clears_it_and_nothing_else() {
+        let typed = Fields {
+            track_number: String::new(),
+            ..loaded()
+        };
+        let patch = patch("k", &loaded(), &typed);
+        assert!(patch.clear_track_number);
+        assert_eq!(patch.track_number, None);
+        assert_eq!(patch.title, None);
+        assert_eq!(patch.album, None);
+        assert!(!patch.clear_disc_number);
+    }
+
+    #[test]
+    fn changing_the_title_sends_only_the_title() {
+        let typed = Fields {
+            title: "Other".into(),
+            ..loaded()
+        };
+        let patch = patch("k", &loaded(), &typed);
+        assert_eq!(patch.title.as_deref(), Some("Other"));
+        assert_eq!(patch.album, None);
+        assert_eq!((patch.track_number, patch.disc_number), (None, None));
+    }
+
+    #[test]
+    fn an_unreadable_number_sends_nothing_for_it() {
+        let typed = Fields {
+            track_number: "3/12".into(),
+            ..loaded()
+        };
+        let patch = patch("k", &loaded(), &typed);
+        assert_eq!(patch.track_number, None);
+        assert!(!patch.clear_track_number);
+    }
 
     #[test]
     fn a_number_that_will_not_parse_never_clears_the_tag() {

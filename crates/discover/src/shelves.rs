@@ -32,8 +32,10 @@ const TRACK_GRID_ROWS: usize = 4;
 const MOOD_BUTTON: Pixels = px(208.);
 const HERO_COVER: Pixels = px(128.);
 const HERO_CARD: Pixels = px(320.);
-/// Narrower than this the top result stacks over its rows instead of standing beside them.
-const HERO_STACKS_BELOW: Pixels = px(900.);
+/// Narrower than this the top result stacks over its rows: `HERO_CARD`, `gap_6` and one `TRACK_COLUMN`.
+const HERO_STACKS_BELOW: Pixels = px(664.);
+/// The window width the old rule stacked at, used for the one frame before the page is measured.
+const HERO_UNMEASURED_BELOW: Pixels = px(900.);
 
 /// A shelf's paging asked for: the page wants the shelf at this index topped up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -867,7 +869,13 @@ impl Shelves {
 impl Render for Shelves {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = components::phone::is_touch(cx);
-        let narrow = window.viewport_size().width < HERO_STACKS_BELOW;
+        let room =
+            components::measure::width(("discover-shelves-width", cx.entity_id()), window, cx);
+        let narrow = room.below_or(
+            HERO_STACKS_BELOW,
+            window.viewport_size().width < HERO_UNMEASURED_BELOW,
+            cx,
+        );
         let windowed = self.windowed.clone();
         let mut sections = Vec::with_capacity(self.views.len());
         for index in 0..self.views.len() {
@@ -882,7 +890,12 @@ impl Render for Shelves {
                 false => self.section(index, narrow, cx),
             });
         }
-        v_flex().w_full().gap_12().children(sections)
+        v_flex()
+            .relative()
+            .w_full()
+            .gap_12()
+            .children(sections)
+            .child(room.probe())
     }
 }
 
@@ -1009,38 +1022,36 @@ impl gpui_kit::RenderOnce for PageButtonBody {
         let edge = self.edge.unwrap_or(style::white(style::BORDER, cx));
         let handle = focus::handle(format!("{}-focus", self.key), window, cx);
         let ringed = focus::visible(handle.is_focused(window), cx);
-        let (route, pressed) = (self.route.clone(), self.route);
-        focus::stop(div().id(self.key.clone()), &handle, move |_, cx| {
-            Navigator::navigate(route.clone(), cx)
-        })
-        .on_click(move |_, _, cx| Navigator::navigate(pressed.clone(), cx))
-        .child(
-            div()
-                .id(motion::channel(&self.key, 0))
-                .relative()
-                .w(self.width)
-                .h_12()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .px_4()
-                .rounded(style::radius_lg())
-                .border_l_4()
-                .border_color(edge)
-                .bg(wash)
-                .cursor_pointer()
-                .on_hover(motion::track(pointer))
-                .child(
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(self.title),
-                )
-                .when(ringed, |button| {
-                    button.child(focus::ring(style::radius_lg(), cx))
-                }),
-        )
+        let pressed = self.route;
+        focus::tab_stop(div().id(self.key.clone()), &handle)
+            .on_click(move |_, _, cx| Navigator::navigate(pressed.clone(), cx))
+            .child(
+                div()
+                    .id(motion::channel(&self.key, 0))
+                    .relative()
+                    .w(self.width)
+                    .h_12()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .px_4()
+                    .rounded(style::radius_lg())
+                    .border_l_4()
+                    .border_color(edge)
+                    .bg(wash)
+                    .cursor_pointer()
+                    .on_hover(motion::track(pointer))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.title),
+                    )
+                    .when(ringed, |button| {
+                        button.child(focus::ring(style::radius_lg(), cx))
+                    }),
+            )
     }
 }
 

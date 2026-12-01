@@ -45,6 +45,7 @@ const ARROW_GROUPS: &[&str] = &[
     "ShortcutList",
     "Carousel",
     "TileGrid",
+    "Slider",
 ];
 
 /// Run a command from a keystroke, through whichever window is in front.

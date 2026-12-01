@@ -198,19 +198,10 @@ impl Segmented {
         let checked = material && active && segment.label.is_some();
         let glyph_only = segment.label.is_none();
         let locked = self.locked;
-        let activate = self.select.clone();
         let click = self.select.clone().filter(|_| !locked);
         let frame = match locked {
             true => div().id(motion::channel(&key, ROOT)),
-            false => focus::stop(
-                div().id(motion::channel(&key, ROOT)),
-                &focus,
-                move |window, cx| {
-                    if let Some(select) = activate.as_ref() {
-                        select(&index, window, cx);
-                    }
-                },
-            ),
+            false => focus::tab_stop(div().id(motion::channel(&key, ROOT)), &focus),
         };
         frame
             .relative()

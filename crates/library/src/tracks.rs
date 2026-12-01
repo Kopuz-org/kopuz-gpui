@@ -30,6 +30,7 @@ use crate::{Library, Line};
 /// What every row of one frame shares.
 struct Frame {
     layout: Layout,
+    stacked: bool,
     covers: bool,
     picked: Arc<[String]>,
 }
@@ -120,10 +121,21 @@ impl Library {
             false => height,
         };
         let sticky = grouped.then(|| self.sticky_group()).flatten();
+        let room = components::measure::width(("library-table-width", cx.entity_id()), window, cx);
+        let available = room.get(cx);
+        let layout = table::fit(
+            &table::visible(&self.columns),
+            available.unwrap_or(gpui_kit::px(f32::MAX)),
+            window.rem_size(),
+        );
+        let stacked = available.is_some_and(|width| width < table::STACK_BELOW);
         v_flex()
+            .relative()
             .size_full()
             .gap_2()
-            .child(self.header(table::visible(&self.columns), cx))
+            .when(!stacked, |column| {
+                column.child(self.header(layout.clone(), cx))
+            })
             .when(grouped, |column| {
                 // The slot is always there, so the list does not jump when the first heading scrolls off.
                 let slot = h_flex()
@@ -150,7 +162,7 @@ impl Library {
                         cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                             this.note_visible(&range, cx);
                             this.ensure_window(&range, window, cx);
-                            let frame = this.frame(cx);
+                            let frame = this.frame(layout.clone(), stacked, cx);
                             range
                                 .map(|index| this.line(index, grouped, height, &frame, cx))
                                 .collect()
@@ -161,6 +173,7 @@ impl Library {
                     .when_some(crate::phone_clearance(cx), |list, inset| list.pb(inset)),
                 ),
             )
+            .child(room.probe())
             .into_any_element()
     }
 
@@ -215,9 +228,10 @@ impl Library {
     }
 
     /// What every row of one frame shares, read once rather than once per row.
-    fn frame(&self, cx: &App) -> Frame {
+    fn frame(&self, layout: Layout, stacked: bool, cx: &App) -> Frame {
         Frame {
-            layout: table::visible(&self.columns),
+            layout,
+            stacked,
             covers: self.density == Density::Comfortable
                 && store::ConfigModel::global(cx).read(cx).row_images(),
             picked: self.selection.picked_shared(),
@@ -264,6 +278,7 @@ impl Library {
         };
         TrackRow::new(track, slot)
             .columns(frame.layout.clone())
+            .stacked(frame.stacked)
             .height(height)
             .lead(Some(SharedString::from((index + 1).to_string())))
             .cover(covers)

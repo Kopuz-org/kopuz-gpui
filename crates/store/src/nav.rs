@@ -203,6 +203,21 @@ impl Route {
     }
 }
 
+/// The settings category a route names, if any.
+fn section_of(route: &Route) -> Option<&SharedString> {
+    match route {
+        Route::Settings { section } => section.as_ref(),
+        _ => None,
+    }
+}
+
+/// A cached settings page reads its section only when built, so a route naming one asks for it outright.
+fn ask_section(route: &Route, cx: &mut App) {
+    if let Some(section) = section_of(route) {
+        crate::ask_settings_section(section.clone(), cx);
+    }
+}
+
 /// Where the app is, and how it got there.
 pub struct Navigator {
     current: Route,
@@ -262,12 +277,14 @@ impl Navigator {
                 self.intent = intent;
                 crate::notify(cx);
             }
+            ask_section(&route, cx);
             return;
         }
         self.intent = intent;
         self.back.push(std::mem::replace(&mut self.current, route));
         self.forward.clear();
         crate::notify(cx);
+        ask_section(&self.current, cx);
     }
 
     /// Swap where the app is without pushing history: a filter keystroke is not a place to go back to.
@@ -286,6 +303,7 @@ impl Navigator {
                 .push(std::mem::replace(&mut self.current, route));
             self.intent = None;
             crate::notify(cx);
+            ask_section(&self.current, cx);
         }
     }
 
@@ -294,6 +312,7 @@ impl Navigator {
             self.back.push(std::mem::replace(&mut self.current, route));
             self.intent = None;
             crate::notify(cx);
+            ask_section(&self.current, cx);
         }
     }
 
@@ -436,6 +455,16 @@ mod tests {
             Route::Settings { section: None }.destination_of(false),
             None
         );
+    }
+
+    #[test]
+    fn only_a_settings_route_with_a_section_asks_for_one() {
+        let named = Route::Settings {
+            section: Some("appearance".into()),
+        };
+        assert_eq!(section_of(&named).map(|s| s.as_ref()), Some("appearance"));
+        assert_eq!(section_of(&Route::Settings { section: None }), None);
+        assert_eq!(section_of(&Route::Home), None);
     }
 
     #[test]

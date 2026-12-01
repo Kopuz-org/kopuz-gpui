@@ -11,13 +11,14 @@ use components::{
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, DragMoveEvent, ElementId, FontWeight,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, DragMoveEvent, ElementId, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, linear_color_stop,
-    linear_gradient, px, relative, rems,
+    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div,
+    linear_color_stop, linear_gradient, px, relative, rems,
 };
 use store::{FavoritesModel, LayoutModel, Navigator, actions};
 
@@ -37,6 +38,13 @@ const PHONE_TITLE: Pixels = px(28.);
 /// `w-11 h-11`: the heart and the dots beside Start listening.
 const SIDE_BUTTON: Pixels = px(44.);
 const SIDE_GLYPH: Pixels = px(18.);
+
+/// How much room the hero has across.
+#[derive(Clone, Copy)]
+struct Fit {
+    narrow: bool,
+    tight: bool,
+}
 
 /// What the hero needs beyond its tile: how tall it is, the album's tracks for the heart, and whether it is being arranged.
 pub(crate) struct Hero<'a> {
@@ -68,6 +76,13 @@ pub(crate) fn hero(hero: Hero<'_>, window: &mut Window, cx: &mut App) -> AnyElem
             .children(hero.editing.then(|| grip(height, window, cx)))
             .into_any_element();
     };
+    let room = components::measure::width("home-hero-width", window, cx);
+    let viewport = window.viewport_size().width;
+    let below = |at: Pixels| room.below_or(at, viewport < at, cx);
+    let fit = Fit {
+        narrow: below(style::to_px(rems(40.), window)),
+        tight: below(style::to_px(rems(26.), window)),
+    };
     let menu = menus::menu_for(tile.target.clone());
     let picture = Picture::new(tile.artwork.as_ref(), tile.pictured.clone());
     let handle = focus::handle("home-hero-focus", window, cx);
@@ -81,10 +96,12 @@ pub(crate) fn hero(hero: Hero<'_>, window: &mut Window, cx: &mut App) -> AnyElem
             }
         }
     };
-    let press = open.clone();
-    focus::stop(frame, &handle, open)
-        .when(route.is_some(), |frame| frame.cursor_pointer())
-        .on_click(move |_, window, cx| press(window, cx))
+    focus::tab_stop(frame, &handle)
+        .when(route.is_some() && !hero.editing, |frame| {
+            frame
+                .cursor_pointer()
+                .on_click(move |_, window, cx| open(window, cx))
+        })
         .child(
             Cover::new(tile.artwork.as_ref())
                 .fill()
@@ -108,7 +125,8 @@ pub(crate) fn hero(hero: Hero<'_>, window: &mut Window, cx: &mut App) -> AnyElem
                     linear_color_stop(style::black(0.2, cx), 1.),
                 )),
         )
-        .child(body(tile, hero.keys, menu.clone(), height, cx))
+        .child(room.probe())
+        .child(body(tile, hero.keys, menu.clone(), height, fit, cx))
         .children(hero.editing.then(|| grip(height, window, cx)))
         .when(ringed, |frame| {
             frame.child(focus::ring(style::radius_xl(), cx))
@@ -121,6 +139,7 @@ fn body(
     keys: &[String],
     menu: components::Menu,
     height: u32,
+    fit: Fit,
     cx: &mut App,
 ) -> AnyElement {
     let compact = components::phone::is_compact(cx);
@@ -156,13 +175,16 @@ fn body(
         )
         .child(
             div()
+                .id("home-hero-title")
                 .flex_shrink_0()
                 .mb_4()
                 .max_w_full()
-                .truncate()
-                .map(|title| match compact {
-                    true => title.text_size(PHONE_TITLE),
-                    false => title.text_size(style::text_5xl()),
+                .line_clamp(if short { 1 } else { 2 })
+                .tooltip(tip(tile.title.clone()))
+                .map(|title| match (compact, fit.narrow) {
+                    (true, _) => title.text_size(PHONE_TITLE),
+                    (false, true) => title.text_3xl(),
+                    (false, false) => title.text_size(style::text_5xl()),
                 })
                 .line_height(relative(1.25))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -188,24 +210,33 @@ fn body(
         })
         .child(
             h_flex()
-                .gap_4()
+                .flex_wrap()
+                .gap_x_4()
+                .gap_y_3()
                 .items_center()
-                .child(
+                .child(held(
+                    "home-hero-play-hold",
                     style::inverted(Button::new("home-hero-play"), cx)
                         .h_11()
-                        .px_8()
                         .rounded_full()
                         .text_sm()
                         .font_weight(FontWeight::BOLD)
                         .icon(icons::icon(icons::PLAY))
-                        .label(t("start_listening"))
+                        .map(|play| match fit.tight {
+                            true => play
+                                .w_11()
+                                .tooltip(t("start_listening"))
+                                .accessibility_label(t("start_listening")),
+                            false => play.px_8().label(t("start_listening")),
+                        })
                         .on_click(move |_, _, cx| {
                             if let Some(id) = album.clone() {
                                 actions::play_context(QueueContext::Album { id }, Some(0), cx);
                             }
                         }),
-                )
-                .child(
+                ))
+                .child(held(
+                    "home-hero-favorite-hold",
                     IconButton::new("home-hero-favorite", icons::HEART)
                         .size(SIDE_BUTTON)
                         .glyph(SIDE_GLYPH)
@@ -213,6 +244,7 @@ fn body(
                         .lit(favorite)
                         .accent(cx.theme().danger)
                         .disabled(keys.is_empty())
+                        .stop_propagation(true)
                         .tooltip(t(if favorite {
                             "remove_from_favorites"
                         } else {
@@ -222,16 +254,34 @@ fn body(
                         .on_click(move |_, _, cx| {
                             actions::set_favorites(heart.clone(), !favorite, cx)
                         }),
-                )
-                .child(
-                    MenuButton::new("home-hero-menu", menu).variant(MenuVariant::Icon {
-                        size: SIDE_BUTTON,
-                        glyph: SIDE_GLYPH,
-                        tone: IconTone::Soft,
-                    }),
-                ),
+                ))
+                .child(held(
+                    "home-hero-menu-hold",
+                    MenuButton::new("home-hero-menu", menu)
+                        .label(t_with(
+                            "more_actions_for",
+                            &[("name", tile.title.to_string().into())],
+                        ))
+                        .variant(MenuVariant::Icon {
+                            size: SIDE_BUTTON,
+                            glyph: SIDE_GLYPH,
+                            tone: IconTone::Soft,
+                        }),
+                )),
         )
         .into_any_element()
+}
+
+/// A hero control's press stays its own and never also opens the album behind it.
+fn held(id: &'static str, control: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(control)
+}
+
+fn tip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
 /// The payload of a hero resize; the handle is the only thing listening for it.

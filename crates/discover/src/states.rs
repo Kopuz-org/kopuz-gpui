@@ -1,15 +1,12 @@
 //! What a failed discover read says: the daemon's own sentence, or the one case worth wording ourselves.
 
-use api::{ApiError, ErrorCode};
+use api::ApiError;
 use components::format::{t, t_with};
 use components::{EmptyState, icons};
 use gpui_kit::{App, ClickEvent, SharedString, Window};
 use store::{Navigator, Route, SourcesModel};
 
-/// Whether the source wants its user to sign in again, which a retry cannot fix.
-pub fn is_signed_out(error: &ApiError) -> bool {
-    error.code == ErrorCode::SourceAuthExpired
-}
+pub use crate::rows::is_signed_out;
 
 /// What a catalog failure says; a source nobody signed into is the one case worth wording ourselves.
 pub fn catalog_failure(error: &ApiError, cx: &App) -> SharedString {

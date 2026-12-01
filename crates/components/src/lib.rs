@@ -108,7 +108,7 @@ pub use explicit::ExplicitBadge;
 pub use fields::{ComboChoice, FieldFrame, PathField, PathKind, RadioGroup, SecretInput};
 pub use filter_bar::{FilterBar, FilterChip, FilterEntry};
 pub use folders::{FolderBrowser, FolderList, parent_dir, pick_folders};
-pub use genre::{GENRE_TILE, GENRE_TILE_GAP, GenreCard};
+pub use genre::{GENRE_TILE, GENRE_TILE_GAP, GenreCard, genre_grid};
 pub use grid::{GridMode, JumpRail, TileGrid, rail_letter};
 pub use header::{
     DetailHeader, HeaderLayout, MetaLine, PageHeader, TitleSize, detail_header_skeleton,

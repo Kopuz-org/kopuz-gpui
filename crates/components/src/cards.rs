@@ -19,10 +19,13 @@ use crate::cover::Cover;
 use crate::cover_overlay::CoverOverlay;
 pub use crate::cover_overlay::PlayState;
 use crate::explicit::ExplicitBadge;
+use crate::format::t_with;
+use crate::icon_button::IconTone;
 use crate::icons;
 use crate::menu_button::{MenuButton, MenuVariant};
 use crate::menus::{self, Picture, WithContextMenu as _};
 use crate::motion;
+use crate::phone;
 use crate::style;
 use crate::transport::PlayPauseButton;
 
@@ -321,17 +324,38 @@ impl RenderOnce for Tile {
             window,
             cx,
         );
+        let touch = phone::is_touch(cx);
+        let title_text = self.title.clone();
         // Only a card under the pointer or the keyboard, or still fading its button out, builds one.
-        let play = self.play.filter(|_| play_shown > 0.).map(|(state, click)| {
-            PlayPauseButton::new(format!("{id}-play"))
-                .cover(state)
-                .on_click(move |event, window, cx| click(event, window, cx))
-        });
+        let play = self
+            .play
+            .filter(|_| play_shown > 0. && !touch)
+            .map(|(state, click)| {
+                PlayPauseButton::new(format!("{id}-play"))
+                    .cover(state)
+                    .on_click(move |event, window, cx| click(event, window, cx))
+            });
         let click = self.click.clone();
         if let Some(slot) = &self.slot {
             slot.offer(&click);
         }
-        let opens = self.click;
+        let more = t_with(
+            "more_actions_for",
+            &[("name", title_text.to_string().into())],
+        );
+        let trailing = (touch && !framed)
+            .then(|| self.menu.clone())
+            .flatten()
+            .map(|target| {
+                MenuButton::new(id.clone(), menus::menu_for(target))
+                    .variant(MenuVariant::Icon {
+                        size: phone::TOUCH_TARGET,
+                        glyph: px(20.),
+                        tone: IconTone::Scrim,
+                    })
+                    .label(more.clone())
+                    .into_any_element()
+            });
 
         let picture = self
             .pictured
@@ -352,6 +376,7 @@ impl RenderOnce for Tile {
         .playing(self.playing)
         .play(play)
         .play_shown(play_shown)
+        .trailing(trailing)
         .corner(self.corner.filter(|_| hovered || focused));
 
         let lines = v_flex()
@@ -391,26 +416,29 @@ impl RenderOnce for Tile {
                         .text_sm()
                         .when(!framed, |line| line.font_weight(FontWeight::SEMIBOLD))
                         .when(self.round, |line| line.text_center())
-                        .text_color(style::white(style::TEXT_MUTED, cx))
+                        .text_color(style::ink(style::TEXT_MUTED, cx))
                         .child(subtitle),
                 )
             });
 
         let dots = self.menu.clone().filter(|_| framed).map(|target| {
-            div().absolute().bottom_3().right_3().child(
-                MenuButton::new(id.clone(), menus::menu_for(target))
+            let dots = MenuButton::new(id.clone(), menus::menu_for(target)).label(more.clone());
+            let dots = match touch {
+                true => dots.variant(MenuVariant::Icon {
+                    size: phone::TOUCH_TARGET,
+                    glyph: px(20.),
+                    tone: IconTone::Scrim,
+                }),
+                false => dots
                     .variant(MenuVariant::Scrim)
                     .reveal(hovered || focused || self.cursor),
-            )
+            };
+            div().absolute().bottom_3().right_3().child(dots)
         });
 
         let root = v_flex().id(motion::channel(&id, ROOT));
         let root = match self.tab_stop {
-            true => crate::focus::stop(root, &focus, move |window, cx| {
-                if let Some(click) = opens.as_ref() {
-                    click(&ClickEvent::default(), window, cx);
-                }
-            }),
+            true => crate::focus::tab_stop(root, &focus),
             false => root,
         };
         let tile = root
@@ -647,17 +675,17 @@ impl RenderOnce for TileRow {
             .clone()
             .filter(|_| self.thumb)
             .and_then(|of| Picture::new(self.artwork.as_ref(), of));
-        let opens = self.click.clone();
+        let touch = phone::is_touch(cx);
+        let more = t_with(
+            "more_actions_for",
+            &[("name", self.title.to_string().into())],
+        );
         if let Some(slot) = &self.slot {
             slot.offer(&self.click);
         }
         let root = h_flex().id(motion::channel(&id, ROOT));
         let root = match self.tab_stop {
-            true => crate::focus::stop(root, &focus, move |window, cx| {
-                if let Some(click) = opens.as_ref() {
-                    click(&ClickEvent::default(), window, cx);
-                }
-            }),
+            true => crate::focus::tab_stop(root, &focus),
             false => root,
         };
         let row = root
@@ -685,7 +713,7 @@ impl RenderOnce for TileRow {
                         // Tabular digits, so the numbers line up rather than wander by glyph width.
                         .font_family(crate::phone::mono_family(cx))
                         .text_xs()
-                        .text_color(style::white(style::TEXT_SUBTLE, cx))
+                        .text_color(style::ink(style::TEXT_SUBTLE, cx))
                         .child(lead),
                 )
             })
@@ -724,7 +752,7 @@ impl RenderOnce for TileRow {
                                 .truncate()
                                 .tooltip(tip(subtitle.clone()))
                                 .text_sm()
-                                .text_color(style::white(style::TEXT_MUTED, cx))
+                                .text_color(style::ink(style::TEXT_MUTED, cx))
                                 .child(subtitle),
                         )
                     }),
@@ -741,12 +769,12 @@ impl RenderOnce for TileRow {
                     div()
                         .flex_shrink_0()
                         .text_sm()
-                        .text_color(style::white(style::TEXT_MUTED, cx))
+                        .text_color(style::ink(style::TEXT_MUTED, cx))
                         .child(detail),
                 )
             })
             .when_some(
-                self.play.filter(|_| hovered || focused),
+                self.play.filter(|_| (hovered || focused) && !touch),
                 |row, (state, click)| {
                     row.child(
                         PlayPauseButton::new(format!("{id}-play"))
@@ -758,13 +786,16 @@ impl RenderOnce for TileRow {
                 },
             )
             .when_some(self.menu.clone(), |row, target| {
-                row.child(
-                    div().flex_shrink_0().child(
-                        MenuButton::new(id.clone(), menus::menu_for(target))
-                            .variant(MenuVariant::Scrim)
-                            .reveal(hovered || focused),
-                    ),
-                )
+                let dots = MenuButton::new(id.clone(), menus::menu_for(target)).label(more.clone());
+                let dots = match touch {
+                    true => dots.variant(MenuVariant::Icon {
+                        size: phone::TOUCH_TARGET,
+                        glyph: px(20.),
+                        tone: IconTone::Quiet,
+                    }),
+                    false => dots.variant(MenuVariant::Scrim).reveal(hovered || focused),
+                };
+                row.child(div().flex_shrink_0().child(dots))
             })
             .when(self.cursor || crate::focus::visible(focused, cx), |row| {
                 row.child(crate::focus::ring(style::radius_lg(), cx))

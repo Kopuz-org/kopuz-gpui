@@ -37,6 +37,8 @@ pub struct PlaylistDetail {
     refreshed: bool,
     /// A phone's header folds into a slim bar once the rows scroll, so it stops covering them.
     collapsed: bool,
+    /// Whether the track list is narrow enough to draw two-line rows, which have no column header.
+    stacked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -72,9 +74,14 @@ impl PlaylistDetail {
             cx.observe(&tracks, |this, _, cx| this.adopt_rows(cx)),
             cx.subscribe(&list, Self::on_list_event),
             cx.observe(&list, |this, list, cx| {
-                let collapsed = components::phone::collapsed(list.read(cx).scrolled());
-                if collapsed != this.collapsed {
+                let list = list.read(cx);
+                let (collapsed, stacked) = (
+                    components::phone::collapsed(list.scrolled()),
+                    list.stacked(),
+                );
+                if (collapsed, stacked) != (this.collapsed, this.stacked) {
                     this.collapsed = collapsed;
+                    this.stacked = stacked;
                     cx.notify();
                 }
             }),
@@ -100,6 +107,7 @@ impl PlaylistDetail {
             list,
             refreshed: false,
             collapsed: false,
+            stacked: false,
             _subscriptions: subscriptions,
         };
         detail.refresh_offline(cx);
@@ -429,7 +437,7 @@ impl PlaylistDetail {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .when(!compact, |body| {
+            .when(!compact && !self.stacked, |body| {
                 body.child(TrackHeader::new(
                     "playlist-header",
                     self.list.read(cx).layout(),

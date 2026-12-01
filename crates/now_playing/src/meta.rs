@@ -171,7 +171,7 @@ impl NowPlaying {
             (Some(track), _) => Some(meta("bar", track).into_any_element()),
             (None, _) => None,
         };
-        let marks = self.bar_marks(window, cx);
+        let marks = self.bar_marks(cx);
         let quality = track
             .as_ref()
             .filter(|_| store::layout(cx).player.quality)
@@ -200,16 +200,11 @@ impl NowPlaying {
     }
 
     /// The bar's heart, don't-recommend and dots, at the bar's scale and as the preferences keep them.
-    pub(crate) fn bar_marks(&self, window: &Window, cx: &App) -> TrackMarks {
+    pub(crate) fn bar_marks(&self, cx: &App) -> TrackMarks {
         let track = self.track(cx);
         let scale = self.scale(cx);
         let marks = self
-            .marks(
-                "meta",
-                crate::bar::menu_fits(window, scale),
-                track.as_ref(),
-                cx,
-            )
+            .marks("meta", self.menu_fits(), track.as_ref(), cx)
             .size(style::chrome().round_button * scale, MARK_GLYPH * scale)
             .gap(px(16.) * scale);
         // The heart is the preferences' to keep on the bar; the sheet always has it.
@@ -219,9 +214,10 @@ impl NowPlaying {
         }
     }
 
-    /// The middle of an inline bar: the cover, then the title on one line over the seek bar.
+    /// The middle of an inline bar: the cover, then the title on one line over the seek bar when `seek` is set.
     pub(crate) fn track_inline(
         &mut self,
+        seek: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -250,7 +246,7 @@ impl NowPlaying {
                     .justify_center()
                     .gap(rems(0.125 * scale))
                     .children(title)
-                    .children(self.seek.clone()),
+                    .children(self.seek.clone().filter(|_| seek)),
             )
             .with_context_menu(menus::pictured(target.map(menus::menu_for), picture))
     }

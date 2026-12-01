@@ -123,7 +123,9 @@ impl RenderOnce for RadioGroup {
                     .enumerate()
                     .map(|(index, (value, label))| {
                         let chosen = value == self.chosen;
-                        let active = !locked && rv.read(cx).is_active(index, window);
+                        let active =
+                            !locked && focus::visible(rv.read(cx).is_active(index, window), cx);
+                        let cursor = rv.clone();
                         let dot = div()
                             .size_3p5()
                             .flex_shrink_0()
@@ -163,6 +165,10 @@ impl RenderOnce for RadioGroup {
                             .child(label)
                             .when(!locked, |row| {
                                 row.on_click(move |_, window, cx| {
+                                    cursor.update(cx, |rv, cx| {
+                                        rv.set_cursor(index);
+                                        cx.notify();
+                                    });
                                     if let Some(change) = &change {
                                         change(&value, window, cx);
                                     }

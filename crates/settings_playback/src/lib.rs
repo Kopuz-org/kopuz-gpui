@@ -271,9 +271,7 @@ impl PlaybackSettings {
             .compact()
             .into_any_element(),
             (None, true) => Loading::new().compact().into_any_element(),
-            (None, false) => div()
-                .px_5()
-                .py_2p5()
+            (None, false) => gutter(div().py_2p5(), cx)
                 .child(self.artwork.clone())
                 .into_any_element(),
         };
@@ -658,7 +656,7 @@ impl PlaybackSettings {
             .children(tracing_row)
             .when(warn, |section| {
                 section.child(
-                    div().px_5().pb_3().child(
+                    gutter(div().pb_3(), cx).child(
                         Callout::new(t("tracing_warning"))
                             .tone(CalloutTone::Warning)
                             .icon(icons::WARNING),
@@ -724,11 +722,18 @@ impl Render for PlaybackSettings {
     }
 }
 
+/// The settings rows' side gutter: the phone page's on compact, `px_5` elsewhere.
+fn gutter<E: Styled>(element: E, cx: &App) -> E {
+    match components::phone::is_compact(cx) {
+        true => element.px(components::phone::PAGE_PAD),
+        false => element.px_5(),
+    }
+}
+
 /// A sub-heading inside a section; a search shows rows from anywhere, so it steps aside then.
 fn group(label: SharedString, cx: &App) -> Option<impl IntoElement> {
     components::settings::when_unfiltered(
-        div()
-            .px_5()
+        gutter(div(), cx)
             .pt_4()
             .pb_1()
             .text_xs()

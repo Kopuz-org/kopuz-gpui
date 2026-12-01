@@ -33,6 +33,8 @@ use crate::controls::{self, ViewModeKey};
 mod about;
 /// The photo on a phone, where the header stacks into a column above the listing.
 const PHONE_COVER: Pixels = px(128.);
+/// A window shorter than this gives the hero less room, as the header itself does at `CRAMPED_HEIGHT`.
+const SHORT: Pixels = px(760.);
 
 /// One artist from the library: tracks and albums.
 pub struct ArtistDetail {
@@ -63,6 +65,8 @@ pub struct ArtistDetail {
     _similar: Option<Task<()>>,
     /// A phone's header folds into a slim bar once the rows scroll, so it stops covering them.
     collapsed: bool,
+    /// Whether the track list is narrow enough to draw two-line rows, which have no column header.
+    stacked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -130,9 +134,14 @@ impl ArtistDetail {
             PlayerModel::observe_now_playing(cx),
             cx.subscribe(&list, Self::on_list_event),
             cx.observe(&list, |this, list, cx| {
-                let collapsed = components::phone::collapsed(list.read(cx).scrolled());
-                if collapsed != this.collapsed {
+                let list = list.read(cx);
+                let (collapsed, stacked) = (
+                    components::phone::collapsed(list.scrolled()),
+                    list.stacked(),
+                );
+                if (collapsed, stacked) != (this.collapsed, this.stacked) {
                     this.collapsed = collapsed;
+                    this.stacked = stacked;
                     cx.notify();
                 }
             }),
@@ -170,6 +179,7 @@ impl ArtistDetail {
             asked_similar: None,
             _similar: None,
             collapsed: false,
+            stacked: false,
             _subscriptions: subscriptions,
         }
     }
@@ -376,7 +386,7 @@ impl Render for ArtistDetail {
         } else if albums_view {
             self.albums_view(has_about, window, cx)
         } else {
-            self.tracks_view(has_about, cx)
+            self.tracks_view(has_about, window, cx)
         };
         components::page()
             .gap_6()
@@ -437,7 +447,13 @@ impl ArtistDetail {
             .into_any_element()
     }
 
-    fn tracks_view(&mut self, has_about: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn tracks_view(
+        &mut self,
+        has_about: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let short = window.viewport_size().height < SHORT;
         let count = self.keys.len();
         let selecting = self.list.read(cx).is_selecting();
         let settled = self.tracks.read(cx).is_settled();
@@ -467,7 +483,9 @@ impl ArtistDetail {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .when(!compact, |body| body.child(self.column_header(count, cx)))
+                .when(!compact && !self.stacked, |body| {
+                    body.child(self.column_header(count, cx))
+                })
                 .child(div().flex_1().min_h_0().child(self.list.clone()))
                 .into_any_element()
         };
@@ -475,9 +493,12 @@ impl ArtistDetail {
             .relative()
             .flex_1()
             .min_h_0()
-            .gap_12()
-            .when(compact, |view| view.gap_4())
-            .child(match compact && self.collapsed {
+            .map(|view| match (compact, short) {
+                (true, _) => view.gap_4(),
+                (false, true) => view.gap_6(),
+                (false, false) => view.gap_12(),
+            })
+            .child(match self.collapsed {
                 true => {
                     let keys = self.keys.clone();
                     let artwork = self.artwork(cx);
@@ -642,6 +663,7 @@ impl ArtistDetail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let short = window.viewport_size().height < SHORT;
         let mode = match controls::view_mode(ViewModeKey::ArtistAlbums, cx) {
             AlbumViewMode::Grid => GridMode::Tiles,
             AlbumViewMode::List => GridMode::Rows,
@@ -699,8 +721,11 @@ impl ArtistDetail {
         v_flex()
             .flex_1()
             .min_h_0()
-            .gap_12()
-            .when(::theme::mobile::is_compact(cx), |view| view.gap_4())
+            .map(|view| match (::theme::mobile::is_compact(cx), short) {
+                (true, _) => view.gap_4(),
+                (false, true) => view.gap_6(),
+                (false, false) => view.gap_12(),
+            })
             .child(self.hero(cx))
             .children(self.plugin_section(cx))
             .child(

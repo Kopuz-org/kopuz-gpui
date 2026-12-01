@@ -22,10 +22,8 @@ use components::EmptyState;
 fn row_height() -> Pixels {
     style::list_row()
 }
-/// `LIST_HEIGHT` as a number, so a short queue can size its list to itself.
-const LIST: f32 = 260.;
-/// The history shares the popover with the queue, so it gets the shorter half.
-const HISTORY: f32 = 170.;
+/// The history shares the popover with the queue, so it gets the shorter part.
+const HISTORY_SHARE: f32 = 170. / 260.;
 
 /// The popover asking to stand down, because what it opened wants the screen.
 pub(crate) struct Dismiss;
@@ -165,7 +163,9 @@ impl DownloadsList {
 }
 
 impl Render for DownloadsList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = f32::from(crate::list_height(window, cx));
+        let history = list * HISTORY_SHARE;
         let downloads = DownloadsModel::global(cx);
         let (count, failed, batch) = {
             let downloads = downloads.read(cx);
@@ -244,7 +244,7 @@ impl Render for DownloadsList {
                         }),
                     )
                     .track_scroll(&self.scroll)
-                    .h(px(LIST.min(row_height().to_f64() as f32 * count as f32))),
+                    .h(px(list.min(row_height().to_f64() as f32 * count as f32))),
                 )
             })
             .when(failed > 0 && running.is_none(), |body| {
@@ -306,7 +306,7 @@ impl Render for DownloadsList {
                     )
                     .track_scroll(&self.past_scroll)
                     .h(px(
-                        HISTORY.min(row_height().to_f64() as f32 * fetched as f32)
+                        history.min(row_height().to_f64() as f32 * fetched as f32)
                     )),
                 )
             })

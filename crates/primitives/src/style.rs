@@ -49,14 +49,19 @@ pub fn accent(alpha: f32, cx: &App) -> Hsla {
     cx.theme().primary.opacity(alpha)
 }
 
-/// `text-slate-400`: the muted text every secondary line uses.
+/// `text-slate-400`: the muted text every secondary line uses, clamped to AA like `slate_500`.
 pub fn slate_400(cx: &App) -> Hsla {
-    cx.theme().muted_foreground
+    theme::muted_text(cx)
 }
 
 /// `text-slate-500`: the solid mid-grey the artist and album columns use, clamped to AA.
 pub fn slate_500(cx: &App) -> Hsla {
     theme::dim_text(cx)
+}
+
+/// `text-white/N` for text a person must read: composited and clamped to AA, unlike `white`.
+pub fn ink(alpha: f32, cx: &App) -> Hsla {
+    theme::faded_text(alpha, cx)
 }
 
 /// `rounded` — 4px under Normal.

@@ -73,6 +73,7 @@ pub struct TrackRow {
     selected: bool,
     picking: bool,
     cursor: bool,
+    stacked: bool,
     drag: Option<TrackDrag>,
     zones: Option<ReorderDropZones>,
     click: Option<OnRowClick>,
@@ -112,6 +113,7 @@ impl TrackRow {
             selected: false,
             picking: false,
             cursor: false,
+            stacked: false,
             drag: None,
             zones: None,
             click: None,
@@ -185,6 +187,12 @@ impl TrackRow {
     /// The keyboard is on this row.
     pub fn cursor(mut self, cursor: bool) -> Self {
         self.cursor = cursor;
+        self
+    }
+
+    /// Draw the two-line row on a desktop too, for a table with no room for columns.
+    pub fn stacked(mut self, stacked: bool) -> Self {
+        self.stacked = stacked;
         self
     }
 
@@ -394,69 +402,37 @@ impl RenderOnce for TrackRow {
                 })
             });
 
-        if phone::is_compact(cx) {
+        let compact = phone::is_compact(cx);
+        if compact || self.stacked {
             let subtitle: SharedString = match self.album.is_empty() {
                 true => self.artist.clone(),
                 false => format!("{} · {}", self.artist, self.album).into(),
             };
-            let row = row
-                .min_h(phone::ROW)
-                .when(self.picking, |row| match self.pick {
-                    Some(pick) => row.child(
-                        columns::fixed(phone::TOUCH_TARGET).justify_center().child(
-                            Checkbox::new(("track-pick", slot))
-                                .checked(self.selected)
-                                .on_click(move |checked, window, cx| pick(checked, window, cx)),
-                        ),
-                    ),
-                    None => row,
-                })
-                .children(cover.take())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(phone::ROW_TITLE)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(title_ink)
-                                        .child(self.title.clone()),
-                                )
-                                .when(self.explicit, |line| {
-                                    line.child(ExplicitBadge::new(("track-explicit", slot)))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(phone::BODY)
-                                .text_color(style::white(style::TEXT_DIM, cx))
-                                .child(subtitle),
-                        ),
-                )
-                .child(
-                    columns::fixed(phone::TOUCH_TARGET)
-                        .id(("track-row-menu", slot))
-                        .justify_center()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .when_some(self.menu.clone(), |cell, menu| {
-                            cell.child(MenuButton::new(format!("track-row-dots-{slot}"), menu))
-                        }),
-                )
-                .children(zones);
+            let subtitle_ink = match compact {
+                true => style::white(style::TEXT_DIM, cx),
+                false => style::slate_500(cx),
+            };
+            let row = TwoLine {
+                slot,
+                row,
+                cover: cover.take(),
+                title: self.title.clone(),
+                subtitle,
+                subtitle_ink,
+                title_ink,
+                explicit: self.explicit,
+                picking: self.picking,
+                selected: self.selected,
+                pick: self.pick,
+                lead: self.lead,
+                playing: self.playing,
+                lead_ink,
+                length: self.length.clone(),
+                menu: self.menu.clone(),
+                zones,
+                compact,
+            }
+            .build(cx);
             return row.with_context_menu(menus::pictured(self.menu, picture));
         }
 
@@ -561,6 +537,137 @@ impl RenderOnce for TrackRow {
         );
         let row = row.children(zones);
         row.with_context_menu(menus::pictured(self.menu, picture))
+    }
+}
+
+/// A row's two-line form: the phone's, and the desktop's when its table has no room for columns.
+struct TwoLine {
+    slot: usize,
+    row: Stateful<Div>,
+    cover: Option<Div>,
+    title: SharedString,
+    subtitle: SharedString,
+    subtitle_ink: Hsla,
+    title_ink: Hsla,
+    explicit: bool,
+    picking: bool,
+    selected: bool,
+    pick: Option<OnPick>,
+    lead: Option<SharedString>,
+    playing: bool,
+    lead_ink: Hsla,
+    length: SharedString,
+    menu: Option<RowMenu>,
+    zones: Option<ReorderDropZones>,
+    compact: bool,
+}
+
+impl TwoLine {
+    fn build(self, cx: &App) -> Stateful<Div> {
+        let (slot, compact) = (self.slot, self.compact);
+        let row = match compact {
+            true => self.row.min_h(phone::ROW),
+            false => self.row,
+        };
+        let row = match (compact, self.picking, self.pick) {
+            (true, true, Some(pick)) => row.child(
+                columns::fixed(phone::TOUCH_TARGET).justify_center().child(
+                    Checkbox::new(("track-pick", slot))
+                        .checked(self.selected)
+                        .on_click(move |checked, window, cx| pick(checked, window, cx)),
+                ),
+            ),
+            (false, picking, pick) => row.child(
+                columns::fixed(columns::index())
+                    .justify_center()
+                    .map(|cell| match (picking, pick) {
+                        (true, Some(pick)) => cell.child(
+                            Checkbox::new(("track-pick", slot))
+                                .checked(self.selected)
+                                .on_click(move |checked, window, cx| pick(checked, window, cx)),
+                        ),
+                        _ => cell.children(lead::lead(
+                            ROW_GROUP,
+                            self.playing,
+                            self.lead,
+                            self.lead_ink,
+                        )),
+                    }),
+            ),
+            _ => row,
+        };
+        let row = row
+            .children(self.cover)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .map(|title| match compact {
+                                        true => title.text_size(phone::ROW_TITLE),
+                                        false => title.text_sm(),
+                                    })
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(self.title_ink)
+                                    .child(self.title),
+                            )
+                            .when(self.explicit, |line| {
+                                line.child(ExplicitBadge::new(("track-explicit", slot)))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .map(|line| match compact {
+                                true => line.text_size(phone::BODY),
+                                false => line.text_xs(),
+                            })
+                            .text_color(self.subtitle_ink)
+                            .child(self.subtitle),
+                    ),
+            )
+            .when(!compact, |row| {
+                row.child(
+                    dim(columns::fixed(px(56.)), cx)
+                        .justify_end()
+                        .font_family(phone::mono_family(cx))
+                        .child(self.length),
+                )
+            });
+        let width = match compact {
+            true => phone::TOUCH_TARGET,
+            false => columns::MENU,
+        };
+        row.child(
+            columns::fixed(width)
+                .id(("track-row-menu", slot))
+                .map(|cell| match compact {
+                    true => cell.justify_center(),
+                    false => cell.justify_end(),
+                })
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .when_some(self.menu, |cell, menu| {
+                    let dots = MenuButton::new(format!("track-row-dots-{slot}"), menu);
+                    cell.child(match compact {
+                        true => dots,
+                        false => dots.reveal_in_group(ROW_GROUP),
+                    })
+                }),
+        )
+        .children(self.zones)
     }
 }
 

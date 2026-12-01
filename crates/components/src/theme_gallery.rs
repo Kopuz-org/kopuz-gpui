@@ -5,14 +5,14 @@ use std::rc::Rc;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    App, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
     Toggled, Window, div, px, relative, rems,
 };
 
 use crate::color_field::parse_color;
 use crate::settings::Lockable;
-use crate::{Axis, Step, focus, icons, style};
+use crate::{Axis, Roving, Step, focus, icons, style};
 
 /// How many examples a row holds unless the caller says otherwise.
 const COLUMNS: u16 = 4;
@@ -154,9 +154,17 @@ impl RenderOnce for ThemeGallery {
             cx,
         );
         let count = self.options.len();
+        let held = rv.read(cx).is_focused(window);
+        let picked = self
+            .options
+            .iter()
+            .position(|option| option.id == self.current);
         rv.update(cx, |rv, _| {
             rv.set_len(count);
             rv.set_axis(Axis::Grid(columns));
+            if !held {
+                rv.set_cursor(picked.unwrap_or(0));
+            }
         });
         let frame = match locked {
             true => div().id(self.id),
@@ -204,9 +212,18 @@ impl RenderOnce for ThemeGallery {
                     .gap_3()
                     .children(row.iter().enumerate().map(|(offset, option)| {
                         let index = band * columns + offset;
-                        let active = !locked && rv.read(cx).is_active(index, window);
-                        card(option, &self.current, locked, active, write.clone(), cx)
-                            .into_any_element()
+                        let active =
+                            !locked && focus::visible(rv.read(cx).is_active(index, window), cx);
+                        card(
+                            option,
+                            &self.current,
+                            locked,
+                            active,
+                            (rv.clone(), index),
+                            write.clone(),
+                            cx,
+                        )
+                        .into_any_element()
                     }))
                     .children((0..blanks).map(|_| div().flex_1().min_w_0().into_any_element()))
             }))
@@ -219,6 +236,7 @@ fn card(
     current: &str,
     locked: bool,
     active: bool,
+    (rv, index): (Entity<Roving>, usize),
     write: Option<Write>,
     cx: &App,
 ) -> impl IntoElement {
@@ -244,6 +262,10 @@ fn card(
         .gap_1p5()
         .when(!locked, |card| {
             card.cursor_pointer().on_click(move |_, _, cx| {
+                rv.update(cx, |rv, cx| {
+                    rv.set_cursor(index);
+                    cx.notify();
+                });
                 if let Some(write) = &write {
                     write(value.clone(), cx);
                 }

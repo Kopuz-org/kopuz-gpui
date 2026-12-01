@@ -69,7 +69,7 @@ pub use link::{Link, api};
 pub use nav::{Navigator, Route};
 pub use notices::{DAEMON_GONE, Notice, Notices, Record, Retracted, Undo};
 pub use opener::{
-    ADD_SOURCE_OFFER, BATCH_METADATA, FOLDER_PICKER, Opener, RENAME, Rename, SHORTCUTS,
+    ADD_SOURCE_OFFER, BATCH_METADATA, FOLDER_PICKER, NameIntent, Opener, RENAME, Rename, SHORTCUTS,
     TRACK_METADATA, URL_DOWNLOAD,
 };
 pub use paging::Pager;

@@ -523,7 +523,7 @@ impl HubAccount {
                     .gap_2()
                     .items_center()
                     .justify_between()
-                    .child(
+                    .child(components::phone::touch_height(
                         Button::new("hub-toggle-mode")
                             .ghost()
                             .small()
@@ -538,8 +538,9 @@ impl HubAccount {
                                 this.error = None;
                                 cx.notify();
                             })),
-                    )
-                    .child(
+                        cx,
+                    ))
+                    .child(components::phone::touch_height(
                         Button::new("hub-submit-password")
                             .primary()
                             .small()
@@ -555,7 +556,8 @@ impl HubAccount {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.submit_password(window, cx);
                             })),
-                    ),
+                        cx,
+                    )),
             )
             .child(
                 h_flex().w_full().gap_2().flex_wrap().children(
@@ -567,14 +569,17 @@ impl HubAccount {
                     .into_iter()
                     .map(|provider| {
                         let name = provider_name(provider);
-                        Button::new(SharedString::from(format!("hub-oauth-{name}")))
-                            .custom(style::soft_button(cx.theme().foreground, cx))
-                            .small()
-                            .disabled(busy)
-                            .label(t_with("hub_continue_with", &[("provider", name.into())]))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.oauth_login(provider, cx);
-                            }))
+                        components::phone::touch_height(
+                            Button::new(SharedString::from(format!("hub-oauth-{name}")))
+                                .custom(style::soft_button(cx.theme().foreground, cx))
+                                .small()
+                                .disabled(busy)
+                                .label(t_with("hub_continue_with", &[("provider", name.into())]))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.oauth_login(provider, cx);
+                                })),
+                            cx,
+                        )
                     }),
                 ),
             )
@@ -608,14 +613,15 @@ impl HubAccount {
                                 col.child(ui::hint(SharedString::from(user.email.clone()), cx))
                             }),
                     )
-                    .child(
+                    .child(components::phone::touch_height(
                         Button::new("hub-sign-out")
                             .outline()
                             .small()
                             .disabled(busy)
                             .label(t("hub_sign_out"))
                             .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
-                    ),
+                        cx,
+                    )),
             )
             .when(!user.linked_identities.is_empty(), |panel| {
                 let names = user
@@ -655,7 +661,7 @@ impl HubAccount {
                                     .child(ui::label(SharedString::from(device.name)))
                                     .child(ui::hint(SharedString::from(subtitle), cx)),
                             )
-                            .child(
+                            .child(components::phone::touch_height(
                                 Button::new(SharedString::from(format!("hub-revoke-{id}")))
                                     .outline()
                                     .small()
@@ -663,7 +669,8 @@ impl HubAccount {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.revoke_device(id.clone(), cx);
                                     })),
-                            )
+                                cx,
+                            ))
                     })),
             )
             .child(
@@ -682,7 +689,7 @@ impl HubAccount {
                             .justify_between()
                             .gap_2()
                             .child(ui::label(SharedString::from(passkey.name)))
-                            .child(
+                            .child(components::phone::touch_height(
                                 Button::new(SharedString::from(format!("hub-del-pk-{id}")))
                                     .outline()
                                     .small()
@@ -690,7 +697,8 @@ impl HubAccount {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.delete_passkey(id.clone(), cx);
                                     })),
-                            )
+                                cx,
+                            ))
                     })),
             )
     }
@@ -718,14 +726,15 @@ impl Render for HubAccount {
                             .min_w_0()
                             .child(Input::new(&self.hub_url).disabled(url_locked)),
                     )
-                    .child(
+                    .child(components::phone::touch_height(
                         Button::new("hub-save-url")
                             .custom(style::soft_button(cx.theme().foreground, cx))
                             .small()
                             .disabled(url_locked)
                             .label(t("save"))
                             .on_click(cx.listener(|this, _, _, cx| this.save_hub_url(cx))),
-                    ),
+                        cx,
+                    )),
             );
 
         let key_status = self.key.read(cx).value().cloned().unwrap_or_default();
@@ -766,14 +775,15 @@ impl Render for HubAccount {
                         .clone()
                         .map(|err| ErrorBanner::new(SharedString::from(err))),
                 )
-                .child(
+                .child(components::phone::touch_height(
                     Button::new("hub-sync-now")
                         .outline()
                         .small()
                         .disabled(self.busy || sync_status.syncing)
                         .label(t("hub_sync_now"))
                         .on_click(cx.listener(|this, _, _, cx| this.sync_now(cx))),
-                )
+                    cx,
+                ))
         });
 
         let remote_row = toggle_row(
@@ -808,7 +818,7 @@ impl Render for HubAccount {
                             ),
                             cx,
                         ))
-                        .child(
+                        .child(components::phone::touch_height(
                             Button::new("hub-key-reveal")
                                 .outline()
                                 .small()
@@ -820,7 +830,8 @@ impl Render for HubAccount {
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.toggle_recovery_code(cx)),
                                 ),
-                        ),
+                            cx,
+                        )),
                 );
                 if let Some(code) = self.recovery_code.clone() {
                     let copied = code.to_string();
@@ -836,7 +847,7 @@ impl Render for HubAccount {
                                     .font_family(cx.theme().mono_font_family.clone())
                                     .child(code),
                             )
-                            .child(
+                            .child(components::phone::touch_height(
                                 Button::new("hub-key-copy")
                                     .outline()
                                     .small()
@@ -850,7 +861,8 @@ impl Render for HubAccount {
                                             cx,
                                         );
                                     }),
-                            ),
+                                cx,
+                            )),
                     );
                 }
             } else {
@@ -859,21 +871,22 @@ impl Render for HubAccount {
                         .w_full()
                         .gap_2()
                         .items_center()
-                        .child(
+                        .child(components::phone::touch_height(
                             Button::new("hub-key-create")
                                 .custom(style::soft_button(cx.theme().foreground, cx))
                                 .small()
                                 .disabled(self.busy)
                                 .label(t("hub_key_create"))
                                 .on_click(cx.listener(|this, _, _, cx| this.create_key(cx))),
-                        )
+                            cx,
+                        ))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .child(Input::new(&self.recovery_input)),
                         )
-                        .child(
+                        .child(components::phone::touch_height(
                             Button::new("hub-key-import")
                                 .outline()
                                 .small()
@@ -882,7 +895,8 @@ impl Render for HubAccount {
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.import_key(window, cx)),
                                 ),
-                        ),
+                            cx,
+                        )),
                 );
             }
             card
@@ -927,7 +941,7 @@ impl Render for HubAccount {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(
+                                    .child(components::phone::touch_height(
                                         Button::new("hub-jam-copy")
                                             .outline()
                                             .small()
@@ -944,8 +958,9 @@ impl Render for HubAccount {
                                                     cx,
                                                 );
                                             }),
-                                    )
-                                    .child(
+                                        cx,
+                                    ))
+                                    .child(components::phone::touch_height(
                                         Button::new("hub-jam-leave")
                                             .outline()
                                             .small()
@@ -953,7 +968,8 @@ impl Render for HubAccount {
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| this.leave_jam(cx)),
                                             ),
-                                    ),
+                                        cx,
+                                    )),
                             ),
                     )
                     .child(ui::hint(
@@ -979,7 +995,7 @@ impl Render for HubAccount {
                                 )),
                                 cx,
                             ))
-                            .child(
+                            .child(components::phone::touch_height(
                                 Button::new("hub-jam-add-current")
                                     .outline()
                                     .small()
@@ -988,7 +1004,8 @@ impl Render for HubAccount {
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.add_current_to_jam(cx)),
                                     ),
-                            ),
+                                cx,
+                            )),
                     );
             } else {
                 card = card.child(
@@ -996,16 +1013,17 @@ impl Render for HubAccount {
                         .w_full()
                         .gap_2()
                         .items_center()
-                        .child(
+                        .child(components::phone::touch_height(
                             Button::new("hub-jam-start")
                                 .custom(style::soft_button(cx.theme().foreground, cx))
                                 .small()
                                 .disabled(self.busy)
                                 .label(t("hub_jam_start"))
                                 .on_click(cx.listener(|this, _, _, cx| this.start_jam(cx))),
-                        )
+                            cx,
+                        ))
                         .child(div().flex_1().min_w_0().child(Input::new(&self.jam_invite)))
-                        .child(
+                        .child(components::phone::touch_height(
                             Button::new("hub-jam-join")
                                 .outline()
                                 .small()
@@ -1014,7 +1032,8 @@ impl Render for HubAccount {
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.join_jam(window, cx)),
                                 ),
-                        ),
+                            cx,
+                        )),
                 );
             }
             card

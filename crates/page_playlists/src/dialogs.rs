@@ -23,6 +23,8 @@ struct TextPrompt {
     value: Entity<InputState>,
     save: Save,
     initial: SharedString,
+    intent: store::NameIntent,
+    required: SharedString,
     error: Option<SharedString>,
 }
 
@@ -30,11 +32,11 @@ impl TextPrompt {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let value = self.value.read(cx).value().trim().to_string();
         if value.is_empty() {
-            self.error = Some(t("playlist_name_required"));
+            self.error = Some(self.required.clone());
             cx.notify();
             return;
         }
-        if value == self.initial.trim() {
+        if self.intent == store::NameIntent::Rename && value == self.initial.trim() {
             window.close_dialog(cx);
             return;
         }
@@ -53,11 +55,13 @@ impl Render for TextPrompt {
     }
 }
 
-/// Open a rename prompt titled `title`, starting from `value`.
+/// Open a name prompt titled `title`, starting from `value`.
 pub(crate) fn open_rename(
     title: SharedString,
     value: impl Into<SharedString>,
     save: impl Fn(String, &mut App) + 'static,
+    intent: store::NameIntent,
+    required: SharedString,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -66,6 +70,8 @@ pub(crate) fn open_rename(
         value: cx.new(|cx| InputState::new(window, cx).default_value(value.clone())),
         save: Rc::new(save),
         initial: value.clone(),
+        intent,
+        required,
         error: None,
     });
     let field = prompt.read(cx).value.clone();
@@ -210,6 +216,8 @@ pub fn register(cx: &mut App) {
                 rename.title,
                 rename.value,
                 move |name, cx| save(name, cx),
+                rename.intent,
+                rename.required,
                 window,
                 cx,
             )

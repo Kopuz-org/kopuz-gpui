@@ -17,8 +17,8 @@ use crate::phone;
 
 // `grid-cols-[repeat(auto-fill,minmax(180px,1fr))]`: GPUI wraps flex children instead, at the column's minimum.
 const TILE: Pixels = px(180.);
-// The tile's cover fills it inside `p-4`.
-const TILE_COVER: Pixels = px(148.);
+// The framed tile's `p-4` on both sides, which its cover sits inside.
+const CARD_INSET: Pixels = px(32.);
 
 type Play = Rc<dyn Fn(&AlbumInfo, &mut Window, &mut App)>;
 
@@ -33,7 +33,7 @@ pub struct AlbumCollection {
 impl AlbumCollection {
     pub fn new(id: &'static str) -> Self {
         Self {
-            grid: TileGrid::new(id),
+            grid: TileGrid::new(id).stretch(true),
             playing: None,
             on_play: None,
             dated: false,
@@ -66,6 +66,7 @@ impl AlbumCollection {
         let compact = phone::is_compact(cx);
         let tile = self.grid.tile_width(TILE, cx);
         let slots = self.grid.slots();
+        let live = store::PlayerModel::global(cx).read(cx).is_playing();
         let (playing, on_play, dated) = (self.playing.clone(), self.on_play.clone(), self.dated);
         self.grid
             .bands(
@@ -75,15 +76,17 @@ impl AlbumCollection {
                 move |_: &mut V, index, window, cx| {
                     let album = &albums[index];
                     let here = playing.as_deref() == Some(album.id.as_str());
-                    let state = match here {
+                    let state = match here && live {
                         true => PlayState::Playing,
                         false => PlayState::Idle,
                     };
                     let slot = slots.slot(index, window);
                     let press = on_play.clone().map(|play| {
                         let album = album.clone();
-                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            play(&album, window, cx)
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| match here {
+                            true => store::PlayerModel::global(cx)
+                                .update(cx, |player, cx| player.toggle(cx)),
+                            false => play(&album, window, cx),
                         }
                     });
                     match mode {
@@ -94,7 +97,7 @@ impl AlbumCollection {
                             };
                             let base = match compact {
                                 true => base.size(tile),
-                                false => base.size(TILE_COVER).frame(Frame::Card),
+                                false => base.size(tile - CARD_INSET).frame(Frame::Card),
                             };
                             let base = base.playing(here).slot(slot);
                             let tile = match press {

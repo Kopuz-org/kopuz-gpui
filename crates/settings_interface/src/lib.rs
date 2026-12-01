@@ -138,30 +138,32 @@ impl Render for InterfaceSettings {
 
 /// The quiet "put this back" under a section, so nothing is only resettable by editing the file.
 fn reset_row(title: &'static str, group: Group, cx: &App) -> impl IntoElement {
-    h_flex().w_full().justify_end().child(
-        Button::new(SharedString::from(format!("reset-{title}")))
-            .ghost()
-            .small()
-            .label(t_with(
-                "reset_section",
-                &[("section", t(title).to_string().into())],
-            ))
-            .icon(icons::icon(icons::REFRESH))
-            .text_color(style::white(style::TEXT_SECONDARY, cx))
-            .on_click(move |_, window, cx| {
-                components::dialogs::confirm(
-                    components::dialogs::ConfirmKind::Reset,
-                    t("reset_home"),
-                    t_with(
-                        "reset_section_confirm",
-                        &[("section", t(title).to_string().into())],
-                    ),
-                    move |_, cx| {
-                        store::LayoutModel::global(cx).update(cx, |this, cx| this.reset(group, cx));
-                    },
-                    window,
-                    cx,
-                );
-            }),
-    )
+    let reset = Button::new(SharedString::from(format!("reset-{title}")))
+        .ghost()
+        .small()
+        .label(t_with(
+            "reset_section",
+            &[("section", t(title).to_string().into())],
+        ))
+        .icon(icons::icon(icons::REFRESH))
+        .text_color(style::white(style::TEXT_SECONDARY, cx))
+        .on_click(move |_, window, cx| {
+            components::dialogs::confirm(
+                components::dialogs::ConfirmKind::Reset,
+                t("reset_home"),
+                t_with(
+                    "reset_section_confirm",
+                    &[("section", t(title).to_string().into())],
+                ),
+                move |_, cx| {
+                    store::LayoutModel::global(cx).update(cx, |this, cx| this.reset(group, cx));
+                },
+                window,
+                cx,
+            );
+        });
+    h_flex()
+        .w_full()
+        .justify_end()
+        .child(components::phone::touch_height(reset, cx))
 }

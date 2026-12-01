@@ -408,6 +408,14 @@ pub fn touch_gestures() -> impl IntoElement {
     .size_0()
 }
 
+/// Lift a control to the touch target's height on a phone or tablet, and leave it alone on desktop.
+pub fn touch_height<E: gpui_kit::Styled>(element: E, cx: &App) -> E {
+    match is_compact(cx) {
+        true => element.min_h(TOUCH_TARGET),
+        false => element,
+    }
+}
+
 /// How far a detail page's rows scroll before its header folds into [`slim_header`].
 pub const COLLAPSE: Pixels = px(24.);
 
@@ -427,32 +435,39 @@ pub fn slim_header(
     cx: &App,
 ) -> AnyElement {
     let id = id.into();
-    let cover = crate::Cover::new(artwork).size(px(44.));
+    let compact = is_compact(cx);
+    let (height, cover_size, play_size) = match compact {
+        true => (px(56.), px(44.), TOUCH_TARGET),
+        false => (style::media_row(), px(40.), style::chrome().round_button),
+    };
+    let cover = crate::Cover::new(artwork).size(cover_size);
     let cover = match round {
-        true => cover.rounded(px(22.)),
+        true => cover.rounded(cover_size / 2.),
         false => cover.rounded(style::thumb_radius()),
+    };
+    let name = div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .child(title);
+    let name = match compact {
+        true => name.text_size(ROW_TITLE),
+        false => name.text_sm(),
     };
     gpui_kit::component::h_flex()
         .w_full()
-        .h(px(56.))
+        .h(height)
         .flex_shrink_0()
         .items_center()
         .gap_3()
         .child(cover)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(ROW_TITLE)
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child(title),
-        )
+        .child(name)
         .child(
             Button::new(SharedString::from(format!("{id}-play")))
                 .primary()
                 .rounded_full()
-                .size(TOUCH_TARGET)
+                .size(play_size)
                 .icon(icons::icon(icons::PLAY))
                 .on_click(move |_, window, cx| play(window, cx)),
         )

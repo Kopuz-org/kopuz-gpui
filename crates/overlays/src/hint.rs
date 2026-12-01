@@ -2,8 +2,7 @@
 
 use components::format::t;
 use components::{Keycap, icons, motion, style};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
@@ -94,10 +93,9 @@ pub(crate) fn card(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                                     .child(t("tips_title")),
                             )
                             .child(
-                                Button::new("first-use-hint-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(icons::icon(icons::CLOSE))
+                                components::IconButton::new("first-use-hint-close", icons::CLOSE)
+                                    .size(px(24.))
+                                    .glyph(GLYPH)
                                     .tooltip(t("close"))
                                     .on_click(|_, _, cx| {
                                         LayoutModel::edit(cx, |layout| {

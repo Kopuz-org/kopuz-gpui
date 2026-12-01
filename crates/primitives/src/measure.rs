@@ -24,7 +24,12 @@ impl Measure {
 
     /// Whether the element is narrower than `threshold`; false before the first layout.
     pub fn below(&self, threshold: Pixels, cx: &App) -> bool {
-        self.get(cx).is_some_and(|width| width < threshold)
+        self.below_or(threshold, false, cx)
+    }
+
+    /// Whether the element is narrower than `threshold`, or `unmeasured` before its first layout.
+    pub fn below_or(&self, threshold: Pixels, unmeasured: bool, cx: &App) -> bool {
+        self.get(cx).map_or(unmeasured, |width| width < threshold)
     }
 
     /// An invisible fill of the parent, which must be `.relative()`.

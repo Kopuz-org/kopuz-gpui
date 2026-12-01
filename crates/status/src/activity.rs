@@ -73,7 +73,7 @@ impl ActivityList {
 }
 
 impl Render for ActivityList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let jobs = JobsModel::global(cx);
         let (rows, scan_running) = {
             let jobs = jobs.read(cx);
@@ -101,7 +101,7 @@ impl Render for ActivityList {
                         .id("activity-rows")
                         .w_full()
                         .py_1()
-                        .max_h(crate::LIST_HEIGHT)
+                        .max_h(crate::list_height(window, cx))
                         .overflow_y_scroll()
                         .children(rows),
                 )

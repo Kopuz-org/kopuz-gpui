@@ -32,7 +32,7 @@ pub use switcher::SourceSwitcher;
 /// Below this the tab labels go, leaving the glyphs; longer labels or the source switcher raise it.
 pub const COMPACT_BELOW: Pixels = px(700.);
 /// History, the search field shrunk to its glyph, the activity and settings buttons, and the gaps between.
-const BESIDE_TABS: Pixels = px(220.);
+const BESIDE_TABS: Pixels = px(264.);
 /// The source switcher's slot and its gap, while the cluster shows it.
 const SOURCE_SLOT: Pixels = px(188.);
 /// A labelled tab's glyph, gap and padding, plus the strip's gap.
@@ -62,6 +62,10 @@ const RAIL_TRAFFIC_LIGHTS: Pixels = px(28.);
 const SCRIM: f32 = 0.40;
 const SEARCH_IN_BAR: Pixels = px(360.);
 const SWITCHER_IN_BAR: Pixels = px(168.);
+/// The search field squeezed to its glyph.
+const SEARCH_FLOOR: Pixels = px(36.);
+/// Below this window width the controls bar's source switcher shows its glyph tile only.
+const SWITCHER_FULL_FROM: Pixels = px(900.);
 /// `h-10`: the sectioned sidebar's own room for the window buttons.
 const SIDEBAR_TRAFFIC_LIGHTS: Pixels = px(40.);
 // A section heading's ink and the divider's, as fractions of the sidebar's text colour.
@@ -225,7 +229,7 @@ impl TopBar {
             && skin::arrangement().nav == Nav::Strip
     }
 
-    fn source_switcher(&self, cx: &App) -> Option<AnyElement> {
+    fn source_switcher(&self, collapsed: bool, cx: &App) -> Option<AnyElement> {
         let shown = ConfigModel::global(cx)
             .read(cx)
             .config()
@@ -235,10 +239,13 @@ impl TopBar {
             let sources = SourcesModel::global(cx).read(cx).sources().to_vec();
             let status = SourcesModel::global(cx).read(cx).active_status();
             div()
-                .w(SWITCHER_IN_BAR)
-                .flex_shrink_1()
-                .min_w_0()
-                .child(SourceSwitcher::new(sources, status).bare(true))
+                .flex_shrink_0()
+                .when(!collapsed, |slot| slot.w(SWITCHER_IN_BAR))
+                .child(
+                    SourceSwitcher::new(sources, status)
+                        .bare(true)
+                        .collapsed(collapsed),
+                )
                 .into_any_element()
         })
     }
@@ -247,7 +254,7 @@ impl TopBar {
         let history = self.history(cx);
         let search = self.search(cx);
         let rail_shown = !store::layout(cx).nav.rail_hidden;
-        let switcher = self.source_switcher(cx);
+        let switcher = self.source_switcher(window.viewport_size().width < SWITCHER_FULL_FROM, cx);
         let side = store::Chrome::global(cx).read(cx).panel().is_some();
         let settings = chrome_button("controls-settings", icons::SETTINGS, cx)
             .tooltip(commands::tooltip("app.settings", t("settings"), cx))
@@ -257,7 +264,6 @@ impl TopBar {
                 .h_full()
                 .flex_1()
                 .flex_basis(px(0.))
-                .min_w_0()
                 .items_center()
                 .gap_1()
         };
@@ -332,9 +338,9 @@ impl TopBar {
             .child(start)
             .child(
                 div()
-                    .w(SEARCH_IN_BAR)
-                    .flex_shrink_1()
-                    .min_w_0()
+                    .flex_1()
+                    .min_w(SEARCH_FLOOR)
+                    .max_w(SEARCH_IN_BAR)
                     .child(search),
             )
             .child(end)

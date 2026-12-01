@@ -61,7 +61,8 @@ impl RenderOnce for Stepper {
             cx,
         );
         let rail = measure::width("stepper-rail", window, cx);
-        let narrow = rail.below(style::to_px(rems(36.), window), cx);
+        let threshold = style::to_px(rems(36.), window);
+        let narrow = rail.below_or(threshold, window.viewport_size().width < threshold, cx);
         // The counter sits under the line, so a long rail keeps the whole width for its labels.
         v_flex()
             .relative()
@@ -76,9 +77,9 @@ impl RenderOnce for Stepper {
                     .children(self.labels.into_iter().enumerate().map(|(index, label)| {
                         let (done, here) = (index < current, index == current);
                         let color = if here {
-                            cx.theme().primary
+                            theme::readable(cx.theme().primary, cx)
                         } else if done {
-                            style::white(style::TEXT_SECONDARY, cx)
+                            style::ink(style::TEXT_SECONDARY, cx)
                         } else {
                             style::slate_500(cx)
                         };
@@ -146,7 +147,7 @@ impl RenderOnce for Stepper {
                 h_flex().w_full().justify_end().child(
                     div()
                         .text_xs()
-                        .text_color(style::white(style::TEXT_MUTED, cx))
+                        .text_color(style::ink(style::TEXT_MUTED, cx))
                         .child(crate::format::t_with(
                             "onboarding_step",
                             &[("current", (current + 1).into()), ("total", count.into())],
@@ -243,6 +244,8 @@ impl RenderOnce for StepFrame {
         );
         v_flex()
             .w_full()
+            .min_h_full()
+            .justify_center()
             .max_w(column_width())
             .mx_auto()
             .px_8()
@@ -286,31 +289,40 @@ impl RenderOnce for StepFrame {
                     .items_center()
                     .justify_between()
                     .child(div().children(back.map(|back| {
-                        Button::new("step-back")
-                            .custom(quiet)
-                            .small()
-                            .icon(icons::icon(ARROW_LEFT))
-                            .label(t("first_run_back"))
-                            .on_click(move |event, window, cx| back(event, window, cx))
+                        crate::phone::touch_height(
+                            Button::new("step-back")
+                                .custom(quiet)
+                                .small()
+                                .icon(icons::icon(ARROW_LEFT))
+                                .label(t("first_run_back"))
+                                .on_click(move |event, window, cx| back(event, window, cx)),
+                            cx,
+                        )
                     })))
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
                             .children(skip.map(|skip| {
-                                Button::new("step-skip")
-                                    .custom(quiet)
-                                    .small()
-                                    .label(t("first_run_skip"))
-                                    .on_click(move |event, window, cx| skip(event, window, cx))
+                                crate::phone::touch_height(
+                                    Button::new("step-skip")
+                                        .custom(quiet)
+                                        .small()
+                                        .label(t("first_run_skip"))
+                                        .on_click(move |event, window, cx| skip(event, window, cx)),
+                                    cx,
+                                )
                             }))
                             .children(next.map(|(label, busy, next)| {
-                                Button::new("step-next")
-                                    .primary()
-                                    .label(label)
-                                    .loading(busy)
-                                    .disabled(busy)
-                                    .on_click(move |event, window, cx| next(event, window, cx))
+                                crate::phone::touch_height(
+                                    Button::new("step-next")
+                                        .primary()
+                                        .label(label)
+                                        .loading(busy)
+                                        .disabled(busy)
+                                        .on_click(move |event, window, cx| next(event, window, cx)),
+                                    cx,
+                                )
                             })),
                     ),
             )
@@ -403,12 +415,9 @@ impl RenderOnce for ChoiceCard {
             .focus_visible(move |style| style.border_color(ring))
             .bg(surface)
             .on_hover(motion::track(state))
-            .on_click({
-                let activate = activate.clone();
-                move |_, window, cx| {
-                    if let Some(activate) = &activate {
-                        activate(window, cx);
-                    }
+            .on_click(move |_, window, cx| {
+                if let Some(activate) = &activate {
+                    activate(window, cx);
                 }
             })
             .child(
@@ -449,11 +458,7 @@ impl RenderOnce for ChoiceCard {
                     .text_color(style::white(style::TEXT_DIM, cx)),
             );
         match self.focus {
-            Some(handle) => focus::stop(card, &handle, move |window, cx| {
-                if let Some(activate) = &activate {
-                    activate(window, cx);
-                }
-            }),
+            Some(handle) => focus::tab_stop(card, &handle),
             None => card,
         }
     }

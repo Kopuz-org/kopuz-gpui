@@ -12,10 +12,15 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled, Subscription, Window, px, rems,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+    SharedString, Styled, Subscription, Window, px, rems,
 };
 use store::ConfigModel;
+
+/// Narrower than this the saved themes sit over the form: the 13rem list, `gap_6` and a 600px form.
+const SPLIT_MIN: Pixels = px(832.);
+/// The form keeps its colors in two columns down to this width.
+const PAIRED_MIN: Pixels = px(600.);
 
 /// The thirteen palette tokens, in the order the editor lists them.
 pub const VAR_KEYS: &[&str] = &[
@@ -375,7 +380,11 @@ impl Render for ThemeEditor {
         let selected = self.selected.clone();
         let danger = cx.theme().danger;
         let dirty = self.dirty(cx);
-        let compact = ::theme::mobile::is_compact(cx) || window.viewport_size().width < px(1100.);
+        let room = components::measure::width("theme-editor-width", window, cx);
+        let viewport = window.viewport_size().width;
+        let phone = ::theme::mobile::is_compact(cx);
+        let compact = phone || room.below_or(SPLIT_MIN, viewport < px(1100.), cx);
+        let paired = !phone && !room.below_or(PAIRED_MIN, viewport < px(1100.), cx);
         let contrast_low = self.low_contrast();
         let name_problem = self.name_problem.clone();
         // The original laid the thirteen colors out in a two-column grid; GPUI has no grid.
@@ -387,15 +396,17 @@ impl Render for ThemeEditor {
                 .map(|(_, (_, field))| field.clone())
         };
         h_flex()
+            .relative()
             .w_full()
             .gap_6()
             .items_start()
             .when(compact, |editor| editor.flex_col().items_stretch())
+            .child(room.probe())
             .child(
                 v_flex()
                     .w(rems(13.))
                     .flex_none()
-                    .when(compact, |list| list.w_full())
+                    .when(compact, |list| list.w_full().max_w(rems(20.)))
                     .gap_2()
                     .child(
                         Button::new("new-theme")
@@ -439,18 +450,18 @@ impl Render for ThemeEditor {
                                 .children(name_problem.map(FieldProblem::new)),
                         ),
                     )
-                    .child(Panel::new(t("colors")).dirty(dirty).child(if compact {
-                        v_flex()
-                            .w_full()
-                            .gap_3()
-                            .children(self.rows.iter().map(|(_, field)| field.clone()))
-                    } else {
+                    .child(Panel::new(t("colors")).dirty(dirty).child(if paired {
                         h_flex()
                             .w_full()
                             .gap_10()
                             .items_start()
                             .child(v_flex().flex_1().min_w_0().gap_3().children(columns(0)))
                             .child(v_flex().flex_1().min_w_0().gap_3().children(columns(1)))
+                    } else {
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .children(self.rows.iter().map(|(_, field)| field.clone()))
                     }))
                     .child(
                         Panel::new(t("preview")).dirty(dirty).child(

@@ -6,7 +6,7 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, px,
+    StatefulInteractiveElement as _, Styled as _, Window, px, rems,
 };
 use store::{Navigator, Pictured, Route, Target};
 
@@ -14,14 +14,17 @@ use crate::format::{t, t_with};
 use crate::menus::{Picture, WithContextMenu as _};
 use crate::track_meta::{MetaLayout, NowPlayingMeta};
 use crate::transport::PlayPauseButton;
-use crate::{Cover, focus, menus, motion, style};
+use crate::{Cover, focus, measure, menus, motion, phone, style};
 
 const HOVER: u64 = 0;
 const WASH: u64 = 1;
 const COVER: u64 = 2;
+const ROOM: u64 = 3;
 
 /// The cover on the stage, against the 88px it used to be.
 const STAGE_COVER: f32 = 132.;
+/// The cover once the card is too narrow for the stage's.
+const NARROW_COVER: f32 = 76.;
 
 type Press = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -74,7 +77,10 @@ impl RenderOnce for ResumeCard {
         let target = Target::track(track.key.clone(), track.title.clone());
         let focus = focus::handle(format!("resume-focus:{key}"), window, cx);
         let focused = focus.is_focused(window);
-        let open = route.clone();
+        let room = measure::width(motion::channel(&key, ROOM), window, cx);
+        let threshold = style::to_px(rems(30.), window);
+        let narrow = phone::is_compact(cx)
+            || room.below_or(threshold, window.viewport_size().width < threshold, cx);
         let (pointer_over, pointer) = motion::hovered(motion::channel(&key, HOVER), window, cx);
         let over = pointer_over || focused;
         // The window already carries the cover's colour behind this, so the stage is glass, not a second blur.
@@ -105,8 +111,10 @@ impl RenderOnce for ResumeCard {
             .w_full()
             // `overflow_hidden` zeroes the automatic minimum height, so the scroller would crush it.
             .flex_none()
-            .gap_6()
-            .p_6()
+            .map(|card| match narrow {
+                true => card.gap_4().p_4(),
+                false => card.gap_6().p_6(),
+            })
             .items_center()
             .overflow_hidden()
             .rounded(style::radius_xl())
@@ -122,7 +130,10 @@ impl RenderOnce for ResumeCard {
             })
             .child(
                 Cover::new(track.artwork.as_ref())
-                    .size(px(STAGE_COVER))
+                    .size(match narrow {
+                        true => px(NARROW_COVER),
+                        false => px(STAGE_COVER),
+                    })
                     .rounded(style::to_px(style::radius_lg(), window))
                     .zoom(motion::channel(&key, COVER), over)
                     .spot(picture.as_ref().map(Picture::spot)),
@@ -138,7 +149,10 @@ impl RenderOnce for ResumeCard {
             )
             .child(
                 PlayPauseButton::new(SharedString::from(format!("{key}-play")))
-                    .pill(true)
+                    .map(|play| match narrow {
+                        true => play.size(phone::TOUCH_TARGET, px(18.)),
+                        false => play.pill(true),
+                    })
                     .playing(self.playing)
                     .stop_propagation(true)
                     .on_click(move |_, window, cx| {
@@ -147,14 +161,11 @@ impl RenderOnce for ResumeCard {
                         }
                     }),
             )
+            .child(room.probe())
             .when(focus::visible(focused, cx), |card| {
                 card.child(focus::ring(style::radius_xl(), cx))
             });
-        focus::stop(card, &focus, move |_, cx| {
-            if let Some(route) = open.clone() {
-                Navigator::navigate(route, cx)
-            }
-        })
-        .with_context_menu(menus::pictured(Some(menus::menu_for(target)), picture))
+        focus::tab_stop(card, &focus)
+            .with_context_menu(menus::pictured(Some(menus::menu_for(target)), picture))
     }
 }

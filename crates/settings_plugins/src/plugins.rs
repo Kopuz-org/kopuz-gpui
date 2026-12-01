@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, Window, div,
+    Subscription, Task, Window, div, px, rems,
 };
 use link::Link;
 use store::{Invalidation, Navigator, Notices, Route, TablesChanged};
@@ -22,6 +22,8 @@ pub struct Plugins {
     failed: Option<SharedString>,
     /// The plugin an install or removal is running for; one at a time.
     busy: Option<String>,
+    /// Whether the panel is too narrow for a row's actions to sit beside its text.
+    narrow: bool,
     _fetch: Option<Task<()>>,
     _subscription: Subscription,
 }
@@ -41,6 +43,7 @@ impl Plugins {
             catalog: None,
             failed: None,
             busy: None,
+            narrow: false,
             _fetch: None,
             _subscription: subscription,
         };
@@ -154,7 +157,11 @@ impl Plugins {
         let byline = (!plugin.author.is_empty())
             .then(|| t_with("plugin_by", &[("author", plugin.author.clone().into())]));
 
-        let mut actions = h_flex().flex_shrink_0().gap_2();
+        let mut actions = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .when(!self.narrow, |row| row.flex_shrink_0())
+            .when(self.narrow, |row| row.justify_end());
         let id = plugin.id.clone();
         // An update waiting for its hosts can replace an official plugin too; only removal is community-only.
         if plugin.update.is_some() {
@@ -215,28 +222,27 @@ impl Plugins {
         // A package manager's plugin is its own to remove.
         if community && !plugin.system && on_disk(plugin) {
             let name = SharedString::from(plugin.name.clone());
-            actions = actions.child(
-                Button::new(SharedString::from(format!("plugin-remove-{id}")))
-                    .custom(style::tint_text_button(cx.theme().danger, cx))
-                    .small()
-                    .label(t("plugin_remove"))
-                    .disabled(!idle)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let this = cx.entity();
-                        let id = id.clone();
-                        components::dialogs::confirm(
-                            components::dialogs::ConfirmKind::Delete,
-                            name.clone(),
-                            t_with("plugin_remove_body", &[("name", name.to_string().into())]),
-                            move |_, cx| {
-                                let id = id.clone();
-                                this.update(cx, |this, cx| this.uninstall(id, cx));
-                            },
-                            window,
-                            cx,
-                        );
-                    })),
-            );
+            let remove = Button::new(SharedString::from(format!("plugin-remove-{id}")))
+                .custom(style::tint_text_button(cx.theme().danger, cx))
+                .small()
+                .label(t("plugin_remove"))
+                .disabled(!idle)
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let this = cx.entity();
+                    let id = id.clone();
+                    components::dialogs::confirm(
+                        components::dialogs::ConfirmKind::Delete,
+                        name.clone(),
+                        t_with("plugin_remove_body", &[("name", name.to_string().into())]),
+                        move |_, cx| {
+                            let id = id.clone();
+                            this.update(cx, |this, cx| this.uninstall(id, cx));
+                        },
+                        window,
+                        cx,
+                    );
+                }));
+            actions = actions.child(components::phone::touch_height(remove, cx));
         }
 
         h_flex()
@@ -244,8 +250,10 @@ impl Plugins {
             .items_start()
             .justify_between()
             .gap_5()
+            .when(self.narrow, |row| row.flex_col().items_stretch())
             .child(
                 v_flex()
+                    .flex_1()
                     .min_w_0()
                     .gap_1()
                     .child(
@@ -350,12 +358,13 @@ impl Plugins {
         idle: bool,
         cx: &App,
     ) -> Button {
-        Button::new(SharedString::from(id))
+        let button = Button::new(SharedString::from(id))
             .custom(style::soft_button(cx.theme().foreground, cx))
             .small()
             .label(label)
             .loading(working)
-            .disabled(!idle)
+            .disabled(!idle);
+        components::phone::touch_height(button, cx)
     }
 }
 
@@ -377,7 +386,14 @@ fn hosts(network: &[String]) -> String {
 }
 
 impl Render for Plugins {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let room = components::measure::width(("plugins-width", cx.entity_id()), window, cx);
+        self.narrow = components::phone::is_compact(cx)
+            || room.below_or(
+                style::to_px(rems(28.), window),
+                window.viewport_size().width < px(900.),
+                cx,
+            );
         let catalog = self.catalog.clone().unwrap_or_default();
         let unreachable = catalog.marketplace_error.clone().map(|error| {
             t_with(
@@ -388,7 +404,10 @@ impl Render for Plugins {
         let (installed, available): (Vec<_>, Vec<_>) =
             catalog.plugins.iter().partition(|plugin| on_disk(plugin));
 
-        let mut card = ui::card(cx).child(ui::hint(t("plugins_description"), cx));
+        let mut card = ui::card(cx)
+            .relative()
+            .child(room.probe())
+            .child(ui::hint(t("plugins_description"), cx));
         if let Some(reason) = self.failed.clone().filter(|_| self.catalog.is_none()) {
             let retry = cx.listener(|this, _, _, cx| this.refetch(cx));
             return ui::section(t("plugins")).opaque().child(

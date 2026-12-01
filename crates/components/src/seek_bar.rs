@@ -223,6 +223,10 @@ impl RenderOnce for SeekBar {
                     .filled(self.played)
                     .metrics(HIT * scale, BAR * scale, KNOB * scale)
                     .label(t("seek_position"))
+                    .key_step(match self.total_ms {
+                        Some(total) if total > 0 => (5_000. / total as f32).min(1.),
+                        _ => 0.05,
+                    })
                     .knob(held && live)
                     .disabled(!live)
                     .buffered(bars)

@@ -43,6 +43,35 @@ impl Render for Harness {
     }
 }
 
+#[test]
+fn a_tall_stage_keeps_the_preset_hero() {
+    let stage = Some(size(px(720.), px(1440.)));
+    assert_eq!(hero_side(px(560.), stage, 0.6), px(560.));
+}
+
+#[test]
+fn a_narrow_stage_shrinks_the_hero_to_its_width_share() {
+    let stage = Some(size(px(600.), px(1440.)));
+    assert!(hero_side(px(560.), stage, 0.6) <= px(468.));
+}
+
+#[test]
+fn a_short_stage_shrinks_the_hero_to_its_height_share() {
+    let stage = Some(size(px(1200.), px(500.)));
+    assert_eq!(hero_side(px(560.), stage, 0.5), px(210.));
+}
+
+#[test]
+fn an_unmeasured_stage_keeps_the_preset() {
+    assert_eq!(hero_side(px(420.), None, 0.5), px(420.));
+}
+
+#[test]
+fn a_stage_smaller_than_its_padding_leaves_no_negative_hero() {
+    let stage = Some(size(px(60.), px(60.)));
+    assert_eq!(hero_side(px(420.), stage, 0.5), px(0.));
+}
+
 #[gpui_kit::test]
 fn fullscreen_blocks_background_input_and_restores_focus(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::base::init);

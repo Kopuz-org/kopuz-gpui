@@ -25,11 +25,12 @@ use crate::{SCRIM, tabs};
 /// How many of the nav's destinations take a tab; Settings always takes the one after them.
 const DESTINATION_TABS: usize = 4;
 const TAB_GLYPH: Pixels = px(22.);
-const TAB_LABEL: Pixels = px(11.);
+const TAB_LABEL: Pixels = px(12.);
 /// Material's active indicator: a pill behind the lit tab's glyph.
 const PILL_WIDTH: Pixels = px(56.);
 const PILL_HEIGHT: Pixels = px(28.);
 const PILL_TINT: f32 = 0.18;
+const PILL_PRESSED: f32 = 0.30;
 const HEADER_GLYPH: Pixels = px(20.);
 const MENU_GLYPH: Pixels = px(16.);
 const MENU_WIDTH: Pixels = px(220.);
@@ -366,7 +367,13 @@ fn tab(
         true => cx.theme().primary,
         false => ink,
     };
+    let press = match lit {
+        true => cx.theme().primary.opacity(PILL_PRESSED),
+        false => style::white(style::HOVER, cx),
+    };
+    let group = SharedString::from(format!("phone-tab-group-{name}"));
     let pill = div()
+        .id(SharedString::from(format!("phone-tab-pill-{name}")))
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -375,6 +382,7 @@ fn tab(
         .h(PILL_HEIGHT)
         .rounded_full()
         .when(lit, |pill| pill.bg(cx.theme().primary.opacity(PILL_TINT)))
+        .group_active(group.clone(), move |pill| pill.bg(press))
         .child(icons::icon(glyph).size(TAB_GLYPH).text_color(glyph_ink));
     let label = div()
         .text_color(ink)
@@ -391,6 +399,7 @@ fn tab(
             .items_center()
             .justify_center()
             .gap_1()
+            .group(group)
             .child(pill)
             .child(label.text_size(TAB_LABEL)),
         Place::Rail => v_flex()
@@ -402,6 +411,7 @@ fn tab(
             .items_center()
             .justify_center()
             .gap_1()
+            .group(group)
             .child(pill)
             .child(label.max_w_full().text_size(TAB_LABEL)),
         // The pill keeps its place at the left, so the glyphs line up as they do upright.
@@ -413,6 +423,8 @@ fn tab(
             .px_3()
             .items_center()
             .gap_3()
+            .rounded(style::radius_lg())
+            .active(move |row| row.bg(press))
             .child(pill)
             .child(label.flex_1().min_w_0().text_sm()),
     };

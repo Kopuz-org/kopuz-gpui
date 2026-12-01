@@ -138,7 +138,7 @@ impl RenderOnce for EmptyState {
                     .px_3()
                     .py_6()
                     .text_xs()
-                    .text_color(style::white(style::TEXT_MUTED, cx)),
+                    .text_color(style::ink(style::TEXT_MUTED, cx)),
                 false => match self.size {
                     StateSize::Flex => column.w_full().flex_1().min_h_0(),
                     _ => column.size_full(),
@@ -224,7 +224,7 @@ impl Loading {
 impl RenderOnce for Loading {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let fade = motion::enter("loading", motion::MEDIUM, window, cx);
-        let ink = style::white(style::TEXT_MUTED, cx);
+        let ink = style::ink(style::TEXT_MUTED, cx);
         match self.size {
             StateSize::Page | StateSize::Flex => v_flex()
                 .map(|column| match self.size {

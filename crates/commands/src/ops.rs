@@ -283,7 +283,7 @@ pub fn rename_playlist(target: &Target, window: &mut Window, cx: &mut App) {
 
 pub fn rename_folder(target: &Target, window: &mut Window, cx: &mut App) {
     let Some(id) = folder_id(target) else { return };
-    components::dialogs::open_rename(
+    components::dialogs::NamePrompt::rename(
         components::format::t("rename_folder"),
         target.label(),
         move |name, cx| {
@@ -292,9 +292,9 @@ pub fn rename_folder(target: &Target, window: &mut Window, cx: &mut App) {
                 api.rename_playlist_folder(id, name).await
             });
         },
-        window,
-        cx,
-    );
+    )
+    .required(components::format::t("folder_name_required"))
+    .open(window, cx);
 }
 
 pub fn remove_from_folder(target: &Target, cx: &mut App) {

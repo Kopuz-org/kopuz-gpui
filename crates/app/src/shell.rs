@@ -34,6 +34,15 @@ fn playlists_fit(
     width - queue.unwrap_or_default() - playlists >= PAGE_FLOOR
 }
 
+/// What a paned body loses to its gaps: one between each pair of columns, and the padding at its edges.
+fn pane_gaps(gap: Pixels, columns: usize, nav_left: bool) -> Pixels {
+    let edges = match nav_left {
+        true => 1.5,
+        false => 3.,
+    };
+    gap * (columns.saturating_sub(1) as f32 + edges)
+}
+
 /// How dark the scrim under a dialog gets.
 const MODAL_SCRIM: f32 = 0.8;
 
@@ -157,6 +166,8 @@ pub struct Shell {
     shown: Option<gpui_kit::AnyView>,
     handover: Option<crate::handover::Handover>,
     phone_bar: bool,
+    // The player bar's height the toasts were last placed over, so a row-count change moves them.
+    toasts_over: Pixels,
     // On its own timer: GPUI only renders on a change, and an idle app is when covers want releasing.
     _heartbeat: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -355,6 +366,7 @@ impl Shell {
             shown: None,
             handover: None,
             phone_bar: now_playing::has_content(cx),
+            toasts_over: px(0.),
             _heartbeat: Self::heartbeat(window, cx),
             _subscriptions: subscriptions,
         }
@@ -675,6 +687,14 @@ impl Shell {
                             .min_h_0()
                             .child(self.first_run.clone()),
                     )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .h((theme::mobile::keyboard(cx)
+                                - theme::mobile::safe_insets(cx).bottom)
+                                .max(px(0.))),
+                    )
                     .child(self.overlays.clone()),
             )
             .children(self.dialog_scrim(window, cx))
@@ -688,6 +708,11 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _rebuild = profile::Rebuild::new();
+        let bar = now_playing::bar_height(cx);
+        if bar != self.toasts_over {
+            self.toasts_over = bar;
+            place_toasts(cx);
+        }
         // System colors follows the playing cover, which changes without the config changing.
         if self.applied_theme.0 == theme::SYSTEM {
             self.system_ease.follow(window, cx);
@@ -791,14 +816,22 @@ impl Render for Shell {
             true => chrome_metrics.rail_width,
             false => gpui_kit::px(0.),
         };
-        let gaps = match paned {
-            true => skin.pane_gap * 4.,
+        let gaps = |columns: usize| match paned {
+            true => pane_gaps(skin.pane_gap, columns, nav_left),
             false => gpui_kit::px(0.),
         };
+        let rail_column = usize::from(nav_left && !rail_hidden);
+        // Docked beside a page that would fall under its floor, the queue floats over the page edge instead.
+        let queue_floats =
+            window.viewport_size().width - rail_room - gaps(rail_column + 2) - panel_width
+                < PAGE_FLOOR;
+        let queue_docked = panel_open && connected && !queue_floats;
         let playlists_fit = playlists_fit(
-            window.viewport_size().width - rail_room - gaps,
+            window.viewport_size().width
+                - rail_room
+                - gaps(rail_column + 2 + usize::from(queue_docked)),
             playlists_width,
-            (panel_open && connected).then_some(panel_width),
+            queue_docked.then_some(panel_width),
         );
         let playlists_side = store::layout(cx).panel.side;
         let queue_side = store::layout(cx).interface.queue_side;
@@ -812,9 +845,6 @@ impl Render for Shell {
                 )
                 .into_any_element()
         });
-        // Docked beside a page that would fall under its floor, the queue floats over the page edge instead.
-        let queue_floats =
-            window.viewport_size().width - rail_room - gaps - panel_width < PAGE_FLOOR;
         let queue_column = (dock > 0. && !queue_floats).then(|| {
             card(div())
                 .flex_shrink_0()
@@ -833,6 +863,10 @@ impl Render for Shell {
                         .absolute()
                         .inset_0()
                         .occlude()
+                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                            Chrome::global(cx).update(cx, |chrome, cx| chrome.set_panel(None, cx));
+                        })
                         .bg(components::style::black(MODAL_SCRIM * dock, cx)),
                 )
                 .child(
@@ -840,6 +874,7 @@ impl Render for Shell {
                         .absolute()
                         .top_0()
                         .bottom_0()
+                        .occlude()
                         .map(|panel| match queue_side {
                             Side::Left => panel.left_0(),
                             Side::Right => panel.right_0(),
@@ -1061,5 +1096,12 @@ mod tests {
     #[test]
     fn a_narrower_playlists_column_holds_on_longer() {
         assert!(playlists_fit(px(960.), px(200.), Some(px(320.))));
+    }
+
+    #[test]
+    fn pane_gaps_count_the_columns_and_the_edges() {
+        assert_eq!(pane_gaps(px(16.), 3, true), px(56.));
+        assert_eq!(pane_gaps(px(16.), 3, false), px(80.));
+        assert_eq!(pane_gaps(px(0.), 4, false), px(0.));
     }
 }

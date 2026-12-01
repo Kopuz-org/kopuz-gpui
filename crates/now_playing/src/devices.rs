@@ -20,7 +20,7 @@ const PANEL_WIDTH: gpui_kit::Pixels = px(280.);
 
 /// The active source's id whenever either the active source has external devices
 /// of its own (and is signed in) or Kopuzer hub remote control is active.
-fn device_source(cx: &App) -> Option<String> {
+pub(crate) fn device_source(cx: &App) -> Option<String> {
     let sources = SourcesModel::global(cx);
     let active = sources.read(cx).active().cloned();
     if let Some(source) = active.as_ref()
@@ -223,7 +223,7 @@ fn device_list(
                 .gap_1()
                 .items_start()
                 .child(div().text_xs().text_color(cx.theme().danger).child(reason))
-                .child(
+                .child(components::phone::touch_height(
                     Button::new("external-devices-retry")
                         .ghost()
                         .xsmall()
@@ -231,6 +231,7 @@ fn device_list(
                         .on_click(move |_, _, cx| {
                             retry.update(cx, |this, cx| this.refresh_devices(cx)).ok();
                         }),
-                )
+                    cx,
+                ))
         }))
 }

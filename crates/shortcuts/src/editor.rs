@@ -9,8 +9,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, Styled, Subscription, Window, div,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString, Styled, Subscription,
+    Window, div,
 };
 
 /// One listed command, flattened out of its group so the arrows walk the whole panel.
@@ -33,6 +34,8 @@ pub(crate) struct Shortcuts {
     /// Indices into `rows` that pass the settings search, in order; the arrows walk only these.
     shown: Vec<usize>,
     roving: Roving,
+    /// Tracked by the row under the cursor, so focus on its Clear still counts as being on that row.
+    cursor_line: FocusHandle,
     recording: Option<usize>,
     refused: Option<Refused>,
     recorder: Entity<KeyRecorder>,
@@ -62,6 +65,7 @@ impl Shortcuts {
             shown: (0..rows.len()).collect(),
             rows,
             roving,
+            cursor_line: cx.focus_handle(),
             recording: None,
             refused: None,
             recorder,
@@ -129,11 +133,14 @@ impl Shortcuts {
         cx.notify();
     }
 
-    fn clear(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn clear(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop(cx);
         if let Some(id) = self.rows.get(index).map(|row| row.id) {
             commands::unbind(id, cx);
         }
         self.refused = None;
+        // The button goes with the binding, so the list takes focus back rather than losing it.
+        self.roving.focus_handle().focus(window, cx);
         cx.notify();
     }
 
@@ -170,8 +177,11 @@ impl Shortcuts {
         let row = self.rows.get(index)?;
         let keystroke = commands::keystroke_for(row.id, cx);
         let ringed = self.roving.is_active(position, window);
+        let at_cursor = position == self.roving.cursor();
         // Clear sits beside the row the arrows are on, so the list stays as plain as it was.
-        let clearable = ringed && keystroke.is_some();
+        let within = at_cursor
+            && (self.roving.is_focused(window) || self.cursor_line.contains_focused(window, cx));
+        let clearable = within && keystroke.is_some();
         let shortcut = ShortcutRow::new(row.id, row.label.clone())
             .keystroke(keystroke)
             .recording(self.recording == Some(index))
@@ -190,6 +200,7 @@ impl Shortcuts {
                 .w_full()
                 .gap_1()
                 .items_center()
+                .when(at_cursor, |line| line.track_focus(&self.cursor_line))
                 .child(div().flex_1().min_w_0().child(shortcut))
                 .when(clearable, |line| {
                     line.child(
@@ -197,7 +208,9 @@ impl Shortcuts {
                             .ghost()
                             .xsmall()
                             .label(t("clear"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.clear(index, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.clear(index, window, cx)
+                            })),
                     )
                 })
                 .into_any_element(),

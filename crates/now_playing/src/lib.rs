@@ -69,6 +69,15 @@ fn cover_slot(cx: &App) -> Option<Bounds<Pixels>> {
     cx.try_global::<CoverSlot>().and_then(|slot| slot.0)
 }
 
+/// How many rows the main bar is drawn in, for `bar_height`.
+#[derive(Default, Clone, Copy, PartialEq)]
+pub(crate) struct BarRows {
+    pub two: bool,
+    pub seek_below: bool,
+}
+
+impl Global for BarRows {}
+
 /// The player, in whichever size it was built for. Every part is written once and drawn by each.
 pub struct NowPlaying {
     presentation: Presentation,
@@ -92,6 +101,18 @@ pub struct NowPlaying {
     /// Where the sheet and its hero cover landed last frame, so the cover can travel into it.
     root: Option<Bounds<Pixels>>,
     hero: Option<Bounds<Pixels>>,
+    /// The bar's measured width this frame, which every fit below answers to.
+    bar_room: Pixels,
+    /// Whether the title's dots button fit in the last plan.
+    bar_menu: bool,
+    /// Where the sheet's stage landed last frame, so the hero can be sized square inside it.
+    stage: Option<Bounds<Pixels>>,
+    /// The phone player's artwork area as last laid out.
+    phone_room: Option<Bounds<Pixels>>,
+    /// The height the phone player's title block took last frame.
+    phone_title: Pixels,
+    /// Whether the pan now running began in the system's back-gesture strip.
+    pan_from_edge: bool,
     /// The track this surface last drew, and the one still fading out under it.
     swap: swap::TrackSwap,
     /// The sheet's own fade, so it can fold away before the shell takes it down.
@@ -242,6 +263,12 @@ impl NowPlaying {
             panel_width: store::layout(cx).interface.queue_width.map(gpui_kit::px),
             root: None,
             hero: None,
+            bar_room: Pixels::ZERO,
+            bar_menu: true,
+            stage: None,
+            phone_room: None,
+            phone_title: Pixels::ZERO,
+            pan_from_edge: false,
             sheet_fade: components::motion::Fade::hidden(),
             detached: false,
             plugin_tab: None,

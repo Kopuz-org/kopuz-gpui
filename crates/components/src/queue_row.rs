@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    Window, div, linear_color_stop, linear_gradient, px,
 };
 use store::{Pictured, Target};
 
@@ -294,31 +294,48 @@ impl RenderOnce for QueueRow {
                 )
             })
             .when(!compact, |row| {
+                let surface = cx.theme().background;
                 row.child(
                     h_flex()
-                        .flex_shrink_0()
-                        .pr_1()
-                        .when(!cursor, |buttons| {
-                            buttons
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .items_center()
+                        .when(!cursor, |overlay| {
+                            overlay
                                 .invisible()
-                                .group_hover(ROW_GROUP, |buttons| buttons.visible())
+                                .group_hover(ROW_GROUP, |overlay| overlay.visible())
                         })
+                        .child(div().w(px(24.)).h_full().bg(linear_gradient(
+                            90.,
+                            linear_color_stop(surface.opacity(0.), 0.),
+                            linear_color_stop(surface.opacity(0.92), 1.),
+                        )))
                         .child(
-                            reorder_button(("queue-up", index), icons::CHEVRON_UP, cx)
-                                .tooltip(t("move_up"))
-                                .disabled(index == 0)
-                                .on_click(stopped(self.up)),
-                        )
-                        .child(
-                            reorder_button(("queue-down", index), icons::CHEVRON_DOWN, cx)
-                                .tooltip(t("move_down"))
-                                .disabled(self.last)
-                                .on_click(stopped(self.down)),
-                        )
-                        .child(
-                            reorder_button(("queue-remove", index), icons::CLOSE, cx)
-                                .tooltip(t("remove"))
-                                .on_click(stopped(self.remove)),
+                            h_flex()
+                                .h_full()
+                                .items_center()
+                                .pr_1()
+                                .rounded_r(style::radius_lg())
+                                .bg(surface.opacity(0.92))
+                                .child(
+                                    reorder_button(("queue-up", index), icons::CHEVRON_UP, cx)
+                                        .tooltip(t("move_up"))
+                                        .disabled(index == 0)
+                                        .on_click(stopped(self.up)),
+                                )
+                                .child(
+                                    reorder_button(("queue-down", index), icons::CHEVRON_DOWN, cx)
+                                        .tooltip(t("move_down"))
+                                        .disabled(self.last)
+                                        .on_click(stopped(self.down)),
+                                )
+                                .child(
+                                    reorder_button(("queue-remove", index), icons::CLOSE, cx)
+                                        .tooltip(t("remove"))
+                                        .on_click(stopped(self.remove)),
+                                ),
                         ),
                 )
             })

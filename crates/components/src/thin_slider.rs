@@ -46,6 +46,7 @@ pub struct ThinSlider {
     fill: Option<Hsla>,
     focusable: bool,
     label: Option<SharedString>,
+    key_step: Option<f32>,
 }
 
 /// What one key does to a slider: a number of steps, or a jump to an end.
@@ -71,14 +72,21 @@ pub fn key_step(key: &str) -> Option<KeyStep> {
 
 /// Move a slider from code and tell its listeners, since `set_value` alone emits nothing.
 pub fn step(state: &Entity<SliderState>, step: KeyStep, window: &mut Window, cx: &mut App) {
-    let (min, max, unit, current) = {
+    let unit = state.read(cx).step_value();
+    step_by(state, step, unit, window, cx);
+}
+
+/// The same, where one `By` step is `unit` in the slider's own units rather than the state's step.
+pub fn step_by(
+    state: &Entity<SliderState>,
+    step: KeyStep,
+    unit: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (min, max, current) = {
         let state = state.read(cx);
-        (
-            state.min_value(),
-            state.max_value(),
-            state.step_value(),
-            state.value().end(),
-        )
+        (state.min_value(), state.max_value(), state.value().end())
     };
     let next = match step {
         KeyStep::By(count) => current + count * unit,
@@ -103,9 +111,23 @@ pub fn focusable(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
+    frame(element, key, state, label, disabled, None, window, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frame(
+    element: Stateful<Div>,
+    key: &SharedString,
+    state: &Entity<SliderState>,
+    label: Option<SharedString>,
+    disabled: bool,
+    key_unit: Option<f32>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
     let handle = focus::handle(format!("slider-focus:{key}"), window, cx);
     let ringed = focus::visible(handle.is_focused(window), cx);
-    let (min, max, unit, value) = {
+    let (min, max, state_step, value) = {
         let state = state.read(cx);
         (
             state.min_value(),
@@ -114,17 +136,20 @@ pub fn focusable(
             state.value().end(),
         )
     };
+    let unit = key_unit.unwrap_or(state_step);
     let target = state.clone();
     element
         .when(!disabled, |element| {
-            element.track_focus(&handle).tab_index(0).on_key_down(
-                move |event: &KeyDownEvent, window, cx| {
+            element
+                .key_context("Slider")
+                .track_focus(&handle)
+                .tab_index(0)
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     if let Some(next) = key_step(event.keystroke.key.as_str()) {
-                        step(&target, next, window, cx);
+                        step_by(&target, next, unit, window, cx);
                         cx.stop_propagation();
                     }
-                },
-            )
+                })
         })
         .role(Role::Slider)
         .aria_numeric_value(f64::from(value))
@@ -154,7 +179,14 @@ impl ThinSlider {
             fill: None,
             focusable: true,
             label: None,
+            key_step: None,
         }
+    }
+
+    /// How far one arrow moves it, in the slider's own units; the state's step when unset.
+    pub fn key_step(mut self, step: f32) -> Self {
+        self.key_step = Some(step.max(f32::EPSILON));
+        self
     }
 
     /// Whether the slider is its own tab stop; off when a row around it already is one.
@@ -302,6 +334,7 @@ impl RenderOnce for ThinSlider {
                 self.state.clone(),
                 self.label.clone(),
                 self.disabled,
+                self.key_step,
             )
         });
         let inner = if !crate::phone::is_touch(cx) {
@@ -319,7 +352,7 @@ impl RenderOnce for ThinSlider {
                 .into_any_element()
         };
         match wrap {
-            Some((id, state, label, disabled)) => focusable(
+            Some((id, state, label, disabled, key_unit)) => frame(
                 div()
                     .id(SharedString::from(format!("{id}-focus")))
                     .w_full()
@@ -328,6 +361,7 @@ impl RenderOnce for ThinSlider {
                 &state,
                 label,
                 disabled,
+                key_unit,
                 window,
                 cx,
             )
@@ -525,6 +559,36 @@ mod tests {
 
     struct Fixture {
         state: Entity<SliderState>,
+    }
+
+    #[gpui_kit::test]
+    fn an_arrow_moves_by_the_key_step(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            i18n::init("en");
+            link::init(
+                link::Address::Socket("/nonexistent/kopuz.sock".into()),
+                false,
+                cx,
+            )
+            .expect("an unconnected link");
+            store::init(cx);
+            theme::apply_named("default", None, cx);
+        });
+        let state = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.001));
+        let (_, cx) = cx.add_window_view(|_, _| Fixture {
+            state: state.clone(),
+        });
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_value(0.5, window, cx));
+            step_by(&state, KeyStep::By(1.), 0.05, window, cx);
+        });
+        let value = state.read_with(cx, |state, _| state.value().end());
+        assert!(
+            (value - 0.55).abs() < 1e-4,
+            "one arrow of 0.05 from 0.5, got {value}"
+        );
     }
 
     impl Render for Fixture {

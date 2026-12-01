@@ -119,6 +119,9 @@ pub struct TrackList {
     row_images: bool,
     stored: HashSet<String>,
     bound: Vec<gpui_kit::Subscription>,
+    /// The list's own width as last measured; `None` until its first layout.
+    available: Option<Pixels>,
+    rem: Pixels,
 }
 
 actions!(
@@ -162,6 +165,8 @@ impl TrackList {
             row_images: true,
             stored: HashSet::new(),
             bound: Vec::new(),
+            available: None,
+            rem: px(16.),
         }
     }
 
@@ -545,7 +550,17 @@ impl TrackList {
 
     /// The columns the rows draw, for a page's header to sit over them.
     pub fn layout(&self) -> Layout {
-        columns::standard(self.options.show_album)
+        let standard = columns::standard(self.options.show_album);
+        match self.available {
+            Some(available) => columns::fit(&standard, available, self.rem),
+            None => standard,
+        }
+    }
+
+    /// Whether the list is too narrow for columns and draws two-line rows instead.
+    pub fn stacked(&self) -> bool {
+        self.available
+            .is_some_and(|width| width < columns::STACK_BELOW)
     }
 
     fn row(
@@ -591,6 +606,7 @@ impl TrackList {
             .selected(selected)
             .picking(self.options.selectable && self.selection.is_active())
             .cursor(self.selection.cursor() == Some(index))
+            .stacked(self.stacked())
             .drag(TrackDrag {
                 keys: keys.into(),
                 label,
@@ -648,8 +664,18 @@ impl Render for TrackList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.len();
         crate::scroll::smooth_list("track-list", &self.scroll, window, cx);
+        let measured = crate::measure::width(("track-list-width", cx.entity_id()), window, cx);
+        let width = measured.get(cx);
+        let rem = window.rem_size();
+        if width != self.available || rem != self.rem {
+            self.available = width;
+            self.rem = rem;
+            cx.notify();
+        }
         v_flex()
+            .relative()
             .size_full()
+            .child(measured.probe())
             // Without a handle here no list took arrows, Enter, select-all or Escape.
             .track_focus(&self.focus)
             .key_context("TrackList")

@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 const SHEET_HEIGHT: Pixels = px(520.);
+const SHEET_SHARE: f32 = 0.48;
 const COLUMNS: usize = 2;
 
 /// Open it, or bring the one that is already open back to the front.
@@ -26,12 +27,12 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
 struct Sheet;
 
 impl Render for Sheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        body(cx)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        body(window, cx)
     }
 }
 
-fn body(cx: &App) -> impl IntoElement {
+fn body(window: &Window, cx: &App) -> impl IntoElement {
     let groups = crate::groups(cx);
     let mut columns: Vec<Vec<gpui_kit::AnyElement>> = (0..COLUMNS).map(|_| Vec::new()).collect();
     for (index, (title, entries)) in groups.into_iter().enumerate() {
@@ -52,7 +53,10 @@ fn body(cx: &App) -> impl IntoElement {
     v_flex()
         .id("shortcut-sheet")
         .w_full()
-        .max_h(SHEET_HEIGHT)
+        .max_h(
+            components::dialogs::body_room(window, cx)
+                .unwrap_or_else(|| SHEET_HEIGHT.max(window.viewport_size().height * SHEET_SHARE)),
+        )
         .overflow_y_scroll()
         .child(
             h_flex().w_full().gap_8().items_start().children(

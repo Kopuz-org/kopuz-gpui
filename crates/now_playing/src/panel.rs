@@ -2,7 +2,8 @@
 
 use api::PluginPanel;
 use components::format::t;
-use components::{DockPanel, Edge, Segment, Segmented, icons, motion, plugin_ui};
+use components::{DockPanel, DockSize, Edge, Segment, Segmented, icons, motion, plugin_ui};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Pixels, SharedString,
     Styled as _, Window, div, px,
@@ -73,31 +74,33 @@ impl NowPlaying {
             true => Edge::Left,
             false => Edge::Right,
         };
+        let compact = theme::mobile::is_compact(cx);
+        let width = self.panel_width();
         DockPanel::new("panel", edge)
-            .width(self.panel_width())
             .header(header)
             .body(body)
             .on_close(|_, cx| {
                 Chrome::global(cx).update(cx, |chrome, cx| chrome.set_panel(None, cx))
             })
-            .resizable(
-                self.panel_width(),
-                MIN_WIDTH,
-                MAX_WIDTH,
-                move |width, _, cx| {
-                    panel
-                        .update(cx, |this, cx| {
-                            if this.panel_width != Some(width) {
-                                this.panel_width = Some(width);
-                                store::LayoutModel::edit(cx, move |layout| {
-                                    layout.interface.queue_width = Some(width.as_f32());
-                                });
-                                cx.notify();
-                            }
+            .map(|dock| match compact {
+                true => dock.size(DockSize::Compact),
+                false => {
+                    dock.width(width)
+                        .resizable(width, MIN_WIDTH, MAX_WIDTH, move |width, _, cx| {
+                            panel
+                                .update(cx, |this, cx| {
+                                    if this.panel_width != Some(width) {
+                                        this.panel_width = Some(width);
+                                        store::LayoutModel::edit(cx, move |layout| {
+                                            layout.interface.queue_width = Some(width.as_f32());
+                                        });
+                                        cx.notify();
+                                    }
+                                })
+                                .ok();
                         })
-                        .ok();
-                },
-            )
+                }
+            })
             .into_any_element()
     }
 

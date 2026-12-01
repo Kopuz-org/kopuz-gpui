@@ -34,6 +34,8 @@ const HERO_SECONDARY: Pixels = px(48.);
 const COVER: &str = "album-cover";
 /// The cover on a phone, where the header stacks above the tracks and scrolls with them.
 const PHONE_COVER: Pixels = px(160.);
+/// Narrower than this the remote header sits over the tracks: `REMOTE_COVER`, `gap_10` and a fitted table.
+const SIDE_BY_SIDE: Pixels = px(840.);
 
 /// One disc's rows; its list reports a play by the album-wide index its subscription carries.
 struct DiscGroup {
@@ -504,9 +506,12 @@ impl AlbumDetail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let room = components::measure::width(("album-remote-width", cx.entity_id()), window, cx);
         let size = window.viewport_size();
-        let compact =
-            ::theme::mobile::is_compact(cx) || size.height < px(760.) || size.width < px(1100.);
+        let phone = ::theme::mobile::is_compact(cx);
+        let side = !phone
+            && size.height >= px(760.)
+            && !room.below_or(SIDE_BY_SIDE, size.width < px(1100.), cx);
         let cover = AlbumInfo {
             id: view.id.clone(),
             title: view.title.to_string(),
@@ -520,11 +525,14 @@ impl AlbumDetail {
         let picture = picture(&cover);
         let spot = picture.as_ref().map(Picture::spot);
         let mut header = DetailHeader::new(view.title.clone())
-            .layout(HeaderLayout::Column)
+            .layout(match phone || side {
+                true => HeaderLayout::Column,
+                false => HeaderLayout::Row,
+            })
             .cover(
                 self.cover(
                     &cover,
-                    if compact { PHONE_COVER } else { REMOTE_COVER },
+                    if phone { PHONE_COVER } else { REMOTE_COVER },
                     radius,
                 )
                 .spot(spot),
@@ -553,7 +561,7 @@ impl AlbumDetail {
         if let Some(year) = view.year.clone() {
             header = header.meta(year);
         }
-        if compact {
+        if phone {
             return components::page()
                 .px_4()
                 .pt_4()
@@ -564,6 +572,19 @@ impl AlbumDetail {
                     Some(div().w_full().pb_6().child(header).into_any_element()),
                     cx,
                 ))
+                .child(room.probe())
+                .into_any_element();
+        }
+        if !side {
+            return components::page()
+                .relative()
+                .pb_8()
+                .overflow_hidden()
+                .child(self.tracks_body(
+                    Some(div().w_full().mb_12().child(header).into_any_element()),
+                    cx,
+                ))
+                .child(room.probe())
                 .into_any_element();
         }
 
@@ -571,6 +592,7 @@ impl AlbumDetail {
             .relative()
             .pb_8()
             .overflow_hidden()
+            .child(room.probe())
             .child(
                 h_flex()
                     .size_full()

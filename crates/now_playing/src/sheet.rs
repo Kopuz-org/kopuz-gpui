@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme as _, FocusTrapElement as _, h_flex, v_fle
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Styled, Window, div, point, px, relative, rems,
+    ParentElement as _, Pixels, Size, Styled, Window, div, point, px, relative, rems, size,
 };
 use store::layout::{Backdrop, SheetTab, Side};
 use store::{Chrome, ConfigModel, actions};
@@ -28,6 +28,10 @@ use crate::swap::SwapFrame;
 const HERO_WIDTH: f32 = 0.9;
 const COLUMN: f32 = 40.;
 const PANEL: f32 = 0.38;
+/// The share of a stacked sheet's height the panel takes under the stage.
+const PANEL_STACKED: f32 = 0.42;
+/// The stage's own padding on every side, `p_10`.
+const STAGE_PAD: Pixels = px(40.);
 const ACTION: Pixels = px(44.);
 const ACTION_GLYPH: Pixels = px(18.);
 const CLOSE: Pixels = px(40.);
@@ -149,10 +153,13 @@ impl NowPlaying {
         let use_bar = config.ui.fullscreen_use_player_bar;
         let bar_at_top = config.ui.player_bar_position == config::PlayerBarPosition::Top;
         let collapsed = store::layout(cx).ui.fullscreen_tabs_collapsed;
+        let extent = self.root.map_or(window.viewport_size(), |root| root.size);
+        let stacked = extent.height > extent.width * 1.2;
 
         let stage = self.stage(&swap, window, cx);
-        let panel = (!collapsed).then(|| self.side_panel(showing, layout.side, window, cx));
-        let reveal = collapsed.then(|| reveal_button(layout.side));
+        let panel =
+            (!collapsed).then(|| self.side_panel(showing, layout.side, stacked, window, cx));
+        let reveal = collapsed.then(|| reveal_button(layout.side, stacked));
 
         let sheet = surface()
             .key_context("NowPlaying")
@@ -187,17 +194,20 @@ impl NowPlaying {
                         body.children(self.sheet_bar.clone())
                     })
                     .child(
-                        h_flex()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .items_stretch()
-                            .map(|row| match layout.side {
-                                Side::Left => row.children(panel).child(stage),
-                                Side::Right => row.child(stage).children(panel),
-                            })
-                            .children(reveal),
+                        match stacked {
+                            true => v_flex(),
+                            false => h_flex().items_stretch(),
+                        }
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .map(|row| match (stacked, layout.side) {
+                            (true, _) => row.child(stage).children(panel),
+                            (false, Side::Left) => row.children(panel).child(stage),
+                            (false, Side::Right) => row.child(stage).children(panel),
+                        })
+                        .children(reveal),
                     )
                     .when(use_bar && !bar_at_top, |body| {
                         body.children(self.sheet_bar.clone())
@@ -223,6 +233,7 @@ impl NowPlaying {
         &mut self,
         showing: SheetTab,
         side: Side,
+        stacked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -235,9 +246,10 @@ impl NowPlaying {
             .child(self.tab_strip(showing, false, cx));
         let hide = IconButton::new(
             "sheet-hide-panel",
-            match side {
-                Side::Right => icons::CHEVRON_RIGHT,
-                Side::Left => icons::CHEVRON_LEFT,
+            match (stacked, side) {
+                (true, _) => icons::CHEVRON_DOWN,
+                (false, Side::Right) => icons::CHEVRON_RIGHT,
+                (false, Side::Left) => icons::CHEVRON_LEFT,
             },
         )
         .size(TOGGLE)
@@ -247,12 +259,11 @@ impl NowPlaying {
         let balance = div().size(TOGGLE).flex_shrink_0();
 
         v_flex()
-            .h_full()
-            .w(relative(PANEL))
             .flex_shrink_0()
-            .map(|panel| match side {
-                Side::Right => panel.border_l_1(),
-                Side::Left => panel.border_r_1(),
+            .map(|panel| match (stacked, side) {
+                (true, _) => panel.w_full().h(relative(PANEL_STACKED)).border_t_1(),
+                (false, Side::Right) => panel.h_full().w(relative(PANEL)).border_l_1(),
+                (false, Side::Left) => panel.h_full().w(relative(PANEL)).border_r_1(),
             })
             .border_color(style::white(style::BORDER_SOFT, cx))
             .bg(style::black(0.45, cx))
@@ -281,7 +292,10 @@ impl NowPlaying {
             .fullscreen_use_player_bar;
         let track = self.track(cx);
         let owner = cx.entity().downgrade();
+        let landed = owner.clone();
         let hero = store::layout(cx).sheet.cover;
+        let stage_size = self.stage.map(|bounds| bounds.size);
+        let side = hero_side(px(hero.side()), stage_size, hero.max_height());
         let version = crate::video::current_version(cx);
         let video = self.video();
         let open = self.detached || Chrome::global(cx).read(cx).is_sheet_open();
@@ -292,6 +306,7 @@ impl NowPlaying {
             .h_full()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .items_center()
             .justify_center()
             .gap_6()
@@ -321,11 +336,14 @@ impl NowPlaying {
                     .max_h(relative(hero.max_height()))
                     .max_w(relative(HERO_WIDTH))
                     .map(|slot| match video {
-                        Some(video) => slot
-                            .w(px(hero.side() * VIDEO_ASPECT))
-                            .aspect_ratio(VIDEO_ASPECT)
-                            .child(video),
-                        None => slot.size(px(hero.side())),
+                        Some(video) => {
+                            let room = stage_size.map_or(Pixels::MAX, |stage| {
+                                (stage.width - STAGE_PAD * 2.) * HERO_WIDTH
+                            });
+                            let width = (side * VIDEO_ASPECT).min(room);
+                            slot.w(width).h(width / VIDEO_ASPECT).child(video)
+                        }
+                        None => slot.size(side),
                     })
                     .on_prepaint(move |bounds, _, cx| {
                         owner
@@ -362,6 +380,17 @@ impl NowPlaying {
                         )
                         .child(self.volume_control(true, cx)),
                 )
+            })
+            .on_prepaint(move |bounds, window, cx| {
+                landed
+                    .update(cx, |this, cx| {
+                        if this.stage != Some(bounds) {
+                            this.stage = Some(bounds);
+                            cx.notify();
+                            window.request_animation_frame();
+                        }
+                    })
+                    .ok();
             })
             .into_any_element()
     }
@@ -417,8 +446,8 @@ impl NowPlaying {
                 block.child(
                     div()
                         .pt_1()
-                        .text_size(style::text_10())
-                        .text_color(style::white(0.6, cx))
+                        .text_xs()
+                        .text_color(style::slate_400(cx))
                         .child(stats),
                 )
             })
@@ -448,8 +477,9 @@ impl NowPlaying {
         let (origin, size) = match self.hero {
             Some(hero) => {
                 let side = hero.size.width.min(hero.size.height);
-                let inset = (hero.size.width - side) / 2.;
-                (point(hero.origin.x + inset, hero.origin.y), side)
+                let across = (hero.size.width - side) / 2.;
+                let down = (hero.size.height - side) / 2.;
+                (point(hero.origin.x + across, hero.origin.y + down), side)
             }
             None => {
                 let bar = bar?;
@@ -548,19 +578,36 @@ impl NowPlaying {
     }
 }
 
+/// The hero's side: its preset, held inside the stage's padded box by width share and height share.
+fn hero_side(preset: Pixels, stage: Option<Size<Pixels>>, max_height: f32) -> Pixels {
+    let Some(stage) = stage else {
+        return preset;
+    };
+    let inner = size(stage.width - STAGE_PAD * 2., stage.height - STAGE_PAD * 2.);
+    preset
+        .min(inner.width * HERO_WIDTH)
+        .min(inner.height * max_height)
+        .max(px(0.))
+}
+
 /// Brings the folded side panel back, from the edge it folded into.
-fn reveal_button(side: Side) -> impl IntoElement {
-    let glyph = match side {
-        Side::Right => icons::CHEVRON_LEFT,
-        Side::Left => icons::CHEVRON_RIGHT,
+fn reveal_button(side: Side, stacked: bool) -> impl IntoElement {
+    let glyph = match (stacked, side) {
+        (true, _) => icons::CHEVRON_UP,
+        (false, Side::Right) => icons::CHEVRON_LEFT,
+        (false, Side::Left) => icons::CHEVRON_RIGHT,
     };
     div()
         .absolute()
-        .top(relative(0.5))
-        .mt(REVEAL * -0.5)
-        .map(|anchor| match side {
-            Side::Right => anchor.right_4(),
-            Side::Left => anchor.left_4(),
+        .map(|anchor| match (stacked, side) {
+            (true, _) => anchor.bottom_4().left(relative(0.5)).ml(REVEAL * -0.5),
+            (false, side) => anchor
+                .top(relative(0.5))
+                .mt(REVEAL * -0.5)
+                .map(|anchor| match side {
+                    Side::Right => anchor.right_4(),
+                    Side::Left => anchor.left_4(),
+                }),
         })
         .child(
             IconButton::new("sheet-show-panel", glyph)

@@ -242,7 +242,7 @@ impl QueueView {
         if keys.is_empty() {
             return;
         }
-        dialogs::open_rename(
+        dialogs::NamePrompt::create(
             t("save_queue_as_playlist"),
             t("up_next"),
             move |name, cx| {
@@ -250,9 +250,8 @@ impl QueueView {
                 PlaylistsModel::global(cx)
                     .update(cx, |playlists, cx| playlists.create(name, keys, cx));
             },
-            window,
-            cx,
-        );
+        )
+        .open(window, cx);
     }
 
     /// The row a list slot holds: a heading, or the queue row at that play-order index.
@@ -294,7 +293,6 @@ impl QueueView {
         };
         let focus = focus::handle("queue-history-heading", window, cx);
         let ringed = focus::visible(focus.is_focused(window), cx);
-        let view = cx.entity().downgrade();
         let heading = heading(
             "queue-history-heading",
             SectionHeading::new(t("queue_history")).count(count).beside(
@@ -309,10 +307,7 @@ impl QueueView {
         .when(ringed, |heading| {
             heading.child(focus::ring(rems(0.375), cx))
         });
-        focus::stop(heading, &focus, move |_, cx| {
-            view.update(cx, |this, cx| this.toggle_history(cx)).ok();
-        })
-        .into_any_element()
+        focus::tab_stop(heading, &focus).into_any_element()
     }
 
     /// Arrows walk the rows, Enter plays one, Alt+arrows move it, Delete takes it out.

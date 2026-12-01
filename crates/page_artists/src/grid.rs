@@ -63,7 +63,10 @@ impl Artists {
             artists,
             ordered,
             // `gap-8` between round tiles.
-            grid: TileGrid::new("artists-scroll").gap(px(32.)).fallback(5),
+            grid: TileGrid::new("artists-scroll")
+                .gap(px(32.))
+                .fallback(5)
+                .stretch(true),
             entries: Vec::new(),
             playing,
             _subscriptions: subscriptions,

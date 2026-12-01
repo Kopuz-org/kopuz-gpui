@@ -1,13 +1,16 @@
 use api::{ListeningStats, Ranked};
 use components::format::{t, t_with};
-use components::style;
+use components::{IconButton, icons, style};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, Render, SharedString, Styled, Task, Window, div,
-    px,
+    App, Context, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled, Task,
+    Window, div, px,
 };
 use store::Link;
+
+/// Shorter windows than this fold the panel and drop the stat cards, so the list keeps its rows.
+pub(crate) const ROOMY: Pixels = px(820.);
 
 const RANGES: [(Option<u32>, &str); 4] = [
     (Some(7), "listening_week"),
@@ -22,6 +25,8 @@ pub struct ListeningPanel {
     stats: Option<ListeningStats>,
     /// Why the last read failed, shown while there are no stats to draw.
     failed: Option<SharedString>,
+    /// What the person chose; `None` follows the window's height.
+    opened: Option<bool>,
     _load: Option<Task<()>>,
 }
 
@@ -31,6 +36,7 @@ impl ListeningPanel {
             days: Some(30),
             stats: None,
             failed: None,
+            opened: None,
             _load: None,
         };
         this.load(cx);
@@ -155,21 +161,51 @@ impl ListeningPanel {
 }
 
 impl Render for ListeningPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self
+            .opened
+            .unwrap_or(window.viewport_size().height >= ROOMY);
         let ranges = self.ranges(cx);
-        let body = self.stats.as_ref().map(|stats| {
+        let totals = self.stats.as_ref().map(|stats| {
+            h_flex()
+                .gap_6()
+                .child(total(
+                    t_with("home_plays", &[("count", stats.plays.into())]),
+                    cx,
+                ))
+                .child(total(time(stats.seconds), cx))
+        });
+        let fold = match open {
+            true => "listening_hide_stats",
+            false => "listening_show_stats",
+        };
+        let toggle = IconButton::new(
+            "listening-fold",
+            match open {
+                true => icons::CHEVRON_UP,
+                false => icons::CHEVRON_DOWN,
+            },
+        )
+        .tooltip(t(fold))
+        .accessibility_label(t(fold))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.opened = Some(!open);
+            cx.notify();
+        }));
+        let header = h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap_x_6()
+            .gap_y_2()
+            .child(ranges)
+            .children(totals)
+            .child(div().flex_1())
+            .child(toggle);
+        let body = self.stats.as_ref().filter(|_| open).map(|stats| {
             let days = self.days;
             v_flex()
                 .gap_4()
-                .child(
-                    h_flex()
-                        .gap_6()
-                        .child(total(
-                            t_with("home_plays", &[("count", stats.plays.into())]),
-                            cx,
-                        ))
-                        .child(total(time(stats.seconds), cx)),
-                )
                 .when(!stats.days.is_empty(), |body| {
                     body.child(Self::chart(stats, days, cx))
                 })
@@ -200,7 +236,7 @@ impl Render for ListeningPanel {
             .border_1()
             .border_color(style::white(style::BORDER_SOFT, cx))
             .bg(style::white(style::RAISED, cx))
-            .child(ranges)
+            .child(header)
             .children(self.failed.clone().map(|reason| {
                 components::EmptyState::failed(
                     t("library_read_failed"),

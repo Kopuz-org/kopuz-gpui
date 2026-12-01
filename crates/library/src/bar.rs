@@ -16,7 +16,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, FontWeight, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, px, rems,
 };
 use store::layout::{Density, TileSize, ViewMode};
 use store::{JobsModel, Link, SourcesModel, Target};
@@ -78,9 +78,15 @@ impl Library {
             return self.phone_chrome(count, &capabilities, status, switch, filter_bar, cx);
         }
         let controls = self.controls(cx);
+        let room = components::measure::width(("library-chrome-width", cx.entity_id()), window, cx);
+        let two_rows = room.below_or(
+            style::to_px(rems(40.), window),
+            window.viewport_size().width < px(900.),
+            cx,
+        );
         // The counts already stand in the header, and the cards would leave a short window little list.
-        let stats = (window.viewport_size().height >= px(820.))
-            .then(|| self.stat_cards(cx))
+        let stats = (window.viewport_size().height >= crate::listening::ROOMY)
+            .then(|| self.stat_cards(two_rows, cx))
             .flatten();
         let mut header = PageHeader::new(self.title())
             .count(self.count_label(count, cx))
@@ -93,6 +99,7 @@ impl Library {
             header = header.action(button);
         }
         v_flex()
+            .relative()
             .w_full()
             .flex_shrink_0()
             .gap_4()
@@ -105,6 +112,7 @@ impl Library {
             .children(refreshing)
             .children(switch)
             .child(filter_bar)
+            .child(room.probe())
             .into_any_element()
             .tap(window)
     }
@@ -385,7 +393,7 @@ impl Library {
     }
 
     /// Tracks, albums, artists and playlists held, the four cards over the Dioxus library.
-    fn stat_cards(&self, cx: &App) -> Option<AnyElement> {
+    fn stat_cards(&self, two_rows: bool, cx: &App) -> Option<AnyElement> {
         if self.standalone() {
             return None;
         }
@@ -403,7 +411,17 @@ impl Library {
         let cards = cards
             .into_iter()
             .filter_map(|(key, icon, value)| value.map(|value| stat_card(key, icon, value, cx)));
-        Some(h_flex().w_full().gap_3().children(cards).into_any_element())
+        Some(
+            div()
+                .w_full()
+                .gap_3()
+                .map(|row| match two_rows {
+                    true => row.grid().grid_cols(2),
+                    false => row.flex(),
+                })
+                .children(cards)
+                .into_any_element(),
+        )
     }
 
     /// A phone's chrome, all of it outside the scroller so the tabs and the filter stay put: the title over

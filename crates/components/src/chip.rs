@@ -49,7 +49,7 @@ impl ChipTone {
             (ChipTone::Neutral, false) => (
                 style::white(style::RAISED, cx),
                 style::white(style::HOVER, cx),
-                style::white(style::TEXT_SECONDARY, cx),
+                style::ink(style::TEXT_SECONDARY, cx),
             ),
             (ChipTone::Filter, true) => (
                 cx.theme().primary,
@@ -59,7 +59,7 @@ impl ChipTone {
             (ChipTone::Filter, false) => (
                 style::white(style::HOVER, cx),
                 style::white(style::ACTIVE, cx),
-                style::white(style::TEXT_SECONDARY, cx),
+                style::ink(style::TEXT_SECONDARY, cx),
             ),
         }
     }
@@ -85,7 +85,7 @@ fn material_colours(tone: ChipTone, selected: bool, cx: &App) -> (Hsla, Hsla, Hs
         (_, false) => (
             gpui_kit::transparent_black(),
             style::white(style::HOVER, cx),
-            style::white(style::TEXT_SECONDARY, cx),
+            style::ink(style::TEXT_SECONDARY, cx),
         ),
     }
 }
@@ -291,11 +291,14 @@ const ACCENT_WASH: f32 = 0.16;
 impl RenderOnce for Badge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (fill, ink) = match self.tone {
-            BadgeTone::Accent => (style::accent(ACCENT_WASH, cx), cx.theme().primary_hover),
+            BadgeTone::Accent => (
+                style::accent(ACCENT_WASH, cx),
+                theme::readable_on(cx.theme().primary_hover, cx.theme().background),
+            ),
             BadgeTone::Neutral => (style::white(style::RAISED, cx), style::slate_500(cx)),
             BadgeTone::Muted => (
                 style::white(style::RAISED, cx),
-                style::white(style::TEXT_MUTED, cx),
+                style::ink(style::TEXT_MUTED, cx),
             ),
         };
         div()

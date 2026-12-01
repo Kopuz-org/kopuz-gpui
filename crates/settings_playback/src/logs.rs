@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use components::format::{t, t_with};
+use components::phone::touch_height;
 use components::settings::SettingRow;
 use components::{icons, style};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -14,18 +15,24 @@ const EXPORT_NAME: &str = "kopuz-logs.txt";
 
 /// Each action as its own settings row, so a search finds it.
 pub(crate) fn rows(cx: &App) -> Vec<AnyElement> {
-    let open = Button::new("open-logs-folder")
-        .custom(style::soft_button(cx.theme().foreground, cx))
-        .small()
-        .icon(icons::icon(icons::FOLDER))
-        .label(t("open_logs_folder"))
-        .on_click(|_, _, cx| open_folder(cx));
-    let export_button = Button::new("export-logs")
-        .custom(style::soft_button(cx.theme().foreground, cx))
-        .small()
-        .icon(icons::icon(icons::DOWNLOAD))
-        .label(t("export_logs"))
-        .on_click(|_, _, cx| export(cx));
+    let open = touch_height(
+        Button::new("open-logs-folder")
+            .custom(style::soft_button(cx.theme().foreground, cx))
+            .small()
+            .icon(icons::icon(icons::FOLDER))
+            .label(t("open_logs_folder"))
+            .on_click(|_, _, cx| open_folder(cx)),
+        cx,
+    );
+    let export_button = touch_height(
+        Button::new("export-logs")
+            .custom(style::soft_button(cx.theme().foreground, cx))
+            .small()
+            .icon(icons::icon(icons::DOWNLOAD))
+            .label(t("export_logs"))
+            .on_click(|_, _, cx| export(cx)),
+        cx,
+    );
     let mut rows = vec![
         SettingRow::new(t("open_logs_folder")).control(open),
         SettingRow::new(t("export_logs")).control(export_button),
@@ -33,14 +40,15 @@ pub(crate) fn rows(cx: &App) -> Vec<AnyElement> {
     if cfg!(debug_assertions) {
         // TODO(i18n): a debug-build tool, English-only in the Dioxus app too.
         rows.push(
-            SettingRow::new("Trigger crash (debug)").control(
+            SettingRow::new("Trigger crash (debug)").control(touch_height(
                 Button::new("trigger-crash")
                     .custom(style::soft_button(cx.theme().danger, cx))
                     .small()
                     .icon(icons::icon(icons::WARNING))
                     .label("Trigger crash (debug)")
                     .on_click(|_, _, _| panic!("manual crash trigger from settings (debug build)")),
-            ),
+                cx,
+            )),
         );
     }
     rows.into_iter()

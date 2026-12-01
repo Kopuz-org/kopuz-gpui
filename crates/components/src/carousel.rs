@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, ScrollHandle, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _,
-    Styled, Window, div, px,
+    Styled, Window, div, px, rems,
 };
 
 use crate::cards::{OnClick, Slot};
@@ -169,7 +169,9 @@ impl RenderOnce for Carousel {
         }
         cells.push(spacer(stride * (self.count - last) as f32));
 
-        let shown = match (self.arrows, over || held) {
+        let width = handle.bounds().size.width;
+        let narrow = width > px(0.) && width < style::to_px(rems(30.), window);
+        let shown = match (self.arrows, over || held || narrow) {
             (Arrows::Always, _) | (Arrows::Hover, true) => 1.,
             (Arrows::Hover, false) => 0.,
         };

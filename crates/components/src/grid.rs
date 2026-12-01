@@ -48,7 +48,11 @@ const PHONE_COLUMNS: usize = 2;
 /// The space between a phone's columns, and under each band: a desktop gap would take a tenth of the width.
 const PHONE_GAP: Pixels = px(16.);
 /// The jump rail's width, which the bands do not get to use.
-const RAIL: Pixels = px(20.);
+const RAIL: Pixels = px(24.);
+/// A tablet's tile, which sets how many columns its bands hold in portrait.
+const TABLET_TILE: Pixels = px(160.);
+/// How far a stretched desktop tile may shrink or grow against the width it was asked for.
+pub const STRETCH: (f32, f32) = (0.85, 1.3);
 /// The letters the rail offers, with everything else gathered under the first.
 const LETTERS: &str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -74,6 +78,9 @@ pub struct TileGrid {
     phone_columns: Cell<usize>,
     roving: Walker,
     hook: Hook,
+    stretch: bool,
+    /// The tile width the last stretched layout chose, and how many it fit across.
+    fitted: Cell<Option<(Pixels, usize)>>,
 }
 
 impl TileGrid {
@@ -87,7 +94,15 @@ impl TileGrid {
             phone_columns: Cell::new(PHONE_COLUMNS),
             roving: Rc::default(),
             hook: Rc::default(),
+            stretch: false,
+            fitted: Cell::new(None),
         }
+    }
+
+    /// On a desktop, let tiles grow or shrink within [`STRETCH`] so the bands fill the row.
+    pub fn stretch(mut self, on: bool) -> Self {
+        self.stretch = on;
+        self
     }
 
     /// The keyboard cursor's handle, for a cell to ask whether it holds the cursor.
@@ -141,12 +156,62 @@ impl TileGrid {
 
     /// How many tiles fit across, from the width the list reported at its last layout.
     fn fit(&self, tile: Pixels) -> usize {
+        // A stretched tile's own width would round-trip through the division to one column short.
+        if let Some((size, columns)) = self.fitted.get()
+            && size == tile
+        {
+            return columns;
+        }
         let width: Pixels = self.scroll.0.borrow().base_handle.bounds().size.width;
         if width <= px(0.) {
             return self.fallback;
         }
         // The last tile in a band needs no gap after it.
         (((width + self.gap) / (tile + self.gap)) as usize).max(1)
+    }
+
+    /// The list's measured width, or zero before its first layout.
+    fn measured(&self) -> Pixels {
+        self.scroll.0.borrow().base_handle.bounds().size.width
+    }
+
+    /// How many `tile`s fit across a compact layout's gaps, or `fallback` before it is measured.
+    fn compact_fit(&self, tile: Pixels, fallback: usize) -> usize {
+        let width = self.measured();
+        if width <= px(0.) {
+            return fallback;
+        }
+        (((width + PHONE_GAP) / (tile + PHONE_GAP)) as usize).max(1)
+    }
+
+    /// `columns` across on a phone, or as many as the width holds on a tablet if that is more.
+    fn compact_across(&self, columns: usize, cx: &App) -> usize {
+        match phone::is_tablet(cx) {
+            true => columns.max(self.compact_fit(TABLET_TILE, columns)),
+            false => columns,
+        }
+    }
+
+    /// How many tiles a compact band holds.
+    fn compact_columns(&self, cx: &App) -> usize {
+        self.compact_across(self.phone_columns.get(), cx)
+    }
+
+    /// A desktop tile of `tile` grown or shrunk within [`STRETCH`] so whole columns fill the width.
+    fn stretched(&self, tile: Pixels) -> Pixels {
+        let width = self.measured();
+        if width <= px(0.) {
+            return tile;
+        }
+        let (low, high) = STRETCH;
+        let n = (((width + self.gap) / (tile + self.gap)) as usize).max(1);
+        let share = |n: usize| ((width - self.gap * (n - 1) as f32) / n as f32).floor();
+        let (columns, size) = match share(n + 1) >= tile * low {
+            true => (n + 1, share(n + 1)),
+            false => (n, share(n).min(tile * high)),
+        };
+        self.fitted.set(Some((size, columns)));
+        size
     }
 
     /// The width to draw a tile at: `tile` as given, or on a phone the measured width shared by its columns.
@@ -157,10 +222,13 @@ impl TileGrid {
     /// The same for `columns` across on a phone: the measured width less the gaps between them, shared out.
     pub fn tile_width_across(&self, tile: Pixels, columns: usize, cx: &App) -> Pixels {
         if !phone::is_compact(cx) {
-            return tile;
+            return match self.stretch {
+                true => self.stretched(tile),
+                false => tile,
+            };
         }
-        let columns = columns.max(1);
-        let width: Pixels = self.scroll.0.borrow().base_handle.bounds().size.width;
+        let columns = self.compact_across(columns.max(1), cx);
+        let width = self.measured();
         if width <= px(0.) {
             let fallback = PHONE_TILE_FALLBACK * (PHONE_COLUMNS as f32 / columns as f32);
             return match tile < fallback {
@@ -247,7 +315,7 @@ impl<V: 'static> Bands<'_, V> {
         scroll::smooth_list(grid.id.clone(), &grid.scroll, window, cx);
         let tiles = self.mode == GridMode::Tiles;
         let columns = match (tiles, phone::is_compact(cx)) {
-            (true, true) => grid.phone_columns.get(),
+            (true, true) => grid.compact_columns(cx),
             (true, false) => grid.fit(self.tile),
             (false, _) => 1,
         };
@@ -440,7 +508,9 @@ impl RenderOnce for JumpRail {
                 div()
                     .id(ElementId::NamedInteger(self.id.clone(), letter as u64))
                     .w_full()
-                    .flex_1()
+                    .h(px(28.))
+                    .flex_shrink(1.)
+                    .min_h(px(12.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -459,7 +529,7 @@ impl RenderOnce for JumpRail {
             .w(RAIL)
             .flex_shrink_0()
             .items_center()
-            .justify_between()
+            .justify_center()
             .py_2()
             .children(letters)
     }

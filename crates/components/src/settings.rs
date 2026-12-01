@@ -263,7 +263,7 @@ impl RenderOnce for SliderRow {
         };
         let fill = self.fill || phone::is_compact(cx);
         let key = SharedString::from(format!("setting-slider-{}", self.state.entity_id()));
-        let inner = match skin::material() {
+        let inner = match skin::material() || phone::is_touch(cx) {
             true => ThinSlider::new(key.clone(), &self.state)
                 .filled(filled)
                 .disabled(self.locked)
@@ -412,14 +412,17 @@ pub fn order_row<L: Ordered + 'static>(
     let first = at == Some(0);
     let last = at.is_some_and(|at| at + 1 == order.len());
     let step = |delta: isize, glyph: &'static str, enabled: bool| {
-        Button::new(SharedString::from(format!("{prefix}-move-{name}-{delta}")))
-            .small()
-            .custom(style::quiet_button(style::slate_400(cx), cx))
-            .icon(icons::icon(glyph))
-            .disabled(!enabled)
-            .on_click(move |_, _, cx| {
-                LayoutModel::edit(cx, |layout| field(layout).step(name, delta))
-            })
+        phone::touch_height(
+            Button::new(SharedString::from(format!("{prefix}-move-{name}-{delta}")))
+                .small()
+                .custom(style::quiet_button(style::slate_400(cx), cx))
+                .icon(icons::icon(glyph))
+                .disabled(!enabled)
+                .on_click(move |_, _, cx| {
+                    LayoutModel::edit(cx, |layout| field(layout).step(name, delta))
+                }),
+            cx,
+        )
     };
     SettingRow::new(title).control(
         h_flex()
@@ -643,12 +646,14 @@ pub struct SettingRow {
     stacked: bool,
     saved: bool,
     control: Option<Control>,
+    key: Option<SharedString>,
 }
 
 impl SettingRow {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            key: None,
             description: None,
             locked: false,
             lock_cause: None,
@@ -696,12 +701,19 @@ impl SettingRow {
 
     /// Tie the row to a config key: locked, citing the layer, when one pins it; ticked once its write lands.
     pub fn bind(mut self, key: &str, cx: &App) -> Self {
+        self.key = Some(SharedString::from(key.to_string()));
         let (cause, saved) = cx
             .try_global::<Binding>()
             .map_or((None, false), |binding| (binding.0)(key, cx));
         self.locked = cause.is_some();
         self.lock_cause = cause;
         self.saved(saved)
+    }
+
+    /// The id its hover, lock and measure state hang on, for rows that share a title; `bind` sets it too.
+    pub fn key(mut self, key: impl Into<SharedString>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Put the control under the label instead of beside it, for a control that needs the width.
@@ -729,23 +741,26 @@ impl SettingRow {
 impl RenderOnce for SettingRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let compact = phone::is_compact(cx);
-        let (over, hovered) = motion::hovered(scoped("row-hover", &self.title), window, cx);
+        let id = self.key.clone().unwrap_or_else(|| self.title.clone());
+        let (over, hovered) = motion::hovered(scoped("row-hover", &id), window, cx);
         let marked = highlighted(cx).is_some_and(|held| held == self.title);
         let lift = if over { style::RAISED } else { 0. };
         let resting = match marked {
             true => style::accent(MARKED, cx),
             false => style::white(lift, cx),
         };
-        let surface = motion::color(scoped("row-bg", &self.title), resting, window, cx);
+        let surface = motion::color(scoped("row-bg", &id), resting, window, cx);
         let held = motion::amount(
-            scoped("row-lock", &self.title),
+            scoped("row-lock", &id),
             if self.locked { LOCKED_OPACITY } else { 1. },
             motion::FAST,
             window,
             cx,
         );
-        let narrow = measure::width(scoped("row-measure", &self.title), window, cx);
-        let stack = self.stacked || compact || narrow.below(style::to_px(rems(40.), window), cx);
+        let threshold = style::to_px(rems(40.), window);
+        let narrow = measure::width(scoped("row-measure", &id), window, cx);
+        let unmeasured = window.viewport_size().width < threshold;
+        let stack = self.stacked || compact || narrow.below_or(threshold, unmeasured, cx);
         let cause = self.locked.then(|| {
             self.lock_cause
                 .clone()
@@ -783,6 +798,7 @@ impl RenderOnce for SettingRow {
             .when_some(self.description, |column, description| {
                 column.child(
                     div()
+                        .max_w(rems(36.))
                         .map(|line| match compact {
                             true => line.text_size(phone::BODY),
                             false => line.text_xs(),
@@ -811,7 +827,7 @@ impl RenderOnce for SettingRow {
                     .child(control(locked))
             });
             return v_flex()
-                .id(scoped("row", &self.title))
+                .id(scoped("row", &id))
                 .relative()
                 .w_full()
                 .min_h(row_height())
@@ -848,7 +864,7 @@ impl RenderOnce for SettingRow {
                 )
         });
         h_flex()
-            .id(scoped("row", &self.title))
+            .id(scoped("row", &id))
             .relative()
             .w_full()
             .min_h(row_height())
@@ -869,6 +885,7 @@ impl RenderOnce for SettingRow {
 /// Why a row is locked, said under its text where a hover tooltip would never be found.
 pub(crate) fn lock_note(cause: SharedString, cx: &App) -> impl IntoElement + use<> {
     div()
+        .max_w(rems(36.))
         .text_xs()
         .text_color(style::slate_400(cx))
         .child(cause)
@@ -935,6 +952,7 @@ impl Toggle {
         &self,
         value: bool,
         label: SharedString,
+        compact: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement + use<> {
@@ -952,11 +970,13 @@ impl Toggle {
         let half = h_flex()
             .id(id)
             .flex_1()
-            .h_8()
+            .map(|half| match compact {
+                true => half.h_full().text_size(phone::BODY),
+                false => half.h_8().text_xs(),
+            })
             .items_center()
             .justify_center()
             .rounded(style::radius_lg())
-            .text_size(style::text_11())
             .font_weight(FontWeight::BOLD)
             .text_color(text)
             .child(label);
@@ -993,15 +1013,19 @@ impl RenderOnce for Toggle {
             window,
             cx,
         );
+        let compact = phone::is_compact(cx);
         let thumb = div()
             .absolute()
             .left(offset)
-            .h_8()
+            .map(|thumb| match compact {
+                true => thumb.top(px(2.)).bottom(px(2.)),
+                false => thumb.h_8(),
+            })
             .w(half - px(THUMB_INSET))
             .rounded(style::radius_lg())
             .bg(style::white(style::HOVER, cx));
-        let on = self.half(true, t("enabled"), window, cx);
-        let off = self.half(false, t("disabled"), window, cx);
+        let on = self.half(true, t("enabled"), compact, window, cx);
+        let off = self.half(false, t("disabled"), compact, window, cx);
         let handle = focus::handle(format!("toggle-focus:{}", self.id), window, cx);
         let ringed = focus::visible(handle.is_focused(window), cx) && !self.disabled;
         let (enabled, disabled) = (self.enabled, self.disabled);
@@ -1033,8 +1057,10 @@ impl RenderOnce for Toggle {
             .when_some(self.label, |switch, label| switch.aria_label(label))
             .relative()
             .w_48()
-            .h_10()
-            .p_1()
+            .map(|switch| match compact {
+                true => switch.h(phone::TOUCH_TARGET).p_0p5(),
+                false => switch.h_10().p_1(),
+            })
             .items_center()
             .rounded(style::radius_xl())
             .border_1()

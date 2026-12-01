@@ -437,37 +437,35 @@ impl RenderOnce for EditableCover {
             .child(picture);
         let tooltip = self.tooltip;
         let frame = match self.pick {
-            Some(pick) => {
-                let open = pick.clone();
-                focus::stop(frame, &focus, move |window, cx| open(window, cx))
-                    .cursor_pointer()
-                    .when_some(tooltip, |frame, tip| {
-                        let tipped = tip.clone();
-                        frame.aria_label(tip).tooltip(move |window, cx| {
-                            Tooltip::new(tipped.clone()).build(window, cx)
-                        })
-                    })
-                    .on_click(move |_, window, cx| pick(window, cx))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(radius)
-                            .bg(style::black(EDIT_SCRIM, cx))
-                            .opacity(veil)
-                            .child(
-                                icons::icon(icons::EDIT)
-                                    .size(EDIT_GLYPH)
-                                    .text_color(cx.theme().foreground),
-                            ),
-                    )
-            }
+            Some(pick) => focus::tab_stop(frame, &focus)
+                .cursor_pointer()
+                .when_some(tooltip, |frame, tip| {
+                    let tipped = tip.clone();
+                    frame
+                        .aria_label(tip)
+                        .tooltip(move |window, cx| Tooltip::new(tipped.clone()).build(window, cx))
+                })
+                .on_click(move |_, window, cx| pick(window, cx))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius)
+                        .bg(style::black(EDIT_SCRIM, cx))
+                        .opacity(veil)
+                        .child(
+                            icons::icon(icons::EDIT)
+                                .size(EDIT_GLYPH)
+                                .text_color(cx.theme().foreground),
+                        ),
+                ),
             None => frame,
         };
-        let reveal = focus::reveal(over || has_focus);
+        let within = focus.contains_focused(window, cx);
+        let reveal = focus::reveal(over || within);
         frame.when_some(
             self.remove.filter(|_| has_artwork),
             |frame, (tip, remove)| {

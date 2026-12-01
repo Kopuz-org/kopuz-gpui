@@ -130,15 +130,18 @@ impl Render for OfflineCache {
             .into_iter()
             .map(|bytes| (bytes, format::bytes(bytes)))
             .collect();
-        let clear = Button::new("offline-cache-clear")
-            .custom(style::tint_text_button(cx.theme().danger, cx))
-            .small()
-            .label(t("offline_cache_clear"))
-            .disabled(used_bytes.is_none_or(|used| used == 0))
-            .on_click(cx.listener({
-                let used = used.clone().unwrap_or_default();
-                move |this, _, window, cx| this.confirm_clear(used.clone(), window, cx)
-            }));
+        let clear = components::phone::touch_height(
+            Button::new("offline-cache-clear")
+                .custom(style::tint_text_button(cx.theme().danger, cx))
+                .small()
+                .label(t("offline_cache_clear"))
+                .disabled(used_bytes.is_none_or(|used| used == 0))
+                .on_click(cx.listener({
+                    let used = used.clone().unwrap_or_default();
+                    move |this, _, window, cx| this.confirm_clear(used.clone(), window, cx)
+                })),
+            cx,
+        );
         let unread = self.status.is_none() && self.failed.is_some();
         let failure = self
             .failed

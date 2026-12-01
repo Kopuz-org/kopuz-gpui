@@ -52,6 +52,14 @@ fn blocker(source: &SourceInfo, internet_down: bool) -> Option<Blocker> {
     }
 }
 
+/// The slow-connect wording: it names an address to check only when the source has one.
+fn slow_copy(address: bool) -> &'static str {
+    match address {
+        true => "onboarding_connect_slow",
+        false => "onboarding_connect_slow_no_address",
+    }
+}
+
 /// The bar's fill across the running jobs: their mean once each knows its total, else a sweep.
 fn share(fractions: &[Option<f32>]) -> Option<f32> {
     let known: Vec<f32> = fractions.iter().copied().collect::<Option<_>>()?;
@@ -83,7 +91,7 @@ impl FirstRun {
                     .gap_3()
                     .child(StatusLine::new(store::SourceStatus::Connecting))
                     .child(
-                        Callout::new(t("onboarding_connect_slow"))
+                        Callout::new(t(slow_copy(address)))
                             .id("first-run-connect-slow")
                             .tone(CalloutTone::Warning)
                             .icon(icons::WARNING),
@@ -150,13 +158,13 @@ impl FirstRun {
     }
 
     fn edit_url_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        Button::new("first-run-edit-url")
+        let button = Button::new("first-run-edit-url")
             .outline()
             .small()
             .label(t("edit_url"))
             .on_click(cx.listener(|this: &mut Self, _, window, cx| this.back(window, cx)))
-            .self_start()
-            .into_any_element()
+            .self_start();
+        components::phone::touch_height(button, cx).into_any_element()
     }
 
     fn blocker_line(&mut self, blocker: Blocker, cx: &mut Context<Self>) -> AnyElement {
@@ -210,6 +218,18 @@ impl FirstRun {
         let empty = outcome.ok && outcome.tracks == 0 && folders;
         let good = outcome.ok && !empty;
         let warning = cx.theme().warning;
+        let retry = Button::new("first-run-fill-retry")
+            .outline()
+            .small()
+            .label(t("retry"))
+            .on_click(cx.listener(|this: &mut Self, _, _, cx| this.refill(cx)))
+            .self_start();
+        let other_folder = Button::new("first-run-other-folder")
+            .outline()
+            .small()
+            .label(t("library_add_folder"))
+            .on_click(cx.listener(|this: &mut Self, _, window, cx| this.back(window, cx)))
+            .self_start();
         v_flex()
             .w_full()
             .gap_3()
@@ -235,28 +255,12 @@ impl FirstRun {
                             .tone(CalloutTone::Warning)
                             .icon(icons::WARNING),
                     )
-                    .child(
-                        Button::new("first-run-fill-retry")
-                            .outline()
-                            .small()
-                            .label(t("retry"))
-                            .on_click(cx.listener(|this: &mut Self, _, _, cx| this.refill(cx)))
-                            .self_start(),
-                    )
+                    .child(components::phone::touch_height(retry, cx))
             })
             .when(empty, |column| {
                 column
                     .child(crate::ui::hint(t("onboarding_probe_empty"), cx))
-                    .child(
-                        Button::new("first-run-other-folder")
-                            .outline()
-                            .small()
-                            .label(t("library_add_folder"))
-                            .on_click(
-                                cx.listener(|this: &mut Self, _, window, cx| this.back(window, cx)),
-                            )
-                            .self_start(),
-                    )
+                    .child(components::phone::touch_height(other_folder, cx))
             })
             .into_any_element()
     }
@@ -266,6 +270,7 @@ impl FirstRun {
         let Some(id) = self.added.as_ref().map(|added| added.id.clone()) else {
             return;
         };
+        self.watch_slow(cx);
         let call = Link::global(cx).call(move |api| async move { api.validate_source(id).await });
         cx.spawn(async move |_, cx| {
             let result = call.await;
@@ -337,6 +342,12 @@ mod tests {
             detail: Some("http://nas:4533".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_source_with_no_address_is_never_told_to_check_one() {
+        assert_eq!(slow_copy(true), "onboarding_connect_slow");
+        assert_eq!(slow_copy(false), "onboarding_connect_slow_no_address");
     }
 
     #[test]

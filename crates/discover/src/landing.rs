@@ -8,8 +8,8 @@ use api::{
 };
 use components::format::{t, text};
 use components::{
-    Carousel, EmptyState, GENRE_TILE_GAP, GenreCard, PageHeader, PlayState, SearchTrigger,
-    SectionHeading, Slot, Tile, TriggerSize, icons, motion, skeleton, style,
+    Carousel, EmptyState, GenreCard, PageHeader, PlayState, SearchTrigger, SectionHeading, Slot,
+    Tile, TriggerSize, icons, motion, skeleton, style,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, v_flex};
@@ -171,25 +171,29 @@ impl Landing {
     }
 
     /// "Browse genres": a card per genre the library's albums are filed under, once the albums are in.
-    fn genre_grid(&self, cx: &App) -> Option<AnyElement> {
-        let albums = self.albums.as_ref()?.read(cx);
-        albums.value()?;
+    fn genre_grid(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let ready = self
+            .albums
+            .as_ref()
+            .is_some_and(|albums| albums.read(cx).value().is_some());
+        if !ready {
+            return None;
+        }
         let body = match self.genres.is_empty() {
             true => div()
                 .text_sm()
-                .text_color(style::white(style::TEXT_MUTED, cx))
+                .text_color(style::ink(style::TEXT_MUTED, cx))
                 .child(t("no_genres_found"))
                 .into_any_element(),
-            false => div()
-                .flex()
-                .flex_wrap()
-                .gap(GENRE_TILE_GAP)
-                .children(
-                    self.genres
-                        .iter()
-                        .map(|(name, cover)| GenreCard::new(name.clone(), cover.clone())),
-                )
-                .into_any_element(),
+            false => components::genre_grid(
+                "discover-genres",
+                self.genres
+                    .iter()
+                    .map(|(name, cover)| GenreCard::new(name.clone(), cover.clone()))
+                    .collect(),
+                window,
+                cx,
+            ),
         };
         Some(
             v_flex()
@@ -472,6 +476,7 @@ impl Render for Landing {
                 )
                 .into_any_element(),
         };
+        let genres = self.genre_grid(window, cx);
         div()
             .id("discover")
             .size_full()
@@ -489,7 +494,7 @@ impl Render for Landing {
                     })
                     .child(self.header(cx))
                     .child(body)
-                    .children(self.genre_grid(cx)),
+                    .children(genres),
             )
     }
 }

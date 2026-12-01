@@ -440,7 +440,7 @@ impl Render for UrlDownload {
             })
             .children(results)
             .child(
-                h_flex().child(
+                h_flex().child(components::phone::touch_height(
                     Button::new("url-download-options")
                         .custom(style::quiet_button(style::slate_400(cx), cx))
                         .xsmall()
@@ -450,7 +450,8 @@ impl Render for UrlDownload {
                             this.show_options = !this.show_options;
                             cx.notify();
                         })),
-                ),
+                    cx,
+                )),
             )
             .when(self.show_options, |body| {
                 body.child(

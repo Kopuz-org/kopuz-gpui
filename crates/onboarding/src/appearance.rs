@@ -4,6 +4,7 @@ use components::format::t;
 use components::{Lockable as _, Segment, Segmented, SettingRow};
 use config::{BackgroundKey, SettingKey, SettingsEdit};
 use gpui_kit::component::v_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled};
 use store::{ConfigModel, SetupModel};
 
@@ -80,7 +81,9 @@ impl FirstRun {
                             .locked(pinned),
                     ),
             )
-            .child(crate::layout::card(cx))
+            .when(!components::phone::is_compact(cx), |column| {
+                column.child(crate::layout::card(cx))
+            })
             .into_any_element()
     }
 }

@@ -42,6 +42,9 @@ const PANEL_WIDTH: Pixels = px(620.);
 const ROW: Pixels = px(40.);
 /// How many rows the list shows before it scrolls.
 const SHOWN: usize = 11;
+const SHOWN_MAX: usize = 20;
+/// The share of the room the list may fill before it scrolls.
+const SHOWN_SHARE: f32 = 0.6;
 /// Where the panel's top edge sits, as a share of the window: fixed, so the input never moves.
 const TOP: f32 = 0.15;
 /// What the panel leaves under itself at its tallest, as a share of the window.
@@ -113,6 +116,8 @@ enum Act {
     },
     /// Put a remembered query back in the box.
     Recall(SharedString),
+    /// Ask the daemon for the tracks again after a failed search.
+    Retry,
     /// Hand the query to Discover, which shows every match rather than the best few.
     Browse(SharedString),
     /// One of a plugin's actions, run on what the palette was opened for.
@@ -140,6 +145,8 @@ struct Item {
 enum Line {
     Head(SharedString),
     Row(usize),
+    /// Tracks are still being asked for; drawn as a spinner row under their heading.
+    Busy,
 }
 
 type Answer = Pin<Box<dyn Future<Output = Result<SearchResults, ApiError>> + Send>>;
@@ -472,6 +479,12 @@ impl Palette {
             self.typed(cx);
             return;
         }
+        if let Act::Retry = act {
+            if let Some(tracks) = self.tracks.clone() {
+                tracks.update(cx, |query, cx| query.refresh(cx));
+            }
+            return;
+        }
         self.remember_search(cx);
         match act {
             Act::Run { id, target } => {
@@ -523,7 +536,7 @@ impl Palette {
                 Chrome::global(cx).update(cx, |chrome, cx| chrome.set_search(query, cx));
                 Navigator::global(cx).update(cx, |navigator, cx| navigator.go(Route::Discover, cx));
             }
-            Act::Recall(_) => {}
+            Act::Recall(_) | Act::Retry => {}
         }
     }
 
@@ -598,7 +611,7 @@ impl Palette {
         self.keys.clear();
         if let Some(target) = self.drill.clone() {
             let found = self.command_items(&target, cx);
-            section(&mut lines, &mut items, target.label(), found);
+            section(&mut lines, &mut items, target.label(), found, false);
         } else {
             let playing = self.now_playing(cx);
             let leads = store::layout(cx).palette.current_track_first;
@@ -608,7 +621,12 @@ impl Palette {
                 playing.is_some() && leads,
             );
             for part in parts {
-                let found = self.part_items(part, playing.as_ref(), cx);
+                let mut found = self.part_items(part, playing.as_ref(), cx);
+                let retry = (part == Part::Tracks)
+                    .then(|| self.retry_item(cx))
+                    .flatten();
+                let busy = part == Part::Tracks && retry.is_none() && self.searching(cx);
+                found.extend(retry);
                 let title = match (part, playing.as_ref()) {
                     // The block names the track once, so its rows do not each repeat it.
                     (Part::CurrentTrack, Some(target)) => t_with(
@@ -617,10 +635,16 @@ impl Palette {
                     ),
                     _ => t(part.label()),
                 };
-                section(&mut lines, &mut items, title, found);
+                section(&mut lines, &mut items, title, found, busy);
             }
             // Last, because enter belongs to the best hit: the way out of the best few and into all of them.
-            section(&mut lines, &mut items, t("discover"), self.browse_item());
+            section(
+                &mut lines,
+                &mut items,
+                t("discover"),
+                self.browse_item(),
+                false,
+            );
         }
         let held = self
             .moved
@@ -753,6 +777,34 @@ impl Palette {
             target: None,
             faded: false,
         }
+    }
+
+    /// Whether the track search is out for the text now in the box.
+    fn searching(&self, cx: &gpui_kit::App) -> bool {
+        self.drill.is_none()
+            && self.mode == Mode::Everything
+            && !self.query.is_empty()
+            && (self.answered != self.asked
+                || self
+                    .tracks
+                    .as_ref()
+                    .is_some_and(|tracks| tracks.read(cx).is_loading()))
+    }
+
+    /// The row a failed track search leaves under Tracks, which Enter retries.
+    fn retry_item(&self, cx: &gpui_kit::App) -> Option<Item> {
+        let failed = !self.query.is_empty() && self.tracks.as_ref()?.read(cx).error().is_some();
+        failed.then(|| Item {
+            key: SharedString::new_static("retry:tracks"),
+            danger: false,
+            title: t("palette_search_failed"),
+            subtitle: Some(t("retry")),
+            icon: icons::WARNING,
+            hint: None,
+            act: Act::Retry,
+            target: None,
+            faded: false,
+        })
     }
 
     /// The row that hands the query on to Discover; a blank box has nothing to hand over.
@@ -1091,8 +1143,14 @@ fn suggested_item(item: &CatalogItem, cx: &gpui_kit::App) -> Option<Item> {
 }
 
 /// Add one block under its heading; a block that matched nothing is not drawn at all.
-fn section(lines: &mut Vec<Line>, items: &mut Vec<Item>, title: SharedString, found: Vec<Item>) {
-    if found.is_empty() {
+fn section(
+    lines: &mut Vec<Line>,
+    items: &mut Vec<Item>,
+    title: SharedString,
+    found: Vec<Item>,
+    busy: bool,
+) {
+    if found.is_empty() && !busy {
         return;
     }
     lines.push(Line::Head(title));
@@ -1100,15 +1158,19 @@ fn section(lines: &mut Vec<Line>, items: &mut Vec<Item>, title: SharedString, fo
         lines.push(Line::Row(items.len()));
         items.push(item);
     }
+    if busy {
+        lines.push(Line::Busy);
+    }
 }
 
 /// A `uniform_list` needs a definite height: the rows it has, capped by the panel and the window.
 fn list_height(count: usize, row: Pixels, room: Pixels) -> Pixels {
+    let shown = (((room * SHOWN_SHARE) / row).floor() as usize).clamp(SHOWN, SHOWN_MAX);
     let wanted = row * count as f32;
-    let capped = if wanted < row * SHOWN as f32 {
+    let capped = if wanted < row * shown as f32 {
         wanted
     } else {
-        row * SHOWN as f32
+        row * shown as f32
     };
     let floor = row * 4.;
     if room < floor {
@@ -1191,22 +1253,7 @@ impl Palette {
             )
     }
 
-    fn empty(&self, cx: &gpui_kit::App) -> AnyElement {
-        let failed = self
-            .tracks
-            .as_ref()
-            .filter(|tracks| !self.query.is_empty() && tracks.read(cx).error().is_some());
-        if let Some(tracks) = failed {
-            let tracks = tracks.clone();
-            return EmptyState::failed(t("palette_search_failed"), move |_, _, cx| {
-                tracks.update(cx, |query, cx| query.refresh(cx))
-            })
-            .compact()
-            .into_any_element();
-        }
-        if self.drill.is_none() && self.mode == Mode::Everything && self.answered != self.asked {
-            return Loading::new().compact().into_any_element();
-        }
+    fn empty(&self) -> AnyElement {
         EmptyState::new(match self.query.is_empty() {
             true => t("palette_empty"),
             false => t_with("no_results_found", &[("query", self.query.clone().into())]),
@@ -1314,7 +1361,7 @@ impl Render for Palette {
                                 ),
                             ),
                     )
-                    .when(count == 0, |panel| panel.child(self.empty(cx)))
+                    .when(count == 0, |panel| panel.child(self.empty()))
                     .when(count > 0, |panel| {
                         panel.child(
                             div()
@@ -1341,6 +1388,13 @@ impl Render for Palette {
                                                         Line::Row(index) => {
                                                             this.row(*index, cx).into_any_element()
                                                         }
+                                                        Line::Busy => h_flex()
+                                                            .h(row_height(cx))
+                                                            .w_full()
+                                                            .px_5()
+                                                            .items_center()
+                                                            .child(Loading::new().compact())
+                                                            .into_any_element(),
                                                     })
                                                     .collect()
                                             },
@@ -1383,5 +1437,22 @@ mod tests {
     #[test]
     fn nothing_held_offers_nothing() {
         assert!(Suggested::default().for_query("portishead").is_empty());
+    }
+
+    #[test]
+    fn the_list_grows_with_the_room_but_never_under_its_floor() {
+        assert_eq!(list_height(30, px(40.), px(744.)), px(440.));
+        assert_eq!(list_height(30, px(40.), px(1390.)), px(800.));
+        assert_eq!(list_height(3, px(40.), px(1390.)), px(120.));
+    }
+
+    #[test]
+    fn a_search_still_out_draws_a_spinner_row_under_its_heading() {
+        let (mut lines, mut items) = (Vec::new(), Vec::new());
+        section(&mut lines, &mut items, "Tracks".into(), Vec::new(), true);
+        assert!(matches!(lines.as_slice(), [Line::Head(_), Line::Busy]));
+        let (mut lines, mut items) = (Vec::new(), Vec::new());
+        section(&mut lines, &mut items, "Tracks".into(), Vec::new(), false);
+        assert!(lines.is_empty());
     }
 }

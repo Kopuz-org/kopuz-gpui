@@ -163,6 +163,48 @@ pub fn standard(album: bool) -> Layout {
         .collect()
 }
 
+/// Below this a table drops its columns for the two-line row.
+pub const STACK_BELOW: Pixels = px(520.);
+
+/// Optional columns, the first shed first when the table runs out of room.
+pub const SHED: &[&str] = &[
+    "genre",
+    "format",
+    "sample_rate",
+    "bit_depth",
+    "bitrate",
+    "plays",
+    "rating",
+    "album",
+    "artist",
+];
+
+/// The least a row of `columns` takes: their floors, the index and menu cells, the gaps and `px-2`.
+pub fn needed(columns: &[Shown], rem: Pixels) -> Pixels {
+    let rows = crate::skin::arrangement().rows;
+    let floors: f32 = columns
+        .iter()
+        .map(|shown| shown.width.unwrap_or(shown.spec.base))
+        .sum();
+    let gaps = rem * (rows.gap.0 * (columns.len() + 1) as f32);
+    px(floors) + index() + MENU + px(16.) + gaps
+}
+
+/// `layout` cut to `available`: saved widths dropped when they overflow, then optional columns shed.
+pub fn fit(layout: &Layout, available: Pixels, rem: Pixels) -> Layout {
+    let mut columns: Vec<Shown> = layout.to_vec();
+    if needed(&columns, rem) > available {
+        columns.iter_mut().for_each(|shown| shown.width = None);
+    }
+    for id in SHED {
+        if needed(&columns, rem) <= available {
+            break;
+        }
+        columns.retain(|shown| shown.spec.id != *id);
+    }
+    columns.into()
+}
+
 /// The frame a row and a header share: `items-center px-2` with the skin's column gap and row padding.
 pub fn frame() -> Div {
     let rows = crate::skin::arrangement().rows;
@@ -270,6 +312,49 @@ mod tests {
             ["title", "artist", "album", "duration"]
         );
         assert_eq!(ids(standard(false)), ["title", "artist", "duration"]);
+    }
+
+    fn ids(layout: &Layout) -> Vec<&'static str> {
+        layout.iter().map(|shown| shown.spec.id).collect()
+    }
+
+    #[test]
+    fn a_narrow_table_sheds_album_then_artist_and_keeps_title_and_duration() {
+        let tight = fit(&standard(true), px(436.), px(16.));
+        assert_eq!(ids(&tight), ["title", "duration"]);
+        let medium = fit(&standard(true), px(600.), px(16.));
+        assert_eq!(ids(&medium), ["title", "artist", "duration"]);
+        let roomier = fit(&standard(true), px(800.), px(16.));
+        assert_eq!(ids(&roomier), ["title", "artist", "album", "duration"]);
+    }
+
+    #[test]
+    fn a_saved_width_that_overflows_is_dropped() {
+        let layout: Layout = standard(true)
+            .iter()
+            .map(|shown| match shown.spec.id {
+                "title" => Shown {
+                    spec: shown.spec,
+                    width: Some(600.),
+                },
+                _ => *shown,
+            })
+            .collect();
+        let fitted = fit(&layout, px(700.), px(16.));
+        assert!(fitted.iter().all(|shown| shown.width.is_none()));
+    }
+
+    #[test]
+    fn a_roomy_table_keeps_its_saved_widths() {
+        let layout: Layout = standard(false)
+            .iter()
+            .map(|shown| Shown {
+                spec: shown.spec,
+                width: Some(shown.spec.base),
+            })
+            .collect();
+        let fitted = fit(&layout, px(4000.), px(16.));
+        assert_eq!(fitted.as_ref(), layout.as_ref());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use components::{Badge, BadgeTone, Chip, ChipSize, ChipTone, Heading, SectionHea
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, div, rems,
 };
 use store::{Navigator, Route};
 
@@ -60,7 +60,7 @@ impl ArtistDetail {
         let text = info.biography.clone().unwrap_or_default();
         let long = overflows_clamp(&text);
         let open = self.about_open;
-        let ink = style::white(style::TEXT_SECONDARY, cx);
+        let ink = style::ink(style::TEXT_SECONDARY, cx);
 
         let toggle = long.then(|| {
             let label = match open {
@@ -91,6 +91,7 @@ impl ArtistDetail {
             .child(
                 div()
                     .w_full()
+                    .max_w(rems(48.))
                     .text_sm()
                     .text_color(ink)
                     .when(!open, |text| text.line_clamp(CLAMPED_LINES))
