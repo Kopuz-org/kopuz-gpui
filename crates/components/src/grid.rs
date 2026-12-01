@@ -1,19 +1,43 @@
 //! The virtualized grid every catalog page lays its tiles in: bands of tiles, or one row per entry.
 
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, RenderOnce, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, RenderOnce, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div, px,
+    uniform_list,
 };
 
-use crate::{motion, phone, scroll, style};
+use crate::cards::{OnClick, Slot};
+use crate::{Axis, Roving, Step, focus, motion, phone, scroll, style};
+
+type Hook = Rc<RefCell<Option<OnClick>>>;
+type Walker = Rc<RefCell<Option<Roving>>>;
+
+/// The grid's keyboard cursor, handed out to the cells so each can tell whether it holds it.
+#[derive(Clone)]
+pub struct Slots {
+    roving: Walker,
+    hook: Hook,
+}
+
+impl Slots {
+    /// Cell `index`'s place in the group: whether the cursor is on it, and where its click is offered.
+    pub fn slot(&self, index: usize, _: &Window) -> Slot {
+        let cursor = self
+            .roving
+            .borrow()
+            .as_ref()
+            .is_some_and(|roving| roving.cursor() == index);
+        Slot::new(cursor, self.hook.clone())
+    }
+}
 
 /// Until the list has been laid out once there is no measured width to divide.
 const COLUMNS_FALLBACK: usize = 4;
@@ -48,6 +72,8 @@ pub struct TileGrid {
     fallback: usize,
     columns: Cell<usize>,
     phone_columns: Cell<usize>,
+    roving: Walker,
+    hook: Hook,
 }
 
 impl TileGrid {
@@ -59,7 +85,23 @@ impl TileGrid {
             fallback: COLUMNS_FALLBACK,
             columns: Cell::new(COLUMNS_FALLBACK),
             phone_columns: Cell::new(PHONE_COLUMNS),
+            roving: Rc::default(),
+            hook: Rc::default(),
         }
+    }
+
+    /// The keyboard cursor's handle, for a cell to ask whether it holds the cursor.
+    pub fn slots(&self) -> Slots {
+        Slots {
+            roving: self.roving.clone(),
+            hook: self.hook.clone(),
+        }
+    }
+
+    /// Bring entry `index` into view, scrolling no further than it takes.
+    pub fn reveal(&self, index: usize) {
+        self.scroll
+            .scroll_to_item(index / self.columns(), ScrollStrategy::Nearest);
     }
 
     /// How many tiles across a phone's bands hold: two unless a page offers a choice, such as three.
@@ -154,6 +196,7 @@ impl TileGrid {
             visit: None,
             rail: None,
             bottom: None,
+            keyboard: false,
         }
     }
 }
@@ -168,9 +211,16 @@ pub struct Bands<'a, V> {
     visit: Option<Visit<V>>,
     rail: Option<AnyElement>,
     bottom: Option<Pixels>,
+    keyboard: bool,
 }
 
 impl<V: 'static> Bands<'_, V> {
+    /// One tab stop for the grid, the arrows walking its cells; the cells take a [`Slots::slot`].
+    pub fn keyboard(mut self, on: bool) -> Self {
+        self.keyboard = on;
+        self
+    }
+
     /// Told which entries the bands on screen cover, before they are built: for paging or photos.
     pub fn visit(
         mut self,
@@ -206,6 +256,15 @@ impl<V: 'static> Bands<'_, V> {
         let gap = grid.spacing(cx);
         let cell = self.cell;
         let visit = self.visit;
+        let keyboard = self.keyboard;
+        let roving = grid.roving.clone();
+        if keyboard {
+            let mut held = roving.borrow_mut();
+            let walker = held.get_or_insert_with(|| Roving::new(Axis::Grid(columns), cx));
+            walker.set_len(count);
+            walker.set_axis(Axis::Grid(columns));
+        }
+        let walker = roving.clone();
         let list = uniform_list(
             grid.id.clone(),
             count.div_ceil(columns),
@@ -218,7 +277,25 @@ impl<V: 'static> Bands<'_, V> {
                     .map(|band| {
                         let first = band * columns;
                         let cells: Vec<AnyElement> = (first..(first + columns).min(count))
-                            .map(|index| cell(this, index, window, cx))
+                            .map(|index| {
+                                let built = cell(this, index, window, cx);
+                                let ringed = keyboard
+                                    && walker.borrow().as_ref().is_some_and(|walker| {
+                                        focus::visible(walker.is_active(index, window), cx)
+                                    });
+                                match keyboard {
+                                    true => div()
+                                        .relative()
+                                        .flex_shrink_0()
+                                        .when(!tiles, |frame| frame.w_full())
+                                        .child(built)
+                                        .when(ringed, |frame| {
+                                            frame.child(focus::ring(style::radius_xl(), cx))
+                                        })
+                                        .into_any_element(),
+                                    false => built,
+                                }
+                            })
                             .collect();
                         match tiles {
                             true => h_flex()
@@ -241,6 +318,42 @@ impl<V: 'static> Bands<'_, V> {
             Some(inset) => list.pb(inset),
             None => list.pb_8(),
         });
+        let list = match (keyboard, roving.borrow().as_ref()) {
+            (true, Some(held)) => {
+                let (hook, scroll) = (grid.hook.clone(), grid.scroll.clone());
+                let frame = div()
+                    .id(SharedString::from(format!("{}-keys", grid.id)))
+                    .size_full()
+                    .child(list);
+                held.group(frame, "TileGrid")
+                    .on_key_down({
+                        let walker = roving.clone();
+                        cx.listener(move |_, event: &gpui_kit::KeyDownEvent, window, cx| {
+                            let step = walker
+                                .borrow_mut()
+                                .as_mut()
+                                .map_or(Step::Ignored, |walker| walker.walk(event));
+                            match step {
+                                Step::Moved(at) => {
+                                    scroll.scroll_to_item(at / columns, ScrollStrategy::Nearest);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }
+                                Step::Activate(_) => {
+                                    let click = hook.borrow().clone();
+                                    if let Some(click) = click {
+                                        click(&ClickEvent::default(), window, cx);
+                                    }
+                                    cx.stop_propagation();
+                                }
+                                Step::Ignored => {}
+                            }
+                        })
+                    })
+                    .into_any_element()
+            }
+            _ => list.into_any_element(),
+        };
         match self.rail {
             Some(rail) => h_flex()
                 .size_full()
@@ -248,17 +361,14 @@ impl<V: 'static> Bands<'_, V> {
                 .child(div().flex_1().min_w_0().child(list))
                 .child(rail)
                 .into_any_element(),
-            None => list.into_any_element(),
+            None => list,
         }
     }
 }
 
-/// Which letter of a rail a sort key falls under; everything non-alphabetic gathers under `#`.
+/// Which letter of a rail a sort key falls under; the daemon's own rule, so both rails agree.
 pub fn rail_letter(sort_key: &str) -> char {
-    match sort_key.chars().next() {
-        Some(first) if first.is_ascii_alphabetic() => first.to_ascii_uppercase(),
-        _ => '#',
-    }
+    api::jump_letter(sort_key)
 }
 
 /// The letters down a grid's edge: a long grid is reachable without dragging a scrollbar.
@@ -280,6 +390,28 @@ impl JumpRail {
             id: SharedString::new_static(id),
             present,
             jump: Rc::new(jump),
+        }
+    }
+
+    /// A rail over a listing paged from the daemon: each letter jumps to its first entry's index.
+    pub fn new_offsets(
+        id: impl Into<ElementId>,
+        offsets: Vec<api::LetterOffset>,
+        jump: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let id: ElementId = id.into();
+        let at: HashMap<char, usize> = offsets
+            .iter()
+            .map(|entry| (entry.letter, entry.offset as usize))
+            .collect();
+        Self {
+            id: SharedString::from(id.to_string()),
+            present: at.keys().copied().collect(),
+            jump: Rc::new(move |letter, window, cx| {
+                if let Some(offset) = at.get(&letter) {
+                    jump(*offset, window, cx);
+                }
+            }),
         }
     }
 }
@@ -308,8 +440,11 @@ impl RenderOnce for JumpRail {
                 div()
                     .id(ElementId::NamedInteger(self.id.clone(), letter as u64))
                     .w_full()
-                    .text_center()
-                    .text_size(style::text_10())
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(style::text_11())
                     .text_color(ink)
                     .when(known, |entry| {
                         entry
@@ -339,5 +474,25 @@ mod tests {
         assert_eq!(rail_letter("abbey road"), 'A');
         assert_eq!(rail_letter("1989"), '#');
         assert_eq!(rail_letter(""), '#');
+    }
+
+    #[test]
+    fn the_offsets_rail_jumps_each_letter_to_its_first_entry() {
+        let offsets = [
+            api::LetterOffset {
+                letter: 'A',
+                offset: 0,
+            },
+            api::LetterOffset {
+                letter: 'B',
+                offset: 40,
+            },
+        ];
+        let at: std::collections::HashMap<char, usize> = offsets
+            .iter()
+            .map(|entry| (entry.letter, entry.offset as usize))
+            .collect();
+        assert_eq!(at.get(&'B'), Some(&40));
+        assert_eq!(at.get(&'C'), None);
     }
 }

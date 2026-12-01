@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -12,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::format::t;
-use crate::{SectionHeading, focus, icons, logo, motion, style};
+use crate::{SectionHeading, focus, icons, logo, measure, motion, style};
 
 /// Lucide paths this flow needs that `icons` has no name for yet.
 const ARROW_LEFT: &str = "icons/arrow-left.svg";
@@ -59,56 +60,74 @@ impl RenderOnce for Stepper {
             window,
             cx,
         );
+        let rail = measure::width("stepper-rail", window, cx);
+        let narrow = rail.below(style::to_px(rems(36.), window), cx);
         // The counter sits under the line, so a long rail keeps the whole width for its labels.
         v_flex()
+            .relative()
             .w_full()
             .gap_3()
-            .child(h_flex().w_full().justify_between().items_center().children(
-                self.labels.into_iter().enumerate().map(|(index, label)| {
-                    let (done, here) = (index < current, index == current);
-                    let color = if here {
-                        cx.theme().primary
-                    } else if done {
-                        style::white(style::TEXT_SECONDARY, cx)
-                    } else {
-                        style::white(style::TEXT_DIM, cx)
-                    };
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size_5()
-                                .rounded_full()
-                                .bg(if here {
-                                    style::accent(BADGE_BG, cx)
-                                } else {
-                                    style::white(style::RAISED, cx)
-                                })
-                                .text_size(style::text_10())
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(color)
-                                .child(match done {
-                                    true => icons::icon(icons::CHECK)
-                                        .size(px(10.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .when(!narrow, |rail| rail.flex_wrap().gap_y_2())
+                    .children(self.labels.into_iter().enumerate().map(|(index, label)| {
+                        let (done, here) = (index < current, index == current);
+                        let color = if here {
+                            cx.theme().primary
+                        } else if done {
+                            style::white(style::TEXT_SECONDARY, cx)
+                        } else {
+                            style::slate_500(cx)
+                        };
+                        let named = !narrow || here;
+                        let tip = label.clone();
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id(motion::row_id("stepper-badge", index))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size_6()
+                                    .rounded_full()
+                                    .bg(if here {
+                                        style::accent(BADGE_BG, cx)
+                                    } else {
+                                        style::white(style::RAISED, cx)
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(color)
+                                    .when(!named, |badge| {
+                                        badge.tooltip(move |window, cx| {
+                                            Tooltip::new(tip.clone()).build(window, cx)
+                                        })
+                                    })
+                                    .child(match done {
+                                        true => icons::icon(icons::CHECK)
+                                            .size(px(12.))
+                                            .text_color(color)
+                                            .into_any_element(),
+                                        false => SharedString::from((index + 1).to_string())
+                                            .into_any_element(),
+                                    }),
+                            )
+                            .when(named, |step| {
+                                step.child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(color)
-                                        .into_any_element(),
-                                    false => SharedString::from((index + 1).to_string())
-                                        .into_any_element(),
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(color)
-                                .child(label),
-                        )
-                }),
-            ))
+                                        .child(label),
+                                )
+                            })
+                    })),
+            )
             .child(
                 div()
                     .w_full()
@@ -134,6 +153,7 @@ impl RenderOnce for Stepper {
                         )),
                 ),
             )
+            .child(rail.probe())
     }
 }
 

@@ -277,6 +277,7 @@ impl RenderOnce for PlayPauseButton {
             })
             .shape(shape)
             .lit(!fill && !soft)
+            .mark(false)
             .when(!fill && !soft, |button| {
                 button.accent(cx.theme().foreground)
             })
@@ -349,7 +350,8 @@ impl RenderOnce for RepeatButton {
                 IconButton::new(self.id, icons::REPEAT)
                     .size(self.size)
                     .glyph(self.glyph)
-                    .lit(repeating)
+                    .toggled(repeating)
+                    .mark(self.mode != LoopMode::Track)
                     .accent(accent)
                     .tooltip(tip)
                     .when_some(click, |button, click| {
@@ -529,7 +531,7 @@ impl RenderOnce for Transport {
                 IconButton::new(key("shuffle"), icons::SHUFFLE)
                     .size(metrics.side)
                     .glyph(metrics.side_glyph)
-                    .lit(on)
+                    .toggled(on)
                     .accent(accent)
                     .tooltip(t(if on { "shuffle_on" } else { "shuffle_off" }))
                     .on_click(press(self.on_shuffle))

@@ -97,6 +97,7 @@ impl Route {
         // Every filter set is the same view: keying on the encoding would rebuild it per chip.
         match self {
             Route::Library | Route::LibraryView(_) => "Library".to_string(),
+            Route::Settings { .. } => "Settings".into(),
             other => format!("{other:?}"),
         }
     }

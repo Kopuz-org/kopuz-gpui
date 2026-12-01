@@ -12,7 +12,7 @@ use gpui_kit::{
     AnyView, App, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px,
 };
 
-use crate::format::t;
+use crate::format::{t, t_with};
 
 /// Ask for a rename through whichever feature registered the prompt.
 pub fn open_rename(
@@ -52,6 +52,18 @@ impl ConfirmKind {
             ConfirmKind::Reset => t("reset_home"),
         }
     }
+}
+
+/// What a track delete says it will do: the file or just the library entry, one track by name or a count.
+pub fn delete_tracks_body(name: &SharedString, count: usize, from_disk: bool) -> SharedString {
+    let key = match from_disk {
+        true => "delete_tracks_disk_body",
+        false => "delete_tracks_library_body",
+    };
+    t_with(
+        key,
+        &[("count", count.into()), ("name", name.as_str().into())],
+    )
 }
 
 /// Ask before something that cannot be taken back; `go` runs only when the answer is yes.
@@ -176,6 +188,8 @@ pub struct FormDialog {
     closable: Read<bool>,
     footer: FormFooter,
     submit: Option<Submit>,
+    dirty: Read<bool>,
+    busy: Read<bool>,
 }
 
 impl FormDialog {
@@ -187,7 +201,21 @@ impl FormDialog {
             closable: Rc::new(|_| false),
             footer: FormFooter::Empty,
             submit: None,
+            dirty: Rc::new(|_| false),
+            busy: Rc::new(|_| false),
         }
+    }
+
+    /// Whether the form holds unsaved edits; closing it then asks before throwing them away.
+    pub fn dirty_with(mut self, dirty: impl Fn(&App) -> bool + 'static) -> Self {
+        self.dirty = Rc::new(dirty);
+        self
+    }
+
+    /// Whether the form is mid-save; it cannot be closed until the work lands.
+    pub fn busy_with(mut self, busy: impl Fn(&App) -> bool + 'static) -> Self {
+        self.busy = Rc::new(busy);
+        self
     }
 
     /// A title read each frame, for a dialog whose title follows its body's state.
@@ -231,10 +259,31 @@ impl FormDialog {
             closable,
             footer,
             submit,
+            dirty,
+            busy,
         } = self;
         window.open_dialog(cx, move |dialog, window, cx| {
+            let (dirty, busy_now) = (dirty.clone(), busy.clone());
             let dialog = dialog
                 .title(title(cx))
+                .close_button(!busy(cx))
+                .on_cancel(move |_, window, cx| {
+                    if busy_now(cx) {
+                        return false;
+                    }
+                    if dirty(cx) {
+                        confirm(
+                            ConfirmKind::Discard,
+                            t("form_discard_title"),
+                            t("form_discard_body"),
+                            |window, cx| window.close_dialog(cx),
+                            window,
+                            cx,
+                        );
+                        return false;
+                    }
+                    true
+                })
                 .w(size.width())
                 .when(crate::phone::is_compact(cx), |dialog| {
                     let room = (window.viewport_size().width - px(32.)).max(px(0.));

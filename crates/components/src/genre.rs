@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use store::{Navigator, Route};
 
-use crate::{Cover, Scrim, motion, phone, style};
+use crate::{Cover, Scrim, focus, motion, phone, style};
 
 /// One genre tile, wide enough for a name and a cover behind it.
 pub const GENRE_TILE: Pixels = px(240.);
@@ -43,14 +43,24 @@ impl RenderOnce for GenreCard {
         let route = Route::Genre(self.name.clone());
         profile::elements::built();
         let (hovered, pointer) = motion::hovered(motion::channel(&key, HOVER), window, cx);
+        let focus = focus::handle(format!("genre-focus:{}", self.name), window, cx);
+        let focused = focus.is_focused(window);
         let radius = style::to_px(style::radius_xl(), window);
         let wash = motion::color(
             motion::channel(&key, WASH),
-            style::white(if hovered { style::HOVER } else { style::RAISED }, cx),
+            style::white(
+                if hovered || focused {
+                    style::HOVER
+                } else {
+                    style::RAISED
+                },
+                cx,
+            ),
             window,
             cx,
         );
-        div()
+        let open = route.clone();
+        let card = div()
             .id(key.clone())
             .relative()
             .overflow_hidden()
@@ -92,5 +102,11 @@ impl RenderOnce for GenreCard {
                     .font_weight(FontWeight::BOLD)
                     .child(self.name),
             )
+            .when(focus::visible(focused, cx), |card| {
+                card.child(focus::ring(style::radius_xl(), cx))
+            });
+        focus::stop(card, &focus, move |_, cx| {
+            Navigator::navigate(open.clone(), cx)
+        })
     }
 }

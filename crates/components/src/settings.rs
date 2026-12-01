@@ -5,19 +5,20 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, FontWeight, Global, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, Rems, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled, Window, div, px, rems,
+    IntoElement, KeyDownEvent, ParentElement, Rems, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, Toggled, Window, div, px, rems,
 };
 use store::layout::Ordered;
 use store::{Layout, LayoutModel, SettingsFilter};
 
 use crate::format::t;
-use crate::{ThinSlider, icons, motion, phone, skin, style};
+use crate::icon_button::{IconButton, IconTone};
+use crate::thin_slider::{self, KeyStep};
+use crate::{ThinSlider, focus, icons, measure, motion, phone, skin, style};
 
 /// Mark one row by its title; the next jump, or typing in the filter, replaces it.
 pub fn set_highlight(title: Option<SharedString>, cx: &mut App) {
@@ -200,6 +201,8 @@ pub struct SliderRow {
     readout: Option<Rc<dyn Fn(f32) -> SharedString>>,
     locked: bool,
     fill: bool,
+    label: Option<SharedString>,
+    steppers: bool,
 }
 
 impl SliderRow {
@@ -209,7 +212,21 @@ impl SliderRow {
             readout: None,
             locked: false,
             fill: false,
+            label: None,
+            steppers: true,
         }
+    }
+
+    /// The name a screen reader announces for the slider.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// The `−`/`+` buttons either side of the track; on by default.
+    pub fn steppers(mut self, on: bool) -> Self {
+        self.steppers = on;
+        self
     }
 
     /// How the slider's current value reads beside it.
@@ -233,8 +250,8 @@ impl Lockable for SliderRow {
 }
 
 impl RenderOnce for SliderRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (value, filled) = {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (value, filled, min, max) = {
             let state = self.state.read(cx);
             let value = state.value().end();
             let span = state.max_value() - state.min_value();
@@ -242,9 +259,48 @@ impl RenderOnce for SliderRow {
                 true => (value - state.min_value()) / span,
                 false => 0.,
             };
-            (value, filled)
+            (value, filled, state.min_value(), state.max_value())
         };
         let fill = self.fill || phone::is_compact(cx);
+        let key = SharedString::from(format!("setting-slider-{}", self.state.entity_id()));
+        let inner = match skin::material() {
+            true => ThinSlider::new(key.clone(), &self.state)
+                .filled(filled)
+                .disabled(self.locked)
+                .focusable(false)
+                .into_any_element(),
+            false => Slider::new(&self.state)
+                .disabled(self.locked)
+                .into_any_element(),
+        };
+        let track = thin_slider::focusable(
+            div()
+                .id(key.clone())
+                .map(|track| match fill {
+                    true => track.flex_1(),
+                    false => track.w(slider_width()),
+                })
+                .child(inner),
+            &key,
+            &self.state,
+            self.label.clone(),
+            self.locked,
+            window,
+            cx,
+        );
+        let stepper =
+            |name: &str, glyph: &'static str, tip: &'static str, delta: f32, off: bool| {
+                let state = self.state.clone();
+                IconButton::new(SharedString::from(format!("{key}-{name}")), glyph)
+                    .size(style::chrome().tool_button)
+                    .glyph(px(14.))
+                    .tone(IconTone::Quiet)
+                    .tooltip(t(tip))
+                    .disabled(self.locked || off)
+                    .on_click(move |_, window, cx| {
+                        thin_slider::step(&state, KeyStep::By(delta), window, cx)
+                    })
+            };
         h_flex()
             .gap_3()
             .items_center()
@@ -252,27 +308,25 @@ impl RenderOnce for SliderRow {
                 true => row.flex_1().min_w_0(),
                 false => row.min_w(select_width()),
             })
-            .child(
-                div()
-                    .map(|track| match fill {
-                        true => track.flex_1(),
-                        false => track.w(slider_width()),
-                    })
-                    .map(|track| match skin::material() {
-                        true => track.child(
-                            ThinSlider::new(
-                                SharedString::from(format!(
-                                    "setting-slider-{}",
-                                    self.state.entity_id()
-                                )),
-                                &self.state,
-                            )
-                            .filled(filled)
-                            .disabled(self.locked),
-                        ),
-                        false => track.child(Slider::new(&self.state).disabled(self.locked)),
-                    }),
-            )
+            .when(self.steppers, |row| {
+                row.child(stepper(
+                    "down",
+                    icons::CHEVRON_LEFT,
+                    "step_down",
+                    -1.,
+                    value <= min,
+                ))
+            })
+            .child(track)
+            .when(self.steppers, |row| {
+                row.child(stepper(
+                    "up",
+                    icons::CHEVRON_RIGHT,
+                    "step_up",
+                    1.,
+                    value >= max,
+                ))
+            })
             .when_some(self.readout, |row, format| {
                 row.child(
                     div()
@@ -334,8 +388,10 @@ pub fn toggle_row(
     on: bool,
     write: impl Fn(bool, &mut App) + 'static,
 ) -> SettingRow {
-    SettingRow::new(title).setting(
+    let title = title.into();
+    SettingRow::new(title.clone()).setting(
         Toggle::new(id)
+            .label(title)
             .enabled(on)
             .on_change(move |on, _, cx| write(*on, cx)),
     )
@@ -394,8 +450,6 @@ const DIVIDER: f32 = 0.07;
 const STRIPE: f32 = 0.025;
 /// `text-white/65` on the section heading.
 const HEADING: f32 = 0.65;
-/// `text-white/40` on the lock a managed row is marked with.
-const LOCK: f32 = 0.40;
 /// `hover:text-slate-300` on a toggle's idle half, one step brighter than the muted token.
 const TOGGLE_IDLE_HOVER: f32 = 0.70;
 /// `opacity-50` on a locked row's control.
@@ -494,39 +548,52 @@ impl RenderOnce for Section {
             .bg(panel_background(CARD_BG, cx))
             .shadow_lg()
             .child(
-                h_flex()
-                    .id(scoped("section", &self.title))
+                div()
+                    .id(scoped("section-frame", &self.title))
                     .w_full()
-                    .gap_3()
-                    .px_5()
-                    .py_3()
-                    .justify_between()
-                    .items_center()
                     .bg(header_bg)
-                    .cursor_pointer()
                     .on_hover(motion::track(hovered))
-                    .on_click(move |_, _, cx| {
-                        open.update(cx, |held, cx| {
-                            *held = !*held;
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(style::white(HEADING, cx))
-                            .child(SharedString::from(self.title.to_uppercase())),
-                    )
-                    .child(
-                        icons::icon(if expanded {
-                            icons::CHEVRON_UP
-                        } else {
-                            icons::CHEVRON_DOWN
-                        })
-                        .with_size(style::text_11())
-                        .text_color(style::white(HEADING, cx)),
-                    ),
+                    .aria_expanded(expanded)
+                    .child(focus::quiet(
+                        Button::new(scoped("section", &self.title))
+                            .custom(style::bare_button(style::white(HEADING, cx), cx))
+                            .w_full()
+                            .h_auto()
+                            .px_5()
+                            .py_3()
+                            .justify_between()
+                            .accessibility_label(self.title.clone())
+                            .on_click(move |_, _, cx| {
+                                open.update(cx, |held, cx| {
+                                    *held = !*held;
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_3()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(style::white(HEADING, cx))
+                                            .child(SharedString::from(self.title.to_uppercase())),
+                                    )
+                                    .child(
+                                        icons::icon(if expanded {
+                                            icons::CHEVRON_UP
+                                        } else {
+                                            icons::CHEVRON_DOWN
+                                        })
+                                        .with_size(style::text_11())
+                                        .text_color(style::white(HEADING, cx)),
+                                    ),
+                            ),
+                        cx,
+                    )),
             )
             .when(expanded, |card| {
                 card.child(
@@ -677,6 +744,13 @@ impl RenderOnce for SettingRow {
             window,
             cx,
         );
+        let narrow = measure::width(scoped("row-measure", &self.title), window, cx);
+        let stack = self.stacked || compact || narrow.below(style::to_px(rems(40.), window), cx);
+        let cause = self.locked.then(|| {
+            self.lock_cause
+                .clone()
+                .unwrap_or_else(|| t("setting_managed_by_system"))
+        });
         let label = v_flex()
             .min_w_0()
             .gap_0p5()
@@ -697,22 +771,12 @@ impl RenderOnce for SettingRow {
                             .child(self.title.clone()),
                     )
                     .when(self.locked, |heading| {
-                        let cause = self
-                            .lock_cause
-                            .clone()
-                            .unwrap_or_else(|| t("setting_managed_by_system"));
                         heading.child(
-                            div()
-                                .id(scoped("row-lock", &self.title))
-                                .flex_shrink_0()
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(cause.clone()).build(window, cx)
-                                })
-                                .child(
-                                    icons::icon(icons::LOCK)
-                                        .with_size(style::text_10())
-                                        .text_color(style::white(LOCK, cx)),
-                                ),
+                            div().flex_shrink_0().child(
+                                icons::icon(icons::LOCK)
+                                    .with_size(style::text_11())
+                                    .text_color(style::slate_500(cx)),
+                            ),
                         )
                     }),
             )
@@ -726,18 +790,19 @@ impl RenderOnce for SettingRow {
                         .text_color(style::slate_400(cx))
                         .child(description),
                 )
-            });
+            })
+            .when_some(cause, |column, cause| column.child(lock_note(cause, cx)));
         let tick = self.saved.then(|| {
             h_flex()
                 .gap_1()
                 .items_center()
-                .text_size(style::text_10())
+                .text_size(style::text_11())
                 .text_color(cx.theme().success)
-                .child(icons::icon(icons::CHECK).with_size(style::text_10()))
+                .child(icons::icon(icons::CHECK).with_size(style::text_11()))
                 .child(t("setting_saved"))
         });
         let locked = self.locked;
-        if self.stacked || compact {
+        if stack {
             // A stacked control needs the full width, so the saved tick sits on the label's line instead.
             let control = self.control.map(|control| {
                 div()
@@ -747,6 +812,7 @@ impl RenderOnce for SettingRow {
             });
             return v_flex()
                 .id(scoped("row", &self.title))
+                .relative()
                 .w_full()
                 .min_h(row_height())
                 .map(|row| match compact {
@@ -765,6 +831,7 @@ impl RenderOnce for SettingRow {
                         .children(tick),
                 )
                 .children(control)
+                .child(narrow.probe())
                 .into_any_element();
         }
         let control = self.control.map(|control| {
@@ -782,6 +849,7 @@ impl RenderOnce for SettingRow {
         });
         h_flex()
             .id(scoped("row", &self.title))
+            .relative()
             .w_full()
             .min_h(row_height())
             .gap_5()
@@ -793,8 +861,17 @@ impl RenderOnce for SettingRow {
             .on_hover(motion::track(hovered))
             .child(label.flex_1().min_w(rems(12.)))
             .children(control)
+            .child(narrow.probe())
             .into_any_element()
     }
+}
+
+/// Why a row is locked, said under its text where a hover tooltip would never be found.
+pub(crate) fn lock_note(cause: SharedString, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .text_xs()
+        .text_color(style::slate_400(cx))
+        .child(cause)
 }
 
 /// What a toggle answers with; both halves share one handler, so it is counted, not moved.
@@ -816,6 +893,7 @@ pub struct Toggle {
     id: SharedString,
     enabled: bool,
     disabled: bool,
+    label: Option<SharedString>,
     on_change: Option<Answer>,
 }
 
@@ -826,8 +904,15 @@ impl Toggle {
             id: id.into(),
             enabled: false,
             disabled: false,
+            label: None,
             on_change: None,
         }
+    }
+
+    /// The name a screen reader announces for the switch.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -917,7 +1002,35 @@ impl RenderOnce for Toggle {
             .bg(style::white(style::HOVER, cx));
         let on = self.half(true, t("enabled"), window, cx);
         let off = self.half(false, t("disabled"), window, cx);
+        let handle = focus::handle(format!("toggle-focus:{}", self.id), window, cx);
+        let ringed = focus::visible(handle.is_focused(window), cx) && !self.disabled;
+        let (enabled, disabled) = (self.enabled, self.disabled);
+        let answer = self.on_change.clone();
         h_flex()
+            .id(SharedString::from(format!("{}-switch", self.id)))
+            .when(!disabled, |switch| {
+                switch.track_focus(&handle).tab_index(0).on_key_down(
+                    move |event: &KeyDownEvent, window, cx| {
+                        let next = match event.keystroke.key.as_str() {
+                            "space" | "enter" => !enabled,
+                            "left" => true,
+                            "right" => false,
+                            _ => return,
+                        };
+                        if let Some(answer) = answer.as_ref() {
+                            answer(&next, window, cx);
+                        }
+                        cx.stop_propagation();
+                    },
+                )
+            })
+            .role(Role::Switch)
+            .aria_toggled(if enabled {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .when_some(self.label, |switch, label| switch.aria_label(label))
             .relative()
             .w_48()
             .h_10()
@@ -930,6 +1043,9 @@ impl RenderOnce for Toggle {
             .child(thumb)
             .child(on)
             .child(off)
+            .when(ringed, |switch| {
+                switch.child(focus::ring(style::radius_xl(), cx))
+            })
     }
 }
 

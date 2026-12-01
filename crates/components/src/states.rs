@@ -146,7 +146,7 @@ impl RenderOnce for EmptyState {
                 .gap_1()
                 .px_6()
                 .py_12()
-                .text_color(style::white(style::TEXT_SUBTLE, cx)),
+                .text_color(style::slate_400(cx)),
             })
             .when_some(icon, |column, icon| {
                 column.child(
@@ -169,8 +169,10 @@ impl RenderOnce for EmptyState {
                 column.child(
                     div()
                         .max_w(px(TEXT_WIDTH))
-                        .when(!compact, |detail| detail.text_sm())
-                        .text_color(style::white(style::TEXT_SUBTLE, cx))
+                        .map(|detail| match compact {
+                            true => detail,
+                            false => detail.text_sm().text_color(style::slate_500(cx)),
+                        })
                         .child(detail),
                 )
             })

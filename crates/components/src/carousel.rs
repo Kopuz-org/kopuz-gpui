@@ -1,17 +1,19 @@
 //! The one sideways shelf: its heading, arrows, and only the tiles in view built.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    ScrollHandle, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled, Window,
-    div, px,
+    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, ScrollHandle, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _,
+    Styled, Window, div, px,
 };
 
+use crate::cards::{OnClick, Slot};
 use crate::heading::{Heading, SectionHeading};
-use crate::{icons, motion, scroll, style};
+use crate::{Axis, Step, focus, icons, motion, scroll, style};
 
 /// The carousel's own channels, keyed off its id.
 const ROOT: u64 = 0;
@@ -39,7 +41,9 @@ pub enum Arrows {
     Always,
 }
 
-type BuildTile = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
+const HOOK: u64 = 42;
+
+type BuildTile = Rc<dyn Fn(usize, Slot, &mut Window, &mut App) -> AnyElement>;
 
 /// A row of equal tiles that slides sideways, building only what is on screen.
 #[derive(IntoElement)]
@@ -63,7 +67,7 @@ impl Carousel {
         title: impl Into<SharedString>,
         count: usize,
         tile: Pixels,
-        build: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        build: impl Fn(usize, Slot, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         Self {
             id: id.into(),
@@ -133,23 +137,39 @@ impl RenderOnce for Carousel {
         scroll::smooth_x(motion::channel(&id, GLIDE), &handle, stride, window, cx);
         let (over, pointer) = motion::hovered(motion::channel(&id, HOVER), window, cx);
         let (back, forward) = scroll::room_x(&handle);
-        let (first, last) = window_of(&handle, stride, self.count);
+        let roving = focus::roving(format!("carousel-roving:{id}"), Axis::Row, window, cx);
+        roving.update(cx, |roving, _| roving.set_len(self.count));
+        let hook: Rc<RefCell<Option<OnClick>>> = window
+            .use_keyed_state(motion::channel(&id, HOOK), cx, |_, _| {
+                Rc::new(RefCell::new(None))
+            })
+            .read(cx)
+            .clone();
+        let held = roving.read(cx).is_focused(window);
+        let cursor = roving.read(cx).cursor();
+        let (first, last) = window_of(&handle, stride, self.count, held.then_some(cursor));
 
         let mut cells: Vec<AnyElement> = Vec::with_capacity(last - first + 2);
         // The tiles out of view stand as one empty box each way, so the row keeps its true width.
         cells.push(spacer(stride * first as f32));
         for index in first..last {
+            let slot = Slot::new(cursor == index, hook.clone());
+            let ringed = focus::visible(roving.read(cx).is_active(index, window), cx);
             cells.push(
                 div()
+                    .relative()
                     .flex_shrink_0()
                     .mr(self.gap)
-                    .child((self.build)(index, window, cx))
+                    .child((self.build)(index, slot, window, cx))
+                    .when(ringed, |cell| {
+                        cell.child(focus::ring(style::radius_xl(), cx))
+                    })
                     .into_any_element(),
             );
         }
         cells.push(spacer(stride * (self.count - last) as f32));
 
-        let shown = match (self.arrows, over) {
+        let shown = match (self.arrows, over || held) {
             (Arrows::Always, _) | (Arrows::Hover, true) => 1.,
             (Arrows::Hover, false) => 0.,
         };
@@ -213,8 +233,10 @@ impl RenderOnce for Carousel {
                     .id(motion::channel(&id, FRAME))
                     .relative()
                     .w_full()
-                    .child(
-                        h_flex()
+                    .child({
+                        let keys = (roving.clone(), handle.clone(), hook.clone());
+                        let tile = self.tile;
+                        let row = h_flex()
                             .id(motion::channel(&id, ROW))
                             .w_full()
                             .map(|row| match touch {
@@ -226,15 +248,61 @@ impl RenderOnce for Carousel {
                             // Without this a bare wheel notch would scroll the page and slide the row at once.
                             .restrict_scroll_to_axis()
                             .on_scroll_wheel(wheel(handle.clone()))
-                            .track_scroll(&handle)
-                            .children(cells),
-                    ),
+                            .track_scroll(&handle);
+                        roving
+                            .read(cx)
+                            .group(row, "Carousel")
+                            .on_key_down(move |event, window, cx| {
+                                let (roving, handle, hook) = &keys;
+                                let step = roving.update(cx, |roving, cx| {
+                                    let step = roving.walk(event);
+                                    if step != Step::Ignored {
+                                        cx.notify();
+                                    }
+                                    step
+                                });
+                                match step {
+                                    Step::Moved(at) => {
+                                        reveal(handle, at, stride, tile);
+                                        window.refresh();
+                                        cx.stop_propagation();
+                                    }
+                                    Step::Activate(_) => {
+                                        let click = hook.borrow().clone();
+                                        if let Some(click) = click {
+                                            click(&ClickEvent::default(), window, cx);
+                                        }
+                                        cx.stop_propagation();
+                                    }
+                                    Step::Ignored => {}
+                                }
+                            })
+                            .children(cells)
+                    }),
             )
     }
 }
 
-/// Which tiles this row can actually show; the rest are two empty boxes it never builds.
-fn window_of(handle: &ScrollHandle, stride: Pixels, count: usize) -> (usize, usize) {
+/// Slide the row just far enough that tile `at` is wholly in view.
+fn reveal(handle: &ScrollHandle, at: usize, stride: Pixels, tile: Pixels) {
+    let width = handle.bounds().size.width;
+    let left = stride * at as f32;
+    let right = left + tile;
+    let seen = -handle.offset().x;
+    if left < seen {
+        scroll::nudge_x(handle, left - seen);
+    } else if width > px(0.) && right > seen + width {
+        scroll::nudge_x(handle, right - (seen + width));
+    }
+}
+
+/// Which tiles this row can actually show, plus the keyboard's tile; the rest are two empty boxes it never builds.
+fn window_of(
+    handle: &ScrollHandle,
+    stride: Pixels,
+    count: usize,
+    cursor: Option<usize>,
+) -> (usize, usize) {
     let width = handle.bounds().size.width;
     // Before the first layout there is no viewport to measure, so nothing is left out.
     if width <= px(0.) || stride <= px(0.) {
@@ -243,7 +311,11 @@ fn window_of(handle: &ScrollHandle, stride: Pixels, count: usize) -> (usize, usi
     let stride = stride.as_f32();
     let first = ((-handle.offset().x.as_f32() / stride).floor().max(0.) as usize).min(count);
     let reach = (width.as_f32() / stride).ceil() as usize + 1;
-    (first, (first + reach).min(count))
+    let last = (first + reach).min(count);
+    match cursor {
+        Some(cursor) => (first.min(cursor), last.max((cursor + 1).min(count))),
+        None => (first, last),
+    }
 }
 
 /// Shift and the wheel drives the row sideways, since a bare notch belongs to the page. A mostly

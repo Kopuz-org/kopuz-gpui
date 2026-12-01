@@ -2,13 +2,15 @@ use std::rc::Rc;
 
 use crate::cover::{Cover, EditableCover, Scrim};
 use crate::menus::{self, Menu, Picture, WithContextMenu as _};
-use crate::{icons, phone, skin, style};
+use crate::{icons, measure, phone, skin, style};
 use api::ArtworkRef;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, RenderOnce, SharedString, Styled, Window, div, px, relative, rems,
+    Pixels, Rems, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    px, relative, rems,
 };
 use store::{Navigator, SourcesModel};
 
@@ -99,9 +101,12 @@ impl RenderOnce for PageHeader {
             |text: SharedString| div().text_sm().text_color(style::slate_400(cx)).child(text);
         let display = self.size == TitleSize::Display;
         let compact = phone::is_compact(cx);
+        let heading = self.title.clone();
         // A skin with no greeting leaves the home page's actions on their own.
         let title = (!display || pages.greeting).then(|| {
             div()
+                .id("page-title")
+                .tooltip(tip(heading))
                 .text_color(cx.theme().foreground)
                 .line_height(relative(TITLE_LEADING))
                 .map(|title| match (self.size, compact) {
@@ -457,9 +462,16 @@ impl DetailHeader {
         })
     }
 
-    fn row(mut self, cx: &App) -> AnyElement {
+    fn row(mut self, fit: Fit, cx: &App) -> AnyElement {
         let pages = skin::arrangement().pages;
-        let below = pages.hero_actions_below;
+        let below = pages.hero_actions_below || fit.narrow;
+        let hero_title = match fit.cramped {
+            true => rems(pages.hero_title.0.min(CRAMPED_TITLE)),
+            false => pages.hero_title,
+        };
+        if fit.cramped && self.size > CRAMPED_COVER {
+            self.size = CRAMPED_COVER;
+        }
         let cover = self.cover_element();
         let facts = self.facts(false, None);
         let actions = std::mem::take(&mut self.actions);
@@ -478,10 +490,12 @@ impl DetailHeader {
             false => (None, actions_row),
         };
         h_flex()
+            .relative()
             .w_full()
             .flex_wrap()
             .gap(pages.hero_gap)
             .items_end()
+            .child(fit.probe)
             .child(div().flex_shrink_0().child(cover))
             .child(
                 v_flex()
@@ -490,12 +504,14 @@ impl DetailHeader {
                     .children(self.eyebrow.map(|eyebrow| div().mb_2().child(eyebrow)))
                     .child(
                         div()
+                            .id("detail-title")
+                            .tooltip(tip(self.title.clone()))
                             .map(|title| match below {
                                 true => title.mb_1(),
                                 false => title.mb_6(),
                             })
                             .line_clamp(3)
-                            .text_size(pages.hero_title)
+                            .text_size(hero_title)
                             .line_height(relative(TITLE_LEADING))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.title),
@@ -532,6 +548,8 @@ impl DetailHeader {
                     .children(self.eyebrow)
                     .child(
                         div()
+                            .id("detail-title")
+                            .tooltip(tip(self.title.clone()))
                             .w_full()
                             .line_clamp(3)
                             .text_size(phone::TITLE)
@@ -576,6 +594,8 @@ impl DetailHeader {
                     .children(self.eyebrow)
                     .child(
                         div()
+                            .id("detail-title")
+                            .tooltip(tip(self.title.clone()))
                             .w_full()
                             .line_clamp(2)
                             .text_size(TABLET_TITLE)
@@ -611,11 +631,16 @@ impl DetailHeader {
             .child(div().shadow_2xl().child(cover))
             .child(
                 v_flex()
+                    .id("detail-column")
                     .w_full()
+                    .max_h_full()
+                    .overflow_y_scroll()
                     .gap_2()
                     .children(self.eyebrow)
                     .child(
                         div()
+                            .id("detail-title")
+                            .tooltip(tip(self.title.clone()))
                             .text_3xl()
                             .line_height(relative(TITLE_LEADING))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -712,11 +737,38 @@ fn description(text: SharedString, cx: &App) -> impl IntoElement {
         ))
 }
 
+/// The widest a row header may be before its actions drop under the facts.
+const NARROW_ROW: Rems = rems(66.);
+/// Narrower, or on a short window, the cover and the title shrink to leave the page its room.
+const CRAMPED_ROW: Rems = rems(46.);
+const CRAMPED_HEIGHT: Pixels = px(760.);
+const CRAMPED_COVER: Pixels = px(192.);
+const CRAMPED_TITLE: f32 = 3.;
+
+/// How much room a row header has, read a frame late.
+struct Fit {
+    narrow: bool,
+    cramped: bool,
+    probe: AnyElement,
+}
+
+/// The full text of a title the header's width cuts short.
+fn tip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
+    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+}
+
 impl RenderOnce for DetailHeader {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let measured = measure::width("detail-header", window, cx);
+        let short = window.viewport_size().height < CRAMPED_HEIGHT;
+        let fit = Fit {
+            narrow: measured.below(style::to_px(NARROW_ROW, window), cx),
+            cramped: short || measured.below(style::to_px(CRAMPED_ROW, window), cx),
+            probe: measured.probe(),
+        };
         match self.layout {
             HeaderLayout::Row | HeaderLayout::Column if phone::is_compact(cx) => self.phone(cx),
-            HeaderLayout::Row => self.row(cx),
+            HeaderLayout::Row => self.row(fit, cx),
             HeaderLayout::Column => self.column(cx),
             HeaderLayout::Banner => self.banner(cx),
             HeaderLayout::Portrait => self.portrait(cx),

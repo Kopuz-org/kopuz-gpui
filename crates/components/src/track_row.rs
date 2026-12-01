@@ -26,6 +26,7 @@ use crate::menu_button::MenuButton;
 use crate::menus::{self, Picture, Spot, WithContextMenu as _};
 use crate::motion;
 use crate::phone;
+use crate::reorder::ReorderDropZones;
 use crate::style;
 use crate::track_list::TrackDrag;
 
@@ -73,6 +74,7 @@ pub struct TrackRow {
     picking: bool,
     cursor: bool,
     drag: Option<TrackDrag>,
+    zones: Option<ReorderDropZones>,
     click: Option<OnRowClick>,
     pick: Option<OnPick>,
     long_press: Option<OnLongPress>,
@@ -111,6 +113,7 @@ impl TrackRow {
             picking: false,
             cursor: false,
             drag: None,
+            zones: None,
             click: None,
             pick: None,
             long_press: None,
@@ -188,6 +191,12 @@ impl TrackRow {
     /// What dragging the row carries, such as the selection it is part of.
     pub fn drag(mut self, drag: TrackDrag) -> Self {
         self.drag = Some(drag);
+        self
+    }
+
+    /// The strips over the row that take a drop and draw where it lands.
+    pub fn drop_zones(mut self, zones: ReorderDropZones) -> Self {
+        self.zones = Some(zones);
         self
     }
 
@@ -315,9 +324,11 @@ impl RenderOnce for TrackRow {
             .map(|ring| style::white(ring, cx));
         let press = window.use_keyed_state(("track-row-press", slot), cx, |_, _| Press::default());
         let long_press = self.long_press.filter(|_| !self.picking);
+        let zones = self.zones;
         let row = columns::frame()
             .id(("track-row", slot))
             .group(ROW_GROUP)
+            .relative()
             .h(self.height)
             .rounded(style::radius_lg())
             .bg(wash)
@@ -444,7 +455,8 @@ impl RenderOnce for TrackRow {
                         .when_some(self.menu.clone(), |cell, menu| {
                             cell.child(MenuButton::new(format!("track-row-dots-{slot}"), menu))
                         }),
-                );
+                )
+                .children(zones);
             return row.with_context_menu(menus::pictured(self.menu, picture));
         }
 
@@ -547,6 +559,7 @@ impl RenderOnce for TrackRow {
                     )
                 }),
         );
+        let row = row.children(zones);
         row.with_context_menu(menus::pictured(self.menu, picture))
     }
 }

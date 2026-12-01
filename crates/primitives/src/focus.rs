@@ -174,9 +174,24 @@ pub fn ring(radius: Rems, cx: &App) -> AnyElement {
         .absolute()
         .inset_0()
         .rounded(radius)
-        .border_1()
+        .border_2()
         .border_color(cx.theme().ring)
         .into_any_element()
+}
+
+/// Whether a `focused` element should wear its ring: only while the keyboard is driving focus.
+pub fn visible(focused: bool, cx: &App) -> bool {
+    focused && keyboard(cx)
+}
+
+/// The one way a `RenderOnce` component holds a roving group, kept across frames by `key`.
+pub fn roving(
+    key: impl Into<SharedString>,
+    axis: Axis,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Roving> {
+    window.use_keyed_state(key.into(), cx, |_, cx| Roving::new(axis, cx))
 }
 
 /// A handle that is a tab stop: `track_focus` keeps the handle's own flags, never the div's.

@@ -219,17 +219,20 @@ impl RenderOnce for LyricLine {
         let rest = cx.theme().foreground;
         let backdrop = cx.theme().background;
         let tint = if background { BACKGROUND_ALPHA } else { 1.0 };
+        let blur = Some(self.blur).filter(|radius| !lit && *radius > px(0.));
+        // A sharp resting line folds its depth fade into the ink, so the contrast floor still holds.
+        let folded = !lit && blur.is_none();
+        let fade = if folded { self.opacity } else { 1. };
         let base = if lit {
             sung.alpha(tint)
         } else if background {
-            resting_ink(rest, backdrop, BACKGROUND_DIM, BACKGROUND_RATIO)
+            resting_ink(rest, backdrop, BACKGROUND_DIM * fade, BACKGROUND_RATIO)
         } else {
-            resting_ink(rest, backdrop, DIM, DIM_RATIO)
+            resting_ink(rest, backdrop, DIM * fade, DIM_RATIO)
         };
         let turned = opposite || paired;
         let (start_ms, seek) = (self.start_ms, self.seek);
-        let hover = resting_ink(rest, backdrop, DIM_HOVER * tint, DIM_RATIO);
-        let blur = Some(self.blur).filter(|radius| !lit && *radius > px(0.));
+        let hover = resting_ink(rest, backdrop, DIM_HOVER * tint * fade, DIM_RATIO);
         let group = SharedString::from(format!("lyric-{}", self.index));
         let scale = self.scale;
         let size = scale
@@ -252,7 +255,7 @@ impl RenderOnce for LyricLine {
                 measures.width
             }))
             .py_0p5()
-            .opacity(self.opacity)
+            .when(!folded, |row| row.opacity(self.opacity))
             .cursor_pointer()
             .group(group.clone())
             .text_color(base)

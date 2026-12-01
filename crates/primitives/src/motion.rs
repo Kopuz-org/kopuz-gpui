@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::animation::Lerp;
 use gpui_kit::base::motion::{Easing, Transition, transition};
-use gpui_kit::{App, ElementId, Hsla, Pixels, Rgba, Window};
+use gpui_kit::{
+    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, IntoElement, Pixels, Rgba,
+    Styled, Window, pulsating_between,
+};
 
 /// Tailwind's bare `transition-*`, which is what most Kopuz hovers carry.
 pub const FAST: Duration = Duration::from_millis(150);
@@ -178,6 +181,29 @@ pub fn live(duration: Duration, cx: &App) -> Option<Duration> {
 /// `duration` under the two settings: `reduce_animations` snaps, and the layout's motion scales or snaps.
 pub fn scaled(duration: Duration, reduce: bool, scale: f32) -> Option<Duration> {
     (!reduce && scale > 0.).then(|| duration.mul_f32(scale))
+}
+
+/// One breath of a pulsing dot or badge.
+pub const PULSE: Duration = Duration::from_millis(1_100);
+
+/// `element` breathing between 40% and full opacity, or resting at 70% when motion is off.
+pub fn pulse<E: IntoElement + Styled + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
+    match live(PULSE, cx) {
+        Some(period) => element
+            .with_animation(
+                id,
+                Animation::new(period)
+                    .repeat()
+                    .with_easing(pulsating_between(0.4, 1.)),
+                |element, delta| element.opacity(delta),
+            )
+            .into_any_element(),
+        None => element.opacity(0.7).into_any_element(),
+    }
 }
 
 /// Ease-out cubic progress `elapsed` into `duration`, settled at 1; a zero duration is already there.

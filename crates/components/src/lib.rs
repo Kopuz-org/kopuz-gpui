@@ -14,6 +14,7 @@ pub mod cover_overlay;
 pub mod detail_actions;
 pub mod device_row;
 pub mod dialogs;
+pub mod dismiss;
 pub mod dock_panel;
 pub mod download_toggle;
 pub mod drag;
@@ -80,16 +81,16 @@ pub mod transport;
 pub mod volume_control;
 
 pub use primitives::{
-    Axis, Roving, Step, backdrop, duration, focus, format, hover, icons, marker, motion, scroll,
-    skin, style, t, t_with, text, total_duration,
+    Axis, Roving, Step, backdrop, duration, focus, format, hover, icons, marker, measure, motion,
+    scroll, skin, style, t, t_with, text, total_duration,
 };
 
 pub use album_collection::AlbumCollection;
 pub use browser_sessions::BrowserSessionList;
 pub use callout::{Callout, CalloutTone};
 pub use cards::{
-    Frame, PlayState, Tile, TileRow, album_row, album_tile, artist_row, artist_tile, playlist_tile,
-    tile_grid,
+    Frame, PlayState, Slot, Tile, TileRow, album_row, album_tile, artist_row, artist_tile,
+    playlist_tile, tile_grid,
 };
 pub use carousel::{Arrows, Carousel};
 pub use check_row::{CheckRow, Disclosure};
@@ -99,6 +100,7 @@ pub use cover::{Cover, EditableCover, Scrim};
 pub use cover_overlay::{CoverOverlay, playing_badge};
 pub use detail_actions::{DetailActions, Look};
 pub use device_row::DeviceRow;
+pub use dismiss::DismissButton;
 pub use dock_panel::{DockPanel, DockSize};
 pub use download_toggle::{DownloadToggle, ToggleSize};
 pub use drag::DragChip;
@@ -127,7 +129,7 @@ pub use panel::{DirtyDot, Panel};
 pub use pick_list::{PickItem, PickList, QuickCreate};
 pub use queue_row::QueueRow;
 pub use ranked::RankedList;
-pub use reorder::ReorderDropZones;
+pub use reorder::{MoveRowDown, MoveRowUp, ReorderDropZones};
 pub use resizer::{Edge, EdgeResizer};
 pub use resume_card::ResumeCard;
 pub use schema_form::{FieldChanged, SchemaForm};
@@ -141,7 +143,7 @@ pub use source_card::SourceCard;
 pub use source_mark::SourceMark;
 pub use source_status::{StatusDot, StatusLine};
 pub use states::{EmptyState, ErrorBanner, FieldProblem, Loading, StateSize};
-pub use station_row::{StationRow, StationVariant, StreamPicker};
+pub use station_row::{StationPlayback, StationRow, StationVariant, StreamPicker};
 pub use status_row::{CommandRow, StatusRow};
 pub use steps::{ChoiceCard, StepFrame, Stepper};
 pub use sync_status::SyncStatus;

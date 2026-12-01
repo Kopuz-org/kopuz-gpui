@@ -22,6 +22,14 @@ const FADE: u64 = 0;
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// How tall the pill stands, which a listing under it has to leave room for.
+pub const PILL_HEIGHT: Rems = rems(3.5);
+
+/// The bottom padding that keeps a listing's last row clear of a pill lifted by `lift`.
+pub fn clearance(lift: Rems) -> Rems {
+    rems(lift.0 + PILL_HEIGHT.0 + 0.5)
+}
+
 /// One verb the pill spells out: a glyph, what it is called, and what it does to the selection.
 pub struct Verb {
     id: SharedString,

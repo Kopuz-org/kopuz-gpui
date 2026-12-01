@@ -5,17 +5,20 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputContentType, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div, rems,
+    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    Toggled, Window, div, rems,
 };
 
 use crate::folders::pick_paths;
 use crate::format::t;
+use crate::settings::lock_note;
 use crate::states::FieldProblem;
-use crate::{icons, motion, style};
+use crate::{Axis, Step, focus, icons, motion, style};
 
 /// `text-white/50`, the path a path field shows.
 const PATH: f32 = 0.50;
@@ -60,50 +63,113 @@ impl RadioGroup {
 }
 
 impl RenderOnce for RadioGroup {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let accent = cx.theme().primary;
         let locked = self.locked;
         let group = self.id;
-        v_flex()
+        let rv = focus::roving(format!("radio-roving:{group}"), Axis::Column, window, cx);
+        let held = rv.read(cx).is_focused(window);
+        let picked = self
+            .options
+            .iter()
+            .position(|(value, _)| *value == self.chosen);
+        let count = self.options.len();
+        rv.update(cx, |rv, _| {
+            rv.set_len(count);
+            if !held {
+                rv.set_cursor(picked.unwrap_or(0));
+            }
+        });
+        let frame = match locked {
+            true => v_flex().id(SharedString::from(format!("radio-group-{group}"))),
+            false => rv.read(cx).group(
+                v_flex().id(SharedString::from(format!("radio-group-{group}"))),
+                "RadioGroup",
+            ),
+        };
+        let values: Vec<String> = self
+            .options
+            .iter()
+            .map(|(value, _)| value.clone())
+            .collect();
+        let (keys, answer) = (rv.clone(), self.on_change.clone());
+        frame
+            .role(Role::RadioGroup)
             .gap_1p5()
-            .children(self.options.into_iter().map(|(value, label)| {
-                let chosen = value == self.chosen;
-                let dot = div()
-                    .size_3p5()
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if chosen {
-                        accent
-                    } else {
-                        style::white(style::BORDER, cx)
-                    })
-                    .when(chosen, |ring| {
-                        ring.child(
-                            div()
-                                .size_full()
-                                .p_0p5()
-                                .child(div().size_full().rounded_full().bg(accent)),
-                        )
+            .when(!locked, |frame| {
+                frame.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    let step = keys.update(cx, |rv, cx| {
+                        let step = rv.walk(event);
+                        if matches!(step, Step::Moved(_)) {
+                            cx.notify();
+                        }
+                        step
                     });
-                let change = self.on_change.clone();
-                h_flex()
-                    .id(SharedString::from(format!("radio-{group}-{value}")))
-                    .gap_2()
-                    .items_center()
-                    .text_sm()
-                    .text_color(style::white(style::TEXT_STRONG, cx))
-                    .when(!locked, |row| row.cursor_pointer())
-                    .child(dot)
-                    .child(label)
-                    .when(!locked, |row| {
-                        row.on_click(move |_, window, cx| {
-                            if let Some(change) = &change {
-                                change(&value, window, cx);
+                    match step {
+                        Step::Activate(index) => {
+                            if let (Some(change), Some(value)) = (&answer, values.get(index)) {
+                                change(value, window, cx);
                             }
-                        })
-                    })
-            }))
+                            cx.stop_propagation();
+                        }
+                        Step::Moved(_) => cx.stop_propagation(),
+                        Step::Ignored => {}
+                    }
+                })
+            })
+            .children(
+                self.options
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (value, label))| {
+                        let chosen = value == self.chosen;
+                        let active = !locked && rv.read(cx).is_active(index, window);
+                        let dot = div()
+                            .size_3p5()
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(if chosen {
+                                accent
+                            } else {
+                                style::white(style::BORDER, cx)
+                            })
+                            .when(chosen, |ring| {
+                                ring.child(
+                                    div()
+                                        .size_full()
+                                        .p_0p5()
+                                        .child(div().size_full().rounded_full().bg(accent)),
+                                )
+                            });
+                        let change = self.on_change.clone();
+                        h_flex()
+                            .id(SharedString::from(format!("radio-{group}-{value}")))
+                            .role(Role::RadioButton)
+                            .aria_toggled(if chosen {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                            .aria_label(label.clone())
+                            .relative()
+                            .gap_2()
+                            .items_center()
+                            .text_sm()
+                            .text_color(style::white(style::TEXT_STRONG, cx))
+                            .when(!locked, |row| row.cursor_pointer())
+                            .when(active, |row| row.child(focus::ring(style::radius(cx), cx)))
+                            .child(dot)
+                            .child(label)
+                            .when(!locked, |row| {
+                                row.on_click(move |_, window, cx| {
+                                    if let Some(change) = &change {
+                                        change(&value, window, cx);
+                                    }
+                                })
+                            })
+                    }),
+            )
     }
 }
 
@@ -382,12 +448,15 @@ impl RenderOnce for PathField {
                     .child(Input::new(&input).disabled(locked))
             }))
             .when(!typed && set, |row| {
+                let full = self.value.clone();
                 row.child(
                     div()
+                        .id(SharedString::from(format!("{}-value", self.id)))
                         .max_w(rems(13.75))
                         .truncate()
                         .text_xs()
                         .text_color(style::white(PATH, cx))
+                        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                         .child(self.value.clone()),
                 )
             })
@@ -505,29 +574,21 @@ impl RenderOnce for FieldFrame {
             .when(!self.note, |field| {
                 field
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(style::white(style::TEXT_STRONG, cx))
-                                    .child(self.label),
-                            )
-                            .when(self.locked, |row| {
-                                let cause = self
-                                    .lock_cause
-                                    .clone()
-                                    .unwrap_or_else(|| t("setting_managed_by_system"));
-                                row.child(
-                                    div()
-                                        .text_size(style::text_10())
-                                        .text_color(style::white(style::TEXT_SUBTLE, cx))
-                                        .child(cause),
-                                )
-                            }),
+                        h_flex().gap_2().items_center().child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(style::white(style::TEXT_STRONG, cx))
+                                .child(self.label),
+                        ),
                     )
+                    .when(self.locked, |field| {
+                        let cause = self
+                            .lock_cause
+                            .clone()
+                            .unwrap_or_else(|| t("setting_managed_by_system"));
+                        field.child(lock_note(cause, cx))
+                    })
                     .children(self.control)
                     .when_some(self.help, |field, help| {
                         field.child(

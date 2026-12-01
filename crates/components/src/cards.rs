@@ -1,5 +1,6 @@
 //! The one cover card every grid draws, and its list-row form.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -37,6 +38,51 @@ const EXPLICIT: u64 = 6;
 /// What a click on a card or row does.
 pub type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// A cell's place in a roving group that owns the tab stop and draws the ring.
+#[derive(Clone)]
+pub struct Slot {
+    /// The group's cursor is on this cell.
+    pub cursor: bool,
+    activate: Rc<RefCell<Option<OnClick>>>,
+}
+
+impl Slot {
+    pub fn new(cursor: bool, activate: Rc<RefCell<Option<OnClick>>>) -> Self {
+        Self { cursor, activate }
+    }
+
+    /// Run what the cursor cell's click does, as Enter on the group does.
+    pub fn activate(&self, window: &mut Window, cx: &mut App) {
+        let click = self.activate.borrow().clone();
+        if let Some(click) = click {
+            click(&ClickEvent::default(), window, cx);
+        }
+    }
+
+    fn offer(&self, click: &Option<OnClick>) {
+        if self.cursor {
+            *self.activate.borrow_mut() = click.clone();
+        }
+    }
+}
+
+/// The check that marks a picked tile or row.
+fn picked_badge(cx: &App) -> gpui_kit::Div {
+    div()
+        .size_5()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(cx.theme().primary)
+        .child(
+            icons::icon(icons::CHECK)
+                .size(px(12.))
+                .text_color(cx.theme().primary_foreground),
+        )
+}
+
 /// How a card sits on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Frame {
@@ -70,6 +116,8 @@ pub struct Tile {
     pictured: Option<Pictured>,
     explicit: bool,
     prefetch: Option<(CatalogItemKind, SharedString)>,
+    tab_stop: bool,
+    slot: Option<Slot>,
 }
 
 impl Tile {
@@ -95,12 +143,28 @@ impl Tile {
             pictured: None,
             explicit: false,
             prefetch: None,
+            tab_stop: true,
+            slot: None,
         }
     }
 
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
         let subtitle = subtitle.into();
         self.subtitle = (!subtitle.is_empty()).then_some(subtitle);
+        self
+    }
+
+    /// Whether the tile is a tab stop of its own; a roving group turns it off.
+    pub fn tab_stop(mut self, on: bool) -> Self {
+        self.tab_stop = on;
+        self
+    }
+
+    /// Hand the tab stop and the ring to a roving group; the tile only offers its click to the cursor.
+    pub fn slot(mut self, slot: Slot) -> Self {
+        self.tab_stop = false;
+        self.cursor = false;
+        self.slot = Some(slot);
         self
     }
 
@@ -264,6 +328,9 @@ impl RenderOnce for Tile {
                 .on_click(move |event, window, cx| click(event, window, cx))
         });
         let click = self.click.clone();
+        if let Some(slot) = &self.slot {
+            slot.offer(&click);
+        }
         let opens = self.click;
 
         let picture = self
@@ -337,44 +404,66 @@ impl RenderOnce for Tile {
             )
         });
 
-        let tile = crate::focus::stop(
-            v_flex().id(motion::channel(&id, ROOT)),
-            &focus,
-            move |window, cx| {
+        let root = v_flex().id(motion::channel(&id, ROOT));
+        let root = match self.tab_stop {
+            true => crate::focus::stop(root, &focus, move |window, cx| {
                 if let Some(click) = opens.as_ref() {
                     click(&ClickEvent::default(), window, cx);
                 }
-            },
-        )
-        .relative()
-        .flex_shrink_0()
-        .map(|tile| match framed {
-            true => tile.gap_3().p_4().rounded(style::radius_xl()).bg(wash),
-            false => tile.gap_4(),
-        })
-        .when(click.is_some(), |tile| tile.cursor_pointer())
-        .on_hover({
-            let track = motion::track(pointer);
-            let prefetch = self.prefetch;
-            move |over, window, cx| {
-                track(over, window, cx);
-                if let Some((kind, id)) = &prefetch {
-                    match *over {
-                        true => CatalogCache::arm(*kind, id.to_string(), cx),
-                        false => CatalogCache::disarm(id, cx),
+            }),
+            false => root,
+        };
+        let tile = root
+            .relative()
+            .flex_shrink_0()
+            .map(|tile| match framed {
+                true => tile.gap_3().p_4().rounded(style::radius_xl()).bg(wash),
+                false => tile.gap_4(),
+            })
+            .when(click.is_some(), |tile| tile.cursor_pointer())
+            .on_hover({
+                let track = motion::track(pointer);
+                let prefetch = self.prefetch;
+                move |over, window, cx| {
+                    track(over, window, cx);
+                    if let Some((kind, id)) = &prefetch {
+                        match *over {
+                            true => CatalogCache::arm(*kind, id.to_string(), cx),
+                            false => CatalogCache::disarm(id, cx),
+                        }
                     }
                 }
-            }
-        })
-        .when_some(click, |tile, click| {
-            tile.on_click(move |event, window, cx| click(event, window, cx))
-        })
-        .child(cover)
-        .child(lines)
-        .children(dots)
-        .when(focused || self.cursor, |tile| {
-            tile.child(crate::focus::ring(style::radius_xl(), cx))
-        });
+            })
+            .when_some(click, |tile, click| {
+                tile.on_click(move |event, window, cx| click(event, window, cx))
+            })
+            .child(cover)
+            .child(lines)
+            .children(dots)
+            .when(self.selected, |tile| {
+                let inset = if framed { px(24.) } else { px(8.) };
+                let tile = tile.child(
+                    div()
+                        .absolute()
+                        .top(inset)
+                        .left(inset)
+                        .child(picked_badge(cx)),
+                );
+                match framed {
+                    true => tile.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(style::radius_xl())
+                            .border_2()
+                            .border_color(cx.theme().primary),
+                    ),
+                    false => tile,
+                }
+            })
+            .when(crate::focus::visible(focused, cx) || self.cursor, |tile| {
+                tile.child(crate::focus::ring(style::radius_xl(), cx))
+            });
         tile.with_context_menu(menus::pictured(self.menu.map(menus::menu_for), picture))
     }
 }
@@ -399,6 +488,8 @@ pub struct TileRow {
     cursor: bool,
     thumb: bool,
     pictured: Option<Pictured>,
+    tab_stop: bool,
+    slot: Option<Slot>,
 }
 
 impl TileRow {
@@ -420,7 +511,23 @@ impl TileRow {
             cursor: false,
             thumb: true,
             pictured: None,
+            tab_stop: true,
+            slot: None,
         }
+    }
+
+    /// Whether the row is a tab stop of its own; a roving group turns it off.
+    pub fn tab_stop(mut self, on: bool) -> Self {
+        self.tab_stop = on;
+        self
+    }
+
+    /// Hand the tab stop and the ring to a roving group; the row only offers its click to the cursor.
+    pub fn slot(mut self, slot: Slot) -> Self {
+        self.tab_stop = false;
+        self.cursor = false;
+        self.slot = Some(slot);
+        self
     }
 
     /// A rank before the thumb, for a list that is an ordering.
@@ -541,121 +648,127 @@ impl RenderOnce for TileRow {
             .filter(|_| self.thumb)
             .and_then(|of| Picture::new(self.artwork.as_ref(), of));
         let opens = self.click.clone();
-        let row = crate::focus::stop(
-            h_flex().id(motion::channel(&id, ROOT)),
-            &focus,
-            move |window, cx| {
+        if let Some(slot) = &self.slot {
+            slot.offer(&self.click);
+        }
+        let root = h_flex().id(motion::channel(&id, ROOT));
+        let root = match self.tab_stop {
+            true => crate::focus::stop(root, &focus, move |window, cx| {
                 if let Some(click) = opens.as_ref() {
                     click(&ClickEvent::default(), window, cx);
                 }
-            },
-        )
-        .relative()
-        .w_full()
-        .gap_3()
-        .items_center()
-        .px_3()
-        .py_2()
-        .mb_1()
-        .rounded(style::radius_lg())
-        .bg(wash)
-        .when(self.cursor, |row| {
-            row.child(crate::focus::ring(style::radius_lg(), cx))
-        })
-        .on_hover(motion::track(pointer))
-        .when_some(self.click, |row, click| {
-            row.cursor_pointer()
-                .on_click(move |event, window, cx| click(event, window, cx))
-        })
-        .when_some(self.lead, |row, lead| {
-            row.child(
-                div()
-                    .w(px(24.))
-                    .flex_none()
-                    .text_right()
-                    // Tabular digits, so the numbers line up rather than wander by glyph width.
-                    .font_family(crate::phone::mono_family(cx))
-                    .text_xs()
-                    .text_color(style::white(style::TEXT_SUBTLE, cx))
-                    .child(lead),
-            )
-        })
-        .when(self.thumb, |row| {
-            row.child(
-                Cover::new(self.artwork.as_ref())
-                    .size(ROW_THUMB)
-                    .rounded(match self.round {
-                        true => ROW_THUMB / 2.,
-                        false => style::thumb_radius(),
-                    })
-                    .placeholder(self.placeholder)
-                    .spot(picture.as_ref().map(Picture::spot)),
-            )
-        })
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(match self.playing {
-                            true => cx.theme().primary,
-                            false => cx.theme().foreground,
-                        })
-                        .child(self.title),
-                )
-                .when_some(self.subtitle, |lines, subtitle| {
-                    lines.child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .text_color(style::white(style::TEXT_MUTED, cx))
-                            .child(subtitle),
-                    )
-                }),
-        )
-        .when(self.playing, |row| {
-            row.child(
-                icons::icon(icons::VOLUME)
-                    .size(px(14.))
-                    .text_color(cx.theme().primary),
-            )
-        })
-        .when_some(self.detail, |row, detail| {
-            row.child(
-                div()
-                    .flex_shrink_0()
-                    .text_sm()
-                    .text_color(style::white(style::TEXT_MUTED, cx))
-                    .child(detail),
-            )
-        })
-        .when_some(
-            self.play.filter(|_| hovered || focused),
-            |row, (state, click)| {
+            }),
+            false => root,
+        };
+        let row = root
+            .relative()
+            .w_full()
+            .gap_3()
+            .items_center()
+            .px_3()
+            .py_2()
+            .mb_1()
+            .rounded(style::radius_lg())
+            .bg(wash)
+            .when(self.selected, |row| row.child(picked_badge(cx)))
+            .on_hover(motion::track(pointer))
+            .when_some(self.click, |row, click| {
+                row.cursor_pointer()
+                    .on_click(move |event, window, cx| click(event, window, cx))
+            })
+            .when_some(self.lead, |row, lead| {
                 row.child(
-                    PlayPauseButton::new(format!("{id}-play"))
-                        .playing(state == PlayState::Playing)
-                        .size(ROW_PLAY, ROW_PLAY_GLYPH)
-                        .stop_propagation(true)
-                        .on_click(move |event, window, cx| click(event, window, cx)),
+                    div()
+                        .w(px(24.))
+                        .flex_none()
+                        .text_right()
+                        // Tabular digits, so the numbers line up rather than wander by glyph width.
+                        .font_family(crate::phone::mono_family(cx))
+                        .text_xs()
+                        .text_color(style::white(style::TEXT_SUBTLE, cx))
+                        .child(lead),
                 )
-            },
-        )
-        .when_some(self.menu.clone(), |row, target| {
-            row.child(
-                div().flex_shrink_0().child(
-                    MenuButton::new(id.clone(), menus::menu_for(target))
-                        .variant(MenuVariant::Scrim)
-                        .reveal(hovered || focused),
-                ),
+            })
+            .when(self.thumb, |row| {
+                row.child(
+                    Cover::new(self.artwork.as_ref())
+                        .size(ROW_THUMB)
+                        .rounded(match self.round {
+                            true => ROW_THUMB / 2.,
+                            false => style::thumb_radius(),
+                        })
+                        .placeholder(self.placeholder)
+                        .spot(picture.as_ref().map(Picture::spot)),
+                )
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{id}-title")))
+                            .truncate()
+                            .tooltip(tip(self.title.clone()))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(match self.playing {
+                                true => cx.theme().primary,
+                                false => cx.theme().foreground,
+                            })
+                            .child(self.title),
+                    )
+                    .when_some(self.subtitle, |lines, subtitle| {
+                        lines.child(
+                            div()
+                                .id(SharedString::from(format!("{id}-subtitle")))
+                                .truncate()
+                                .tooltip(tip(subtitle.clone()))
+                                .text_sm()
+                                .text_color(style::white(style::TEXT_MUTED, cx))
+                                .child(subtitle),
+                        )
+                    }),
             )
-        })
-        .when(focused, |row| {
-            row.child(crate::focus::ring(style::radius_lg(), cx))
-        });
+            .when(self.playing, |row| {
+                row.child(
+                    icons::icon(icons::VOLUME)
+                        .size(px(14.))
+                        .text_color(cx.theme().primary),
+                )
+            })
+            .when_some(self.detail, |row, detail| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .text_color(style::white(style::TEXT_MUTED, cx))
+                        .child(detail),
+                )
+            })
+            .when_some(
+                self.play.filter(|_| hovered || focused),
+                |row, (state, click)| {
+                    row.child(
+                        PlayPauseButton::new(format!("{id}-play"))
+                            .playing(state == PlayState::Playing)
+                            .size(ROW_PLAY, ROW_PLAY_GLYPH)
+                            .stop_propagation(true)
+                            .on_click(move |event, window, cx| click(event, window, cx)),
+                    )
+                },
+            )
+            .when_some(self.menu.clone(), |row, target| {
+                row.child(
+                    div().flex_shrink_0().child(
+                        MenuButton::new(id.clone(), menus::menu_for(target))
+                            .variant(MenuVariant::Scrim)
+                            .reveal(hovered || focused),
+                    ),
+                )
+            })
+            .when(self.cursor || crate::focus::visible(focused, cx), |row| {
+                row.child(crate::focus::ring(style::radius_lg(), cx))
+            });
         row.with_context_menu(menus::pictured(self.menu.map(menus::menu_for), picture))
     }
 }
@@ -675,6 +788,15 @@ pub fn album_tile(album: &AlbumInfo) -> Tile {
             id: album.id.clone().into(),
             title: album.title.clone().into(),
         }))
+}
+
+/// The album tile with its year under the title, for a listing that is not read by artist.
+pub fn album_tile_dated(album: &AlbumInfo) -> Tile {
+    let tile = album_tile(album);
+    match album.year {
+        0 => tile.subtitle(SharedString::default()),
+        year => tile.subtitle(year.to_string()),
+    }
 }
 
 /// The artist tile: round, click opens the artist.

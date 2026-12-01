@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, px,
@@ -13,7 +14,7 @@ use crate::format::{t, t_with};
 use crate::menus::{Picture, WithContextMenu as _};
 use crate::track_meta::{MetaLayout, NowPlayingMeta};
 use crate::transport::PlayPauseButton;
-use crate::{Cover, menus, motion, style};
+use crate::{Cover, focus, menus, motion, style};
 
 const HOVER: u64 = 0;
 const WASH: u64 = 1;
@@ -71,7 +72,11 @@ impl RenderOnce for ResumeCard {
             true => Route::artist_of(&track),
         };
         let target = Target::track(track.key.clone(), track.title.clone());
-        let (over, pointer) = motion::hovered(motion::channel(&key, HOVER), window, cx);
+        let focus = focus::handle(format!("resume-focus:{key}"), window, cx);
+        let focused = focus.is_focused(window);
+        let open = route.clone();
+        let (pointer_over, pointer) = motion::hovered(motion::channel(&key, HOVER), window, cx);
+        let over = pointer_over || focused;
         // The window already carries the cover's colour behind this, so the stage is glass, not a second blur.
         let wash = motion::color(
             motion::channel(&key, WASH),
@@ -94,7 +99,7 @@ impl RenderOnce for ResumeCard {
             },
         );
 
-        h_flex()
+        let card = h_flex()
             .id(key.clone())
             .relative()
             .w_full()
@@ -142,6 +147,14 @@ impl RenderOnce for ResumeCard {
                         }
                     }),
             )
-            .with_context_menu(menus::pictured(Some(menus::menu_for(target)), picture))
+            .when(focus::visible(focused, cx), |card| {
+                card.child(focus::ring(style::radius_xl(), cx))
+            });
+        focus::stop(card, &focus, move |_, cx| {
+            if let Some(route) = open.clone() {
+                Navigator::navigate(route, cx)
+            }
+        })
+        .with_context_menu(menus::pictured(Some(menus::menu_for(target)), picture))
     }
 }

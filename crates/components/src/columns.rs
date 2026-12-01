@@ -6,7 +6,8 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{App, Div, Pixels, Styled as _, div, px};
 use store::layout::Column;
 
-use crate::format::t;
+use crate::format::{t, t_with};
+use crate::track_header::{ColumnMove, OnMove};
 
 /// The index column, as wide as the skin draws it: the number, the play glyph, or the selection box.
 pub fn index() -> Pixels {
@@ -217,6 +218,42 @@ pub fn hide_menu(held: &[Column], toggle: OnToggle, mut menu: PopupMenu) -> Popu
                 .checked(column.visible)
                 .on_click(move |_, _, cx| toggle(spec.id, cx)),
         );
+    }
+    menu
+}
+
+/// "Move ‹column› left" and "right" for every shown column that has a neighbour that way.
+pub fn move_menu(held: &[Column], on_move: OnMove, menu: PopupMenu) -> PopupMenu {
+    let shown = visible(held);
+    move_menu_shown(&shown, on_move, menu)
+}
+
+/// The same over the columns already laid out, which is what a header holds.
+pub fn move_menu_shown(shown: &[Shown], on_move: OnMove, mut menu: PopupMenu) -> PopupMenu {
+    for (at, column) in shown.iter().enumerate() {
+        let id = column.spec.id;
+        let name = t(column.spec.label_key).to_string();
+        if let Some(left) = at.checked_sub(1).and_then(|left| shown.get(left)) {
+            let (on_move, before) = (on_move.clone(), left.spec.id);
+            menu = menu.item(
+                PopupMenuItem::new(t_with(
+                    "column_move_left",
+                    &[("column", name.clone().into())],
+                ))
+                .on_click(move |_, window, cx| {
+                    on_move(&ColumnMove { moved: id, before }, window, cx)
+                }),
+            );
+        }
+        if let Some(right) = shown.get(at + 1) {
+            let (on_move, moved) = (on_move.clone(), right.spec.id);
+            menu = menu.item(
+                PopupMenuItem::new(t_with("column_move_right", &[("column", name.into())]))
+                    .on_click(move |_, window, cx| {
+                        on_move(&ColumnMove { moved, before: id }, window, cx)
+                    }),
+            );
+        }
     }
     menu
 }

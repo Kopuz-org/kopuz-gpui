@@ -7,7 +7,7 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
+    AnyElement, Bounds, ClickEvent, Context, EntityId, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled,
     UniformListScrollHandle, WeakEntity, Window, actions, canvas, div, px, uniform_list,
 };
@@ -16,6 +16,7 @@ use store::{RowEdit, RowScope, Target};
 use crate::columns::{self, Layout};
 use crate::format::t;
 use crate::menus;
+use crate::reorder::{MoveRowDown, MoveRowUp, ReorderDropZones};
 use crate::selection::Selection;
 use crate::style;
 use crate::track_row::TrackRow;
@@ -71,7 +72,8 @@ pub use store::TrackActions;
 pub enum TrackListEvent {
     /// A row was activated; the page decides what queue that starts.
     Play(usize),
-    RemoveFromPlaylist(usize),
+    /// Row indices, ascending; the page removes them highest first.
+    RemoveFromPlaylist(Vec<usize>),
     Delete(Vec<String>),
     PlayNext(Vec<String>),
     Queue(Vec<String>),
@@ -88,6 +90,8 @@ pub enum TrackListEvent {
 pub struct TrackDrag {
     pub keys: std::sync::Arc<[String]>,
     pub label: SharedString,
+    /// The list and row the drag left, which only that list's own reorder drops accept.
+    pub origin: Option<(EntityId, usize)>,
 }
 
 impl Render for TrackDrag {
@@ -274,13 +278,71 @@ impl TrackList {
         self.selection.is_active()
     }
 
+    /// The indices of the selected rows, ascending.
+    fn selected_indices(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.selection.contains(&row.key))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// What taking `index` out of a playlist removes: the whole selection when the row is in it.
+    fn removal(&self, index: usize) -> Vec<usize> {
+        match self
+            .rows
+            .get(index)
+            .is_some_and(|row| self.selection.contains(&row.key))
+        {
+            true => self.selected_indices(),
+            false => vec![index],
+        }
+    }
+
+    fn event_for(&self, edit: RowEdit) -> TrackListEvent {
+        match edit {
+            RowEdit::Reorder { from, to } => TrackListEvent::Reorder { from, to },
+            RowEdit::RemoveFromPlaylist(index) => {
+                TrackListEvent::RemoveFromPlaylist(self.removal(index))
+            }
+            RowEdit::Delete(keys) => TrackListEvent::Delete(keys),
+        }
+    }
+
     /// What a row's menu acts on: the whole selection when the row is in it, else the row alone.
     fn scope(&self, index: usize) -> RowScope {
         let list = self.me.clone();
         RowScope::new(index, self.rows.len(), self.row_actions, move |edit, cx| {
-            list.update(cx, |_, cx| cx.emit(TrackListEvent::from(edit)))
-                .ok();
+            list.update(cx, |list, cx| {
+                let event = list.event_for(edit);
+                cx.emit(event);
+            })
+            .ok();
         })
+    }
+
+    /// Alt+arrow: move the cursor row one place, keeping the cursor on it.
+    fn move_row(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(from) = self
+            .selection
+            .cursor()
+            .filter(|_| self.row_actions.reorder && self.selection.count(self.rows.len()) <= 1)
+        else {
+            cx.propagate();
+            return;
+        };
+        let Some(to) = from
+            .checked_add_signed(step)
+            .filter(|to| *to < self.rows.len())
+        else {
+            return;
+        };
+        self.selection.set_cursor(Some(to));
+        self.scroll_to(to);
+        self.reveal_on_page(to);
+        cx.notify();
+        cx.emit(TrackListEvent::Reorder { from, to });
     }
 
     fn row_target(&self, index: usize) -> Target {
@@ -335,8 +397,15 @@ impl TrackList {
             return;
         }
         if self.row_actions.remove_from_playlist {
-            if let Some(index) = self.selection.cursor() {
-                cx.emit(TrackListEvent::RemoveFromPlaylist(index));
+            let indices = match self.selection.is_active() {
+                true => self.selected_indices(),
+                false => self.selection.cursor().into_iter().collect(),
+            };
+            if !indices.is_empty() {
+                cx.emit(TrackListEvent::RemoveFromPlaylist(indices));
+                if self.selection.is_active() {
+                    self.clear_selection(cx);
+                }
             }
             return;
         }
@@ -345,11 +414,22 @@ impl TrackList {
             return;
         }
         let label = self.focus_target().label();
+        let from_disk = store::SourcesModel::global(cx)
+            .read(cx)
+            .capabilities()
+            .delete_from_disk;
+        let (title, body) = (
+            match from_disk {
+                true => t("delete_from_disk"),
+                false => t("remove_from_library"),
+            },
+            crate::dialogs::delete_tracks_body(&label, keys.len(), from_disk),
+        );
         let list = cx.entity().downgrade();
         crate::dialogs::confirm(
             crate::dialogs::ConfirmKind::Delete,
-            t("delete"),
-            label,
+            title,
+            body,
             move |_, cx| {
                 list.update(cx, |_, cx| cx.emit(TrackListEvent::Delete(keys.clone())))
                     .ok();
@@ -468,7 +548,13 @@ impl TrackList {
         columns::standard(self.options.show_album)
     }
 
-    fn row(&self, index: usize, columns: &Layout, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        index: usize,
+        columns: &Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(track) = self.rows.get(index) else {
             return div().into_any_element();
         };
@@ -508,6 +594,27 @@ impl TrackList {
             .drag(TrackDrag {
                 keys: keys.into(),
                 label,
+                origin: Some((cx.entity_id(), index)),
+            })
+            .when(self.row_actions.reorder, |row| {
+                let (list, id) = (self.me.clone(), cx.entity_id());
+                row.drop_zones(
+                    ReorderDropZones::new(
+                        ("track-row-drop", index),
+                        style::to_px(style::row_height(), window),
+                        index,
+                    )
+                    .on_drop::<TrackDrag>(move |drag, at, _, cx| {
+                        let Some((origin, from)) = drag.origin else {
+                            return;
+                        };
+                        let to = if at > from { at - 1 } else { at };
+                        if origin == id && to != from {
+                            list.update(cx, |_, cx| cx.emit(TrackListEvent::Reorder { from, to }))
+                                .ok();
+                        }
+                    }),
+                )
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 // A click is also where the arrows should carry on from.
@@ -562,6 +669,8 @@ impl Render for TrackList {
             .on_action(cx.listener(|this, _: &RemoveSelection, window, cx| {
                 this.remove_selection(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &MoveRowUp, _, cx| this.move_row(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveRowDown, _, cx| this.move_row(1, cx)))
             .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
                 if this.selection.is_active() {
                     this.clear_selection(cx);
@@ -589,7 +698,9 @@ impl Render for TrackList {
                             }
                         }
                         let columns = this.layout();
-                        range.map(|index| this.row(index, &columns, cx)).collect()
+                        range
+                            .map(|index| this.row(index, &columns, window, cx))
+                            .collect()
                     }),
                 )
                 .track_scroll(&self.scroll)
@@ -607,16 +718,6 @@ impl Render for TrackList {
                     .inset_0(),
                 )
             })
-    }
-}
-
-impl From<RowEdit> for TrackListEvent {
-    fn from(edit: RowEdit) -> Self {
-        match edit {
-            RowEdit::Reorder { from, to } => TrackListEvent::Reorder { from, to },
-            RowEdit::RemoveFromPlaylist(index) => TrackListEvent::RemoveFromPlaylist(index),
-            RowEdit::Delete(keys) => TrackListEvent::Delete(keys),
-        }
     }
 }
 
