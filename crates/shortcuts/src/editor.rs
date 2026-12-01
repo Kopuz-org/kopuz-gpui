@@ -5,7 +5,9 @@ use components::format::{t, t_with};
 use components::shortcut::{KeyRecorder, Recorded, ShortcutRow};
 use components::style;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Render, SharedString, Styled, Subscription, Window, div,
@@ -18,13 +20,21 @@ struct Row {
     group: &'static str,
 }
 
+/// A keystroke that another command already holds, shown under the row that tried to take it.
+struct Refused {
+    index: usize,
+    written: String,
+    held: &'static str,
+    said: SharedString,
+}
+
 pub(crate) struct Shortcuts {
     rows: Vec<Row>,
     /// Indices into `rows` that pass the settings search, in order; the arrows walk only these.
     shown: Vec<usize>,
     roving: Roving,
     recording: Option<usize>,
-    refused: Option<SharedString>,
+    refused: Option<Refused>,
     recorder: Entity<KeyRecorder>,
     _recorded: Subscription,
 }
@@ -84,7 +94,7 @@ impl Shortcuts {
         };
         if let Some(held) = commands::conflict(id, &written, cx) {
             let label = held.label(&store::Target::None, cx);
-            self.refused = Some(t_with(
+            let said = t_with(
                 "shortcuts_conflict",
                 &[
                     (
@@ -93,12 +103,38 @@ impl Shortcuts {
                     ),
                     ("command", label.to_string().into()),
                 ],
-            ));
+            );
+            self.refused = Some(Refused {
+                index,
+                written,
+                held: held.id,
+                said,
+            });
             self.stop(cx);
             return;
         }
         commands::rebind(id, Some(written), cx);
         self.stop(cx);
+    }
+
+    /// Take the key from the command that holds it and give it to the refused row.
+    fn reassign(&mut self, cx: &mut Context<Self>) {
+        let Some(refused) = self.refused.take() else {
+            return;
+        };
+        if let Some(id) = self.rows.get(refused.index).map(|row| row.id) {
+            commands::unbind(refused.held, cx);
+            commands::rebind(id, Some(refused.written), cx);
+        }
+        cx.notify();
+    }
+
+    fn clear(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(id) = self.rows.get(index).map(|row| row.id) {
+            commands::unbind(id, cx);
+        }
+        self.refused = None;
+        cx.notify();
     }
 
     fn reset(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -132,20 +168,64 @@ impl Shortcuts {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let row = self.rows.get(index)?;
+        let keystroke = commands::keystroke_for(row.id, cx);
+        let ringed = self.roving.is_active(position, window);
+        // Clear sits beside the row the arrows are on, so the list stays as plain as it was.
+        let clearable = ringed && keystroke.is_some();
+        let shortcut = ShortcutRow::new(row.id, row.label.clone())
+            .keystroke(keystroke)
+            .recording(self.recording == Some(index))
+            .changed(store::layout(cx).shortcuts.contains_key(row.id))
+            .ringed(ringed)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.roving.set_cursor(position);
+                match this.recording == Some(index) {
+                    true => this.stop(cx),
+                    false => this.record(index, cx),
+                }
+            }))
+            .on_reset(cx.listener(move |this, _, _, cx| this.reset(index, cx)));
         Some(
-            ShortcutRow::new(row.id, row.label.clone())
-                .keystroke(commands::keystroke_for(row.id, cx))
-                .recording(self.recording == Some(index))
-                .changed(store::layout(cx).shortcuts.contains_key(row.id))
-                .ringed(self.roving.is_active(position, window))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.roving.set_cursor(position);
-                    match this.recording == Some(index) {
-                        true => this.stop(cx),
-                        false => this.record(index, cx),
-                    }
-                }))
-                .on_reset(cx.listener(move |this, _, _, cx| this.reset(index, cx)))
+            h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(shortcut))
+                .when(clearable, |line| {
+                    line.child(
+                        Button::new(("shortcut-clear", index))
+                            .ghost()
+                            .xsmall()
+                            .label(t("clear"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.clear(index, cx))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The refusal for `index`, with the way to take the key anyway.
+    fn conflict(&self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let refused = self
+            .refused
+            .as_ref()
+            .filter(|refused| refused.index == index)?;
+        Some(
+            h_flex()
+                .w_full()
+                .px_3()
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(div().flex_1().min_w_0().child(refused.said.clone()))
+                .child(
+                    Button::new("shortcut-reassign")
+                        .ghost()
+                        .xsmall()
+                        .label(t("shortcuts_reassign"))
+                        .on_click(cx.listener(|this, _, _, cx| this.reassign(cx))),
+                )
                 .into_any_element(),
         )
     }
@@ -178,6 +258,7 @@ impl Render for Shortcuts {
                 );
             }
             blocks.push(rendered);
+            blocks.extend(self.conflict(index, cx));
         }
         let list = self
             .roving
@@ -196,15 +277,6 @@ impl Render for Shortcuts {
                     .text_color(style::white(style::TEXT_SUBTLE, cx))
                     .child(t("shortcuts_editor_hint")),
             )
-            .children(self.refused.clone().map(|said| {
-                div()
-                    .w_full()
-                    .px_3()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(said)
-            }))
             .child(list)
     }
 }

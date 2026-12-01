@@ -99,7 +99,7 @@ pub fn run() -> anyhow::Result<()> {
     let _profile = profile::init();
     let started = std::time::Instant::now();
 
-    let (address, start_own) = daemon_address()?;
+    let address = daemon_address();
     let args = args::Args::parse(std::env::args_os().skip(1));
     let mut initial = Vec::new();
     let mut listen_link = None;
@@ -111,17 +111,21 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
     initial.extend(args.files.iter().filter_map(|path| args::file_url(path)));
-    let _instance = match (instance::claim(&address), &listen_link, initial.is_empty()) {
-        (Err(instance::Elsewhere::Running), listen, empty) if listen.is_some() || !empty => {
-            if let Some(link) = listen {
-                instance::hand_off(&address, link.clone());
+    // An address error skips the claim and the relay; the window opens with the reason instead.
+    let _instance = match address.as_ref() {
+        Err(_) => None,
+        Ok((address, _)) => match (instance::claim(address), &listen_link, initial.is_empty()) {
+            (Err(instance::Elsewhere::Running), listen, empty) if listen.is_some() || !empty => {
+                if let Some(link) = listen {
+                    instance::hand_off(address, link.clone());
+                }
+                if !empty {
+                    links::hand_off(address, &initial);
+                }
+                return Ok(());
             }
-            if !empty {
-                links::hand_off(&address, &initial);
-            }
-            return Ok(());
-        }
-        (claimed, _, _) => claimed.ok(),
+            (claimed, _, _) => claimed.ok(),
+        },
     };
     if let Some(link) = listen_link {
         initial.insert(0, link);
@@ -130,7 +134,10 @@ pub fn run() -> anyhow::Result<()> {
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     // macOS hands a link or file to the running app here rather than on a command line.
     let (opened_tx, opened) = futures::channel::mpsc::unbounded::<Vec<String>>();
-    let relay = link::relay::path(&address);
+    let relay = address
+        .as_ref()
+        .ok()
+        .and_then(|(address, _)| link::relay::path(address));
     let relayed = opened_tx.clone();
     let (booted, boot) = futures::channel::oneshot::channel();
     application.on_open_urls(move |urls| {
@@ -149,7 +156,14 @@ pub fn run() -> anyhow::Result<()> {
         }
     });
     application.run(move |cx| {
-        if !connect(|cx| link::init(address, start_own, cx), cx) {
+        let linked = connect(
+            |cx| {
+                let (address, start_own) = address?;
+                link::init(address, start_own, cx)
+            },
+            cx,
+        );
+        if !linked {
             return;
         }
         store::init(cx);
@@ -243,7 +257,7 @@ fn connect(init: impl FnOnce(&mut App) -> anyhow::Result<()>, cx: &mut App) -> b
     tracing::error!(%error, "could not set up the daemon link");
     theme::apply_named("default", None, cx);
     let reason = error.to_string();
-    cx.open_window(
+    let opened = cx.open_window(
         WindowOptions {
             app_id: Some(config::flavor::Flavor::current().name().into()),
             titlebar: Some(TitlebarOptions {
@@ -256,8 +270,11 @@ fn connect(init: impl FnOnce(&mut App) -> anyhow::Result<()>, cx: &mut App) -> b
             let screen: gpui_kit::AnyView = cx.new(|_| status::StartupError::new(reason)).into();
             cx.new(|cx| Root::new(screen, window, cx))
         },
-    )
-    .expect("failed to open the error window");
+    );
+    if let Err(error) = opened {
+        tracing::error!(%error, "could not open the error window");
+        cx.quit();
+    }
     false
 }
 

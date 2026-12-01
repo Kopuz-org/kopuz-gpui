@@ -6,16 +6,16 @@ use components::{
     Callout, CalloutTone, Heading, JobLine, ProgressBar, SectionHeading, StatusLine, icons, style,
 };
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled,
     Window, div,
 };
 use link::Link;
-use store::{JobsModel, SourcesModel};
+use store::{JobsModel, Notices, SourcesModel};
 
-use crate::{FirstRun, Outcome, ready_to_sync};
+use crate::{FirstRun, Outcome, flow, ready_to_sync};
 
 /// `h-1.5`, the bar under the heading.
 const BAR: gpui_kit::Pixels = gpui_kit::px(6.);
@@ -71,6 +71,26 @@ impl FirstRun {
         let source = self.added_source(cx);
         let line = match self.connection_blocked(cx) {
             Some(blocker) => self.blocker_line(blocker, cx),
+            None if self.slow => {
+                let address = source.as_ref().is_some_and(|source| {
+                    source
+                        .detail
+                        .as_ref()
+                        .is_some_and(|detail| !detail.is_empty())
+                });
+                v_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(StatusLine::new(store::SourceStatus::Connecting))
+                    .child(
+                        Callout::new(t("onboarding_connect_slow"))
+                            .id("first-run-connect-slow")
+                            .tone(CalloutTone::Warning)
+                            .icon(icons::WARNING),
+                    )
+                    .when(address, |column| column.child(self.edit_url_button(cx)))
+                    .into_any_element()
+            }
             None => StatusLine::new(store::SourceStatus::Connecting).into_any_element(),
         };
         v_flex()
@@ -129,6 +149,16 @@ impl FirstRun {
         column.into_any_element()
     }
 
+    fn edit_url_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        Button::new("first-run-edit-url")
+            .outline()
+            .small()
+            .label(t("edit_url"))
+            .on_click(cx.listener(|this: &mut Self, _, window, cx| this.back(window, cx)))
+            .self_start()
+            .into_any_element()
+    }
+
     fn blocker_line(&mut self, blocker: Blocker, cx: &mut Context<Self>) -> AnyElement {
         match blocker {
             Blocker::NetworkDown => Callout::new(t("error_network_down"))
@@ -148,28 +178,9 @@ impl FirstRun {
                     .tone(CalloutTone::Warning)
                     .icon(icons::WARNING),
                 )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .when(address.is_some(), |row| {
-                            row.child(
-                                Button::new("first-run-edit-url")
-                                    .outline()
-                                    .small()
-                                    .label(t("edit_url"))
-                                    .on_click(cx.listener(|this: &mut Self, _, window, cx| {
-                                        this.back(window, cx)
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("first-run-retry")
-                                .outline()
-                                .small()
-                                .label(t("retry"))
-                                .on_click(cx.listener(|this: &mut Self, _, _, cx| this.retry(cx))),
-                        ),
-                )
+                .when(address.is_some(), |column| {
+                    column.child(self.edit_url_button(cx))
+                })
                 .into_any_element(),
             Blocker::SignedOut | Blocker::WaitingSignIn => {
                 let label = match blocker {
@@ -196,7 +207,9 @@ impl FirstRun {
                 ("albums", outcome.albums.into()),
             ],
         );
-        let empty = outcome.tracks == 0 && folders;
+        let empty = outcome.ok && outcome.tracks == 0 && folders;
+        let good = outcome.ok && !empty;
+        let warning = cx.theme().warning;
         v_flex()
             .w_full()
             .gap_3()
@@ -205,16 +218,31 @@ impl FirstRun {
                     .gap_2()
                     .items_center()
                     .child(
-                        icons::icon(match outcome.ok && !empty {
+                        icons::icon(match good {
                             true => icons::CHECK,
                             false => icons::WARNING,
                         })
-                        .size(gpui_kit::px(16.)),
+                        .size(gpui_kit::px(16.))
+                        .when(!good, |icon| icon.text_color(warning)),
                     )
                     .child(div().text_sm().child(summary)),
             )
             .when(!outcome.ok, |column| {
-                column.child(crate::ui::hint(t("onboarding_fill_failed"), cx))
+                column
+                    .child(
+                        Callout::new(t("onboarding_fill_failed"))
+                            .id("first-run-fill-failed")
+                            .tone(CalloutTone::Warning)
+                            .icon(icons::WARNING),
+                    )
+                    .child(
+                        Button::new("first-run-fill-retry")
+                            .outline()
+                            .small()
+                            .label(t("retry"))
+                            .on_click(cx.listener(|this: &mut Self, _, _, cx| this.refill(cx)))
+                            .self_start(),
+                    )
             })
             .when(empty, |column| {
                 column
@@ -240,12 +268,49 @@ impl FirstRun {
         };
         let call = Link::global(cx).call(move |api| async move { api.validate_source(id).await });
         cx.spawn(async move |_, cx| {
-            if let Err(error) = call.await {
-                tracing::debug!(%error, "source probe failed");
-            }
+            let result = call.await;
             cx.update(|cx| {
+                if let Err(error) = &result {
+                    Notices::failed(error, cx);
+                }
                 SourcesModel::global(cx).update(cx, |sources, cx| sources.refetch(cx));
             });
+        })
+        .detach();
+    }
+
+    /// Run the fill again after a failed one, counting only the jobs started from here.
+    fn refill(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.added_source(cx) else {
+            return;
+        };
+        let kinds = flow::fill_kinds(source.capabilities.scan_folders, source.capabilities.sync);
+        if kinds.is_empty() {
+            return self.settle(true, cx);
+        }
+        self.outcome = None;
+        self.checked = Some(ready_to_sync(&source));
+        cx.notify();
+        let call = Link::global(cx).call(|api| async move { api.jobs().await });
+        cx.spawn(async move |this, cx| {
+            let newest = call
+                .await
+                .map(|jobs| {
+                    jobs.iter()
+                        .filter_map(|job| flow::job_number(&job.id))
+                        .max()
+                        .unwrap_or(0)
+                })
+                .unwrap_or(0);
+            this.update(cx, |this, cx| {
+                this.baseline = Some(newest);
+                JobsModel::global(cx).update(cx, |jobs, cx| {
+                    for kind in kinds {
+                        jobs.start(*kind, cx);
+                    }
+                });
+            })
+            .ok();
         })
         .detach();
     }

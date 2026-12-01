@@ -105,6 +105,9 @@ pub struct NowPlaying {
     devices_error: Option<gpui_kit::SharedString>,
     devices_open: bool,
     devices: Vec<api::ExternalDevice>,
+    devices_loading: bool,
+    /// The device just picked (None is this app), marked until the refreshed list lands.
+    selecting: Option<Option<String>>,
     /// The cut asked for and the track it was asked on, shown pressed until the swap lands.
     requested_version: Option<(String, api::TrackVersion)>,
     video: Option<(Entity<video::MusicVideo>, Subscription)>,
@@ -253,6 +256,8 @@ impl NowPlaying {
             devices_error: None,
             devices_open: false,
             devices: Vec::new(),
+            devices_loading: false,
+            selecting: None,
             requested_version: None,
             video: None,
             queue: holds_tabs.then(|| cx.new(|cx| QueueView::new(window, cx))),

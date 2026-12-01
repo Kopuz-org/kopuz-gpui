@@ -361,6 +361,12 @@ impl Sources {
                         .cloned()
                         .collect();
                     folders::write(id.clone(), kept, cx);
+                    let (id, chosen) = (id.clone(), chosen.clone());
+                    store::Notices::undo(
+                        t_with("folder_removed", &[("folder", folder.to_string().into())]),
+                        move |cx| folders::write(id.clone(), chosen.clone(), cx),
+                        cx,
+                    );
                 }
             })
             .when(!browsing, |list| {
@@ -473,7 +479,10 @@ impl Sources {
                                 components::dialogs::confirm(
                                     components::dialogs::ConfirmKind::Delete,
                                     t("delete"),
-                                    name.clone(),
+                                    t_with(
+                                        "source_delete_body",
+                                        &[("name", name.to_string().into())],
+                                    ),
                                     move |_, cx| {
                                         let id = id.clone();
                                         entity.update(cx, |this, cx| this.delete(id, cx));

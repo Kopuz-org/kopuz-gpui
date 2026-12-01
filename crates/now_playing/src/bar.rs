@@ -1,15 +1,21 @@
 //! The bar across the bottom: the one presentation that is always there.
 
+use std::rc::Rc;
+
 use components::format::t;
 use components::skin::{self, BarLayout};
-use components::{IconButton, TransportMetrics, icons, lit_accent, style};
+use components::{
+    IconButton, IconTone, Menu, MenuButton, MenuVariant, TransportMetrics, icons, lit_accent,
+    menu_item, menus, style,
+};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, IntoElement, ParentElement as _, Pixels, Styled, Window, div, px,
     relative, rems,
 };
-use store::{Chrome, ConfigModel, SidePanel};
+use store::{Chrome, ConfigModel, SidePanel, actions};
 
 use crate::NowPlaying;
 
@@ -188,7 +194,7 @@ impl NowPlaying {
             .when(wanted.queue, |row| {
                 row.child(
                     utility("bar-queue", icons::LIST, scale)
-                        .lit(queued)
+                        .toggled(queued)
                         .accent(accent)
                         .tooltip(t("up_next"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -205,7 +211,7 @@ impl NowPlaying {
             .when(wanted.lyrics, |row| {
                 row.child(
                     utility("bar-lyrics", icons::LYRICS, scale)
-                        .lit(lyrical)
+                        .toggled(lyrical)
                         .accent(accent)
                         .tooltip(t("lyrics"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -241,6 +247,7 @@ impl NowPlaying {
                         .on_click(|_, _, cx| crate::open_mini(cx)),
                 )
             })
+            .children(self.overflow(room, scale, cx))
             .child(
                 utility("bar-sheet", icons::EXPAND, scale)
                     .tooltip(t("now_playing"))
@@ -248,6 +255,56 @@ impl NowPlaying {
                         Chrome::global(cx).update(cx, |chrome, cx| chrome.toggle_sheet(cx))
                     }),
             )
+    }
+}
+
+impl NowPlaying {
+    /// One menu holding what the bar's narrow width dropped: share, the mini player and the track's own menu.
+    fn overflow(&self, room: Affords, scale: f32, cx: &App) -> Option<MenuButton> {
+        if room.share && room.mini && room.menu {
+            return None;
+        }
+        let track = self.track(cx)?;
+        let key = track.key.clone();
+        let target = crate::meta::track_target(&track);
+        let (share, mini, menu) = (!room.share, !room.mini, !room.menu);
+        let menu: Menu = Rc::new(
+            move |popup: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+                let mut popup = popup;
+                let mut any = false;
+                if share {
+                    let key = key.clone();
+                    popup = popup.item(
+                        menu_item(t("share"), Some(icons::SHARE))
+                            .on_click(move |_, _, cx| actions::share_track(key.clone(), cx))
+                            .build(cx),
+                    );
+                    any = true;
+                }
+                if mini && cfg!(not(target_os = "android")) {
+                    popup = popup.item(
+                        menu_item(t("mini_player"), Some(icons::COLLAPSE))
+                            .on_click(|_, _, cx| crate::open_mini(cx))
+                            .build(cx),
+                    );
+                    any = true;
+                }
+                if menu {
+                    if any {
+                        popup = popup.separator();
+                    }
+                    popup = menus::build(target.clone(), popup, window, cx);
+                }
+                popup
+            },
+        );
+        Some(
+            MenuButton::new("bar-overflow", menu).variant(MenuVariant::Icon {
+                size: style::chrome().round_button * scale,
+                glyph: UTILITY_GLYPH * scale,
+                tone: IconTone::Quiet,
+            }),
+        )
     }
 }
 

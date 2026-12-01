@@ -30,6 +30,8 @@ const PHONE_COLUMNS: u16 = 3;
 const PHONE_CATEGORY: f32 = 56.;
 /// `text-white/70`, a category not chosen.
 const PHONE_IDLE: f32 = 0.70;
+/// Below this window width the CD rail gives way to the top rail.
+const DISC_MIN: gpui_kit::Pixels = px(1000.);
 
 /// Which panel the rail is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +111,7 @@ impl Category {
             Category::Offline => icons::DOWNLOAD,
             Category::Metadata => icons::EDIT,
             Category::Player => icons::PLAY,
-            Category::Tools => icons::WARNING,
+            Category::Tools => icons::SLIDERS,
         }
     }
 }
@@ -217,6 +219,14 @@ impl Settings {
             components::settings::set_query("", cx);
         }
         self.select(category, cx);
+        store::Navigator::global(cx).update(cx, |nav, cx| {
+            nav.replace(
+                store::Route::Settings {
+                    section: Some(category.slug().into()),
+                },
+                cx,
+            )
+        });
     }
 
     fn panel(&self) -> AnyElement {
@@ -383,11 +393,19 @@ impl Settings {
 
     /// One notice per kind of layer that pins a setting, above the fan.
     fn managed_notice(&self, locks: &[api::SettingLock]) -> impl IntoElement {
-        v_flex().w_full().mb_4().gap_2().children(
-            lock_notices(locks)
-                .into_iter()
-                .map(|notice| Callout::new(t(notice)).icon(icons::LOCK)),
-        )
+        v_flex()
+            .w_full()
+            .mb_4()
+            .gap_2()
+            .children(
+                lock_notices(locks)
+                    .into_iter()
+                    .map(|notice| Callout::new(t(notice)).icon(icons::LOCK)),
+            )
+            .child(Callout::new(t_with(
+                "settings_locked_count",
+                &[("count", locks.len().into())],
+            )))
     }
 }
 
@@ -398,7 +416,7 @@ impl Render for Settings {
         let loaded = config.read(cx).is_loaded();
         let locks = config.read(cx).locks().to_vec();
         let compact = ::theme::mobile::is_compact(cx);
-        let disc = loaded && !compact && {
+        let disc = loaded && !compact && window.viewport_size().width >= DISC_MIN && {
             let ui = &config.read(cx).config().ui;
             ui.settings_layout == SettingsLayout::Cd && ui.ui_style != UiStyle::Material3
         };

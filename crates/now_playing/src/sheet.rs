@@ -4,7 +4,7 @@
 #[path = "sheet_tests.rs"]
 mod tests;
 
-use components::format::t;
+use components::format::{t, t_with};
 use components::{
     Cover, IconButton, IconTone, MetaLayout, NowPlayingMeta, Picture, TransportMetrics,
     TransportOverflow, WithContextMenu as _, icons, menus, motion, style,
@@ -577,7 +577,7 @@ fn stats(track: &api::TrackInfo, cx: &App) -> Option<String> {
     let parts = match store::layout(cx).player.quality {
         true => track.quality(true),
         false => (track.bitrate > 0)
-            .then(|| format!("{} kbps", track.bitrate))
+            .then(|| t_with("bitrate_kbps", &[("kbps", track.bitrate.into())]).to_string())
             .into_iter()
             .collect(),
     };

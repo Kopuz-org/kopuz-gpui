@@ -2,16 +2,17 @@
 
 use components::format::{duration, t};
 use components::{
-    EmptyState, Heading, Link, QueueRow, ReorderDropZones, SectionHeading, Tone, TrackDrag,
-    dialogs, icons, style,
+    Axis, EmptyState, Heading, Link, QueueRow, ReorderDropZones, Roving, SectionHeading, Step,
+    Tone, TrackDrag, dialogs, focus, icons, style,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled, Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Pixels, Render, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle, Window, div,
+    px, rems, uniform_list,
 };
 use store::layout::QueueStyle;
 use store::{ConfigModel, LayoutModel, PlaylistsModel, QueueModel, SourcesModel, Target};
@@ -70,6 +71,10 @@ pub struct QueueView {
     auto_follow: bool,
     history_open: bool,
     followed: Option<u32>,
+    /// One tab stop for the rows; the arrows move the cursor over list slots.
+    roving: Roving,
+    /// The row the cursor should land on once the queue reports the move just asked for.
+    cursor_to: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -105,6 +110,8 @@ impl QueueView {
             auto_follow: true,
             history_open: false,
             followed: None,
+            roving: Roving::new(Axis::Column, cx),
+            cursor_to: None,
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
@@ -113,6 +120,41 @@ impl QueueView {
 
     /// The section layout, recomputed where the queue changes rather than once a frame.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.build_lines(cx);
+        self.roving.set_len(self.lines.len());
+        if let Some(index) = self.cursor_to.take()
+            && let Some(slot) = self.slot_of(index)
+        {
+            self.roving.set_cursor(slot);
+            self.scroll.scroll_to_item(slot, ScrollStrategy::Nearest);
+        }
+        let cursor = self.roving.cursor();
+        if !matches!(self.lines.get(cursor), Some(Line::Track(_)))
+            && let Some(slot) = self
+                .nearest_track(cursor, true)
+                .or_else(|| self.nearest_track(cursor, false))
+        {
+            self.roving.set_cursor(slot);
+        }
+    }
+
+    /// The list slot that holds the queue row at play-order `index`.
+    fn slot_of(&self, index: usize) -> Option<usize> {
+        self.lines
+            .iter()
+            .position(|line| *line == Line::Track(index))
+    }
+
+    /// The closest queue row at or beyond `from` in one direction; headings are not stops.
+    fn nearest_track(&self, from: usize, forward: bool) -> Option<usize> {
+        let track = |slot: &usize| matches!(self.lines.get(*slot), Some(Line::Track(_)));
+        match forward {
+            true => (from..self.lines.len()).find(track),
+            false => (0..=from).rev().find(track),
+        }
+    }
+
+    fn build_lines(&mut self, cx: &mut Context<Self>) {
         let queue = QueueModel::global(cx);
         let queue = queue.read(cx);
         let count = queue.len();
@@ -214,42 +256,118 @@ impl QueueView {
     }
 
     /// The row a list slot holds: a heading, or the queue row at that play-order index.
-    fn line(&self, slot: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn line(&self, slot: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.lines.get(slot).copied() {
-            Some(Line::Track(index)) => self.row(index, cx),
-            Some(Line::History(count)) => self.history_heading(count, cx),
-            Some(Line::Now) => heading(SectionHeading::new(t("queue_now"))).into_any_element(),
-            Some(Line::Next(count)) => {
-                heading(SectionHeading::new(t("queue_next_up")).count(count)).into_any_element()
+            Some(Line::Track(index)) => {
+                let cursor = self.roving.is_active(slot, window);
+                self.row(index, cursor, cx)
             }
+            Some(Line::History(count)) => self.history_heading(count, window, cx),
+            Some(Line::Now) => {
+                heading("queue-now-heading", SectionHeading::new(t("queue_now"))).into_any_element()
+            }
+            Some(Line::Next(count)) => heading(
+                "queue-next-heading",
+                SectionHeading::new(t("queue_next_up")).count(count),
+            )
+            .into_any_element(),
             None => div().into_any_element(),
         }
     }
 
-    fn history_heading(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = !self.history_open;
+        self.rebuild(cx);
+        cx.notify();
+    }
+
+    fn history_heading(
+        &self,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let glyph = if self.history_open {
             icons::CHEVRON_DOWN
         } else {
             icons::CHEVRON_RIGHT
         };
-        heading(
+        let focus = focus::handle("queue-history-heading", window, cx);
+        let ringed = focus::visible(focus.is_focused(window), cx);
+        let view = cx.entity().downgrade();
+        let heading = heading(
+            "queue-history-heading",
             SectionHeading::new(t("queue_history")).count(count).beside(
                 icons::icon(glyph)
                     .size(components::lead::GLYPH)
                     .text_color(style::slate_500(cx)),
             ),
         )
-        .id("queue-history-heading")
+        .relative()
         .cursor_pointer()
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.history_open = !this.history_open;
-            this.rebuild(cx);
-            cx.notify();
-        }))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx)))
+        .when(ringed, |heading| {
+            heading.child(focus::ring(rems(0.375), cx))
+        });
+        focus::stop(heading, &focus, move |_, cx| {
+            view.update(cx, |this, cx| this.toggle_history(cx)).ok();
+        })
         .into_any_element()
     }
 
-    fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Arrows walk the rows, Enter plays one, Alt+arrows move it, Delete takes it out.
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let slot = self.roving.cursor();
+        let held = match self.lines.get(slot) {
+            Some(Line::Track(index)) => Some(*index),
+            _ => None,
+        };
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.alt {
+            let count = QueueModel::global(cx).read(cx).len();
+            let to = match (held, keystroke.key.as_str()) {
+                (Some(at), "up") => at.checked_sub(1).map(|to| (at, to)),
+                (Some(at), "down") => Some((at, at + 1)).filter(|(_, to)| *to < count),
+                _ => None,
+            };
+            match to {
+                Some((from, to)) => {
+                    self.cursor_to = Some(to);
+                    QueueModel::global(cx)
+                        .update(cx, |queue, cx| queue.move_item(from as u32, to as u32, cx));
+                }
+                None => cx.propagate(),
+            }
+            return;
+        }
+        if let Some(index) = held
+            && matches!(keystroke.key.as_str(), "delete" | "backspace")
+        {
+            store::actions::queue_remove(index as u32, cx);
+            return;
+        }
+        match self.roving.walk(event) {
+            Step::Moved(at) => {
+                let forward = at > slot || at == 0;
+                let landed = self
+                    .nearest_track(at, forward)
+                    .or_else(|| self.nearest_track(at, !forward))
+                    .unwrap_or(slot);
+                self.roving.set_cursor(landed);
+                self.scroll.scroll_to_item(landed, ScrollStrategy::Nearest);
+                cx.notify();
+            }
+            Step::Activate(at) => {
+                if let Some(Line::Track(index)) = self.lines.get(at).copied() {
+                    self.auto_follow = true;
+                    QueueModel::global(cx).update(cx, |queue, cx| queue.jump(index as u32, cx));
+                }
+            }
+            Step::Ignored => cx.propagate(),
+        }
+    }
+
+    fn row(&self, index: usize, cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         let model = QueueModel::global(cx);
         let queue = model.read(cx);
         let Some(track) = queue.items().get(index) else {
@@ -282,6 +400,7 @@ impl QueueView {
             track.artwork.clone(),
             ConfigModel::global(cx).read(cx).row_images(),
         )
+        .cursor(cursor)
         .active(queue.position() == Some(at))
         .played(queue.position().is_some_and(|position| at < position))
         .last(at + 1 >= count)
@@ -400,24 +519,34 @@ impl Render for QueueView {
             .size_full()
             .child(self.toolbar(window, cx))
             .child(
-                uniform_list(
-                    "queue-list",
-                    lines,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|slot| this.line(slot, cx)).collect()
-                    }),
-                )
-                .track_scroll(&self.scroll)
-                .flex_1()
-                .min_h_0()
-                .px_2()
-                .on_scroll_wheel(cx.listener(|this, _, _, cx| {
-                    if this.auto_follow {
-                        this.auto_follow = false;
-                        cx.notify();
-                    }
-                }))
-                .on_drop::<TrackDrag>(move |drag, _, cx| insert_at(end, drag.keys.to_vec(), cx)),
+                self.roving
+                    .group(div().id("queue-list-group"), "QueueList")
+                    .flex_1()
+                    .min_h_0()
+                    .on_key_down(
+                        cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)),
+                    )
+                    .child(
+                        uniform_list(
+                            "queue-list",
+                            lines,
+                            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                                range.map(|slot| this.line(slot, window, cx)).collect()
+                            }),
+                        )
+                        .track_scroll(&self.scroll)
+                        .size_full()
+                        .px_2()
+                        .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                            if this.auto_follow {
+                                this.auto_follow = false;
+                                cx.notify();
+                            }
+                        }))
+                        .on_drop::<TrackDrag>(move |drag, _, cx| {
+                            insert_at(end, drag.keys.to_vec(), cx)
+                        }),
+                    ),
             )
             .when(!self.auto_follow, |panel| {
                 panel.child(
@@ -430,9 +559,9 @@ impl Render for QueueView {
 }
 
 /// A section heading, drawn at row height so the whole list can stay one `uniform_list`.
-fn heading(heading: SectionHeading) -> Stateful<Div> {
+fn heading(id: &'static str, heading: SectionHeading) -> Stateful<Div> {
     h_flex()
-        .id("queue-heading")
+        .id(id)
         .h(style::media_row())
         .w_full()
         .items_end()

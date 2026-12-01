@@ -202,7 +202,10 @@ impl Shell {
         let booted = connection.read(cx).is_connected()
             && store::SetupModel::global(cx).read(cx).is_decided();
 
+        let overlays = cx.new(|cx| overlays::Overlays::new(window, cx));
         let subscriptions = vec![
+            // The banners are drawn in the shell's flow, so a change in them has to redraw it.
+            cx.observe(&overlays, |_, _, cx| cx.notify()),
             // The panels size their own slots, so a drag or a toggle has to redraw the shell around them.
             cx.observe(&playlists_panel, |this, panel, cx| {
                 let slot = {
@@ -334,7 +337,7 @@ impl Shell {
             fullscreen: cx.new(|cx| now_playing::NowPlaying::sheet(window, cx)),
             quick_search: cx.new(|cx| palette::Palette::new(window, cx)),
             mini_player: cx.new(|cx| now_playing::NowPlaying::mini(window, cx)),
-            overlays: cx.new(|cx| overlays::Overlays::new(window, cx)),
+            overlays,
             first_run,
             // The window often opens after both answers are in, when no observer would fire again.
             loader: (!booted).then(|| cx.new(|cx| status::Loader::new(started, cx))),
@@ -574,6 +577,7 @@ impl Shell {
     fn phone_body(
         &mut self,
         page: gpui_kit::AnyElement,
+        banners: gpui_kit::AnyElement,
         show_player_bar: bool,
         panel_open: bool,
         cx: &mut Context<Self>,
@@ -594,6 +598,7 @@ impl Shell {
             .min_w_0()
             .h_full()
             .child(self.topbar.clone())
+            .child(banners)
             .child(
                 div()
                     .w_full()
@@ -649,6 +654,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let banners = self
+            .overlays
+            .update(cx, |overlays, cx| overlays.banners(window, cx));
         components::focus::watch(div())
             .size_full()
             .track_focus(&self.focus)
@@ -656,10 +664,17 @@ impl Shell {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
-                safe_area(div(), cx)
+                safe_area(v_flex(), cx)
                     .size_full()
                     .relative()
-                    .child(self.first_run.clone())
+                    .child(banners)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.first_run.clone()),
+                    )
                     .child(self.overlays.clone()),
             )
             .children(self.dialog_scrim(window, cx))
@@ -754,6 +769,12 @@ impl Render for Shell {
         let previous = self.shown.replace(page.clone());
         let page = self.page_layer(route.key(), page, previous, window, cx);
         let page = self.handover_layer(page, window, cx);
+        let banners = match compact {
+            true => div().into_any_element(),
+            false => self
+                .overlays
+                .update(cx, |overlays, cx| overlays.banners(window, cx)),
+        };
         // A skin with rounded panes sets the page and the side panel apart as tonal cards.
         let skin = components::style::chrome();
         let paned = skin.pane_radius > px(0.);
@@ -791,13 +812,45 @@ impl Render for Shell {
                 )
                 .into_any_element()
         });
-        let queue_column = (dock > 0.).then(|| {
+        // Docked beside a page that would fall under its floor, the queue floats over the page edge instead.
+        let queue_floats =
+            window.viewport_size().width - rail_room - gaps - panel_width < PAGE_FLOOR;
+        let queue_column = (dock > 0. && !queue_floats).then(|| {
             card(div())
                 .flex_shrink_0()
                 .overflow_hidden()
                 .w(panel_width * dock)
                 .opacity(dock)
                 .child(div().w(panel_width).h_full().child(self.side_panel.clone()))
+                .into_any_element()
+        });
+        let queue_overlay = (dock > 0. && queue_floats).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(components::style::black(MODAL_SCRIM * dock, cx)),
+                )
+                .child(
+                    card(div())
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .map(|panel| match queue_side {
+                            Side::Left => panel.left_0(),
+                            Side::Right => panel.right_0(),
+                        })
+                        .w(panel_width)
+                        .max_w_full()
+                        .overflow_hidden()
+                        .opacity(dock)
+                        .bg(cx.theme().background)
+                        .child(self.side_panel.clone()),
+                )
                 .into_any_element()
         });
         let (playlists_left, playlists_right) = match playlists_side {
@@ -815,7 +868,7 @@ impl Render for Shell {
         let body = if compact {
             self.mini_player.clone().into_any_element()
         } else if theme::mobile::is_compact(cx) {
-            self.phone_body(page, show_player_bar, panel_open && connected, cx)
+            self.phone_body(page, banners, show_player_bar, panel_open && connected, cx)
         } else {
             v_flex()
                 .size_full()
@@ -852,14 +905,22 @@ impl Render for Shell {
                         .children(playlists_left)
                         .children(queue_left)
                         .child(
-                            card(div())
+                            card(v_flex())
                                 .h_full()
                                 .flex_1()
                                 .min_w_0()
                                 .relative()
-                                // A disconnect dims the page and banners over it rather than
+                                // The banners push the page down; a disconnect dims it rather than
                                 // replacing the window, so what was on screen stays on screen.
-                                .child(topbar::content_frame(cx).h_full().child(page))
+                                .child(banners)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .child(topbar::content_frame(cx).h_full().child(page)),
+                                )
+                                .children(queue_overlay)
                                 .child(self.overlays.clone())
                                 .child(self.debug_overlay.clone()),
                         )

@@ -100,7 +100,7 @@ impl NowPlaying {
     ) -> AnyElement {
         let track = self.track(cx);
         let swap = self.swap_frame(track.as_ref(), window, cx);
-        let cover = self.cover_slot(BAR_COVER, track.as_ref(), &swap);
+        let cover = self.cover_slot(BAR_COVER, track.as_ref(), &swap, cx);
         let (playing, loaded) = {
             let player = PlayerModel::global(cx).read(cx);
             (player.is_playing(), player.track().is_some())

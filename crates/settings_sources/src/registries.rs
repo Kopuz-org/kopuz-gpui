@@ -1,13 +1,15 @@
 //! Radio registries: the station lists the radio page reads, enabled one by one.
 
+use std::collections::HashSet;
+
 use components::dialogs::{DialogSize, FormDialog};
 use components::format::{t, t_with};
-use components::{CheckRow, Disclosure, EmptyState, ErrorBanner};
+use components::{CheckRow, Disclosure, EmptyState, ErrorBanner, LabeledInput};
 use components::{icons, style};
 use config::{IntegrationsEdit, RadioRegistryOp, RegistryEntry, SettingsEdit};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -44,6 +46,7 @@ fn set_enabled(cx: &mut App, url: &str, enabled: bool) {
 pub struct RadioRegistries {
     expanded: bool,
     error: Option<SharedString>,
+    pending: HashSet<String>,
     add: Entity<AddRegistry>,
     _subscription: Subscription,
 }
@@ -55,6 +58,7 @@ impl RadioRegistries {
         Self {
             expanded: false,
             error: None,
+            pending: HashSet::new(),
             add,
             _subscription: cx.observe(&config, |_, _, cx| cx.notify()),
         }
@@ -83,6 +87,8 @@ impl RadioRegistries {
             cx.notify();
             return;
         }
+        self.pending.insert(url.clone());
+        cx.notify();
         let call = Link::global(cx).call({
             let url = url.clone();
             move |api| async move { api.validate_radio_registry(url).await }
@@ -90,8 +96,15 @@ impl RadioRegistries {
         cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |this, cx| {
+                this.pending.remove(&url);
                 match result {
-                    Ok(_) => set_enabled(cx, &url, true),
+                    Ok(_) => {
+                        set_enabled(cx, &url, true);
+                        store::Notices::info(
+                            t_with("radio_registry_enabled", &[("url", url.clone().into())]),
+                            cx,
+                        );
+                    }
                     Err(error) => {
                         this.error = Some(t_with(
                             "radio_registry_enable_failed",
@@ -107,7 +120,15 @@ impl RadioRegistries {
     }
 
     fn delete(&mut self, url: String, cx: &mut Context<Self>) {
-        edit_registry(cx, RadioRegistryOp::Remove { url });
+        let held = Self::entries(cx).into_iter().find(|entry| entry.url == url);
+        edit_registry(cx, RadioRegistryOp::Remove { url: url.clone() });
+        if let Some(entry) = held {
+            store::Notices::undo(
+                t_with("radio_registry_removed", &[("url", url.into())]),
+                move |cx| edit_registry(cx, RadioRegistryOp::Put(entry.clone())),
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -130,7 +151,7 @@ impl RadioRegistries {
         };
         CheckRow::new(format!("registry-{url}"), shown)
             .checked(entry.enabled)
-            .locked(locked)
+            .locked(locked || self.pending.contains(&url))
             .on_toggle(cx.listener({
                 let url = url.clone();
                 move |this: &mut Self, checked: &bool, _, cx| this.toggle(url.clone(), *checked, cx)
@@ -314,10 +335,11 @@ impl Render for AddRegistry {
         v_flex()
             .w_full()
             .gap_3()
-            .child(Input::new(&self.url).disabled(saving))
-            .when_some(self.error.clone(), |form, message| {
-                form.child(ErrorBanner::new(message))
-            })
+            .child(
+                LabeledInput::new(t("radio_registry_url"), &self.url)
+                    .disabled(saving)
+                    .problem(self.error.clone()),
+            )
             .child(
                 h_flex()
                     .w_full()

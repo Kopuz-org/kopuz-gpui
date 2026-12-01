@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use api::{LyricLineView, LyricsView as LyricsSource};
 use components::format::t;
 use components::lyric_line::{BLURRED_INK, sung_ink};
-use components::{LyricLine, style};
+use components::{EmptyState, LyricLine, icons, motion, style};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -32,7 +32,7 @@ const LINE_ASSUMED_MAX: f64 = 7.0;
 const MAX_WIPE: f64 = 1.2;
 const GLOW_DECAY: f64 = 0.6;
 const BACKGROUND_ALPHA: f32 = 0.7;
-const SLIDE_MS: f64 = 720.0;
+const SLIDE: Duration = Duration::from_millis(720);
 // Past this the list has moved under us (a remount or a resize), so re-park rather than wait.
 const REPARK_DRIFT: Pixels = px(24.);
 // Depth of field per line of distance and its clamp, in px, scaled to each layout's type.
@@ -325,6 +325,8 @@ enum Lyrics {
     /// A station, or nothing to ask about yet.
     Idle,
     Loading,
+    /// A read that failed for a reason other than there being no lyrics.
+    Failed(SharedString),
     Plain(SharedString),
     /// Unsynced words with a reading under some of their lines.
     Read(Vec<(SharedString, Option<SharedString>)>),
@@ -358,6 +360,7 @@ struct Slide {
     from: Pixels,
     to: Pixels,
     started: Instant,
+    duration: Duration,
 }
 
 /// The lyrics tab: the words for what is playing, and the sync that follows them.
@@ -526,7 +529,7 @@ impl LyricsView {
                             api::ErrorCode::NotFound => Lyrics::Plain(t("lyrics_not_found")),
                             _ => {
                                 tracing::warn!(%error, "lyrics could not be read");
-                                Lyrics::Plain(store::human(&error))
+                                Lyrics::Failed(store::human(&error))
                             }
                         }
                     }
@@ -558,7 +561,7 @@ impl LyricsView {
 
     fn rearm(&mut self, cx: &mut Context<Self>) {
         self.auto_sync = true;
-        self.start_slide();
+        self.start_slide(cx);
         cx.notify();
     }
 
@@ -575,19 +578,34 @@ impl LyricsView {
         Some(target.clamp(-furthest, px(0.)))
     }
 
-    fn start_slide(&mut self) {
+    /// Glide to `target`, or jump there when reduced motion has no time to give it.
+    fn slide_to(&mut self, target: Pixels, cx: &App) {
+        match motion::live(SLIDE, cx) {
+            Some(duration) => {
+                self.slide = Some(Slide {
+                    from: self.scroll.offset().y,
+                    to: target,
+                    started: Instant::now(),
+                    duration,
+                });
+            }
+            None => {
+                self.scroll
+                    .set_offset(point(self.scroll.offset().x, target));
+                self.slide = None;
+            }
+        }
+    }
+
+    fn start_slide(&mut self, cx: &App) {
         let Some(target) = self.active.and_then(|index| self.comfort_offset(index)) else {
             return;
         };
-        self.slide = Some(Slide {
-            from: self.scroll.offset().y,
-            to: target,
-            started: Instant::now(),
-        });
+        self.slide_to(target, cx);
     }
 
     /// Advance the glide, answering whether another frame is owed.
-    fn follow(&mut self, active: Option<usize>) -> bool {
+    fn follow(&mut self, active: Option<usize>, cx: &App) -> bool {
         let moved = active != self.active;
         self.active = active;
         if !self.auto_sync {
@@ -595,16 +613,12 @@ impl LyricsView {
             return false;
         }
         if moved {
-            self.start_slide();
+            self.start_slide(cx);
         } else if self.slide.is_none()
             && let Some(target) = self.active.and_then(|index| self.comfort_offset(index))
             && (target - self.scroll.offset().y).abs() > REPARK_DRIFT
         {
-            self.slide = Some(Slide {
-                from: self.scroll.offset().y,
-                to: target,
-                started: Instant::now(),
-            });
+            self.slide_to(target, cx);
         }
 
         let Some(slide) = &self.slide else {
@@ -613,7 +627,8 @@ impl LyricsView {
                 .active
                 .is_some_and(|index| self.comfort_offset(index).is_none());
         };
-        let progress = (slide.started.elapsed().as_secs_f64() * 1000.0 / SLIDE_MS).min(1.0);
+        let progress =
+            (slide.started.elapsed().as_secs_f64() / slide.duration.as_secs_f64()).min(1.0);
         let eased = 1.0 - (1.0 - progress).powi(3);
         let y = slide.from + (slide.to - slide.from) * eased as f32;
         self.scroll.set_offset(point(self.scroll.offset().x, y));
@@ -869,7 +884,7 @@ impl Render for LyricsView {
             // A pause between lines keeps the focus where it was rather than snapping every line sharp.
             anchor = depth_anchor(lines, main, time, &lit);
         }
-        let settling = self.follow(active);
+        let settling = self.follow(active, cx);
         // The sung words wear the cover's colour, clamped until it is legible on the background.
         let sung = sung_ink(window, cx);
         let large = self.large;
@@ -892,7 +907,21 @@ impl Render for LyricsView {
         };
 
         let body = match &self.lyrics {
-            Lyrics::Idle => div().into_any_element(),
+            Lyrics::Idle => EmptyState::new(t("lyrics_idle"))
+                .icon(icons::LYRICS)
+                .compact()
+                .into_any_element(),
+            Lyrics::Failed(message) => EmptyState::failed(
+                t("lyrics_load_failed"),
+                cx.listener(|this, _, _, cx| {
+                    this.lyrics = Lyrics::Loading;
+                    this.retry(cx);
+                    cx.notify();
+                }),
+            )
+            .detail(message.clone())
+            .compact()
+            .into_any_element(),
             Lyrics::Loading => div()
                 .size_full()
                 .flex()

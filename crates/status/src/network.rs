@@ -1,12 +1,11 @@
 //! The internet: said quietly across the top of the page while it is down, and offered back once it returns.
 
 use components::format::{t, t_with};
-use components::{Chip, ChipTone, icons, motion, style};
-use gpui_kit::component::tooltip::Tooltip;
+use components::{Chip, ChipTone, DismissButton, icons, style};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, div, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled,
+    Subscription, Window, div, px,
 };
 use store::{NetworkNotice, SourcesModel};
 
@@ -64,7 +63,7 @@ impl NetworkBanner {
 }
 
 impl Render for NetworkBanner {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = style::white(style::TEXT_SECONDARY, cx);
         match self.notice(cx) {
             None => div().into_any_element(),
@@ -78,8 +77,6 @@ impl Render for NetworkBanner {
                 .child(div().flex_1().min_w_0().child(t("error_network_down")))
                 .into_any_element(),
             Some(NetworkNotice::BackOnline { source }) => {
-                let focus = components::focus::handle("network-dismiss", window, cx);
-                let focused = focus.is_focused(window);
                 let sources = SourcesModel::global(cx).read(cx);
                 let name = sources
                     .sources()
@@ -89,14 +86,6 @@ impl Render for NetworkBanner {
                 let offer = NetworkNotice::BackOnline {
                     source: source.clone(),
                 };
-                let (over, pointer) = motion::hovered("network-dismiss-hover", window, cx);
-                let dismiss = motion::amount(
-                    "network-dismiss-alpha",
-                    if over { 1. } else { 0.5 },
-                    motion::FAST,
-                    window,
-                    cx,
-                );
                 Self::strip(cx)
                     .child(
                         icons::icon(icons::WIFI)
@@ -122,33 +111,15 @@ impl Render for NetworkBanner {
                                 });
                             }),
                     )
-                    .child(
-                        div()
-                            .id("network-dismiss")
-                            .track_focus(&focus)
-                            .tab_index(0)
-                            .flex()
-                            .flex_shrink_0()
-                            .p_1()
-                            .cursor_pointer()
-                            .opacity(if focused { 1. } else { dismiss })
-                            .on_hover(motion::track(pointer))
-                            .tooltip(|window, cx| Tooltip::new(t("close")).build(window, cx))
-                            .child(icons::icon(icons::CLOSE).size(GLYPH))
-                            .on_key_down({
-                                let offer = offer.clone();
-                                cx.listener(move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                        this.dismissed = Some(offer.clone());
-                                        cx.notify();
-                                    }
-                                })
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                    .child(DismissButton::new("network-dismiss").on_dismiss({
+                        let this = cx.entity();
+                        move |_, cx| {
+                            this.update(cx, |this, cx| {
                                 this.dismissed = Some(offer.clone());
                                 cx.notify();
-                            })),
-                    )
+                            })
+                        }
+                    }))
                     .into_any_element()
             }
         }

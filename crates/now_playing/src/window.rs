@@ -64,6 +64,9 @@ impl Render for MiniWindow {
                 if event.keystroke.key == "space" && this.focus.is_focused(window) {
                     store::PlayerModel::global(cx).update(cx, |player, cx| player.toggle(cx));
                     cx.stop_propagation();
+                } else if event.keystroke.key == "escape" {
+                    close_mini(cx);
+                    cx.stop_propagation();
                 }
             }))
             .relative()

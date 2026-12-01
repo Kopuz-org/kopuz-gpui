@@ -1,9 +1,12 @@
 //! The bar's track block: cover, text and marks, wired to the player; the paint is in `components`.
 
+use components::format::t;
 use components::{
-    Cover, MetaLayout, NowPlayingMeta, Picture, TrackMarks, WithContextMenu as _, menus, style,
+    Cover, MetaLayout, NowPlayingMeta, Picture, TrackMarks, WithContextMenu as _, icons, menus,
+    style,
 };
 use gpui_kit::base::ElementExt as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
@@ -18,6 +21,8 @@ use crate::NowPlaying;
 use crate::swap::SwapFrame;
 
 const MARK_GLYPH: Pixels = px(16.);
+const COVER_GROUP: &str = "bar-cover-group";
+const COVER_SCRIM: f32 = 0.5;
 /// `w-11 h-11`: the inline bar's cover, whatever size the split bar's preference asks for.
 const INLINE_COVER: Pixels = px(44.);
 
@@ -85,6 +90,7 @@ impl NowPlaying {
         size: Pixels,
         track: Option<&api::TrackInfo>,
         swap: &SwapFrame,
+        cx: &App,
     ) -> impl IntoElement + use<> {
         let picture = track.and_then(track_picture);
         let artwork = track.and_then(|track| track.artwork.clone());
@@ -107,9 +113,11 @@ impl NowPlaying {
         div()
             .flex_shrink_0()
             .id("bar-cover")
+            .group(COVER_GROUP)
             .relative()
             .on_prepaint(|bounds, _, cx| crate::remember_cover_slot(bounds, cx))
             .cursor_pointer()
+            .tooltip(|window, cx| Tooltip::new(t("now_playing")).build(window, cx))
             .on_click(|_, _, cx| {
                 Chrome::global(cx).update(cx, |chrome, cx| chrome.set_sheet(true, cx))
             })
@@ -118,6 +126,20 @@ impl NowPlaying {
                 div()
                     .opacity(swap.cover)
                     .child(cover(artwork.as_ref()).spot(picture.as_ref().map(Picture::spot))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(style::thumb_radius())
+                    .bg(style::black(COVER_SCRIM, cx))
+                    .text_color(style::white(1., cx))
+                    .opacity(0.)
+                    .group_hover(COVER_GROUP, |scrim| scrim.opacity(1.))
+                    .child(icons::icon(icons::EXPAND).size(MARK_GLYPH)),
             )
     }
 
@@ -133,7 +155,7 @@ impl NowPlaying {
         let scale = self.scale(cx);
         let origin = playing_from(cx);
         let swap = self.swap_frame(track.as_ref(), window, cx);
-        let cover = self.cover_slot(cover_size(scale, cx), track.as_ref(), &swap);
+        let cover = self.cover_slot(cover_size(scale, cx), track.as_ref(), &swap, cx);
         let meta = |id: &'static str, track: &api::TrackInfo| {
             NowPlayingMeta::new(id, track)
                 .layout(MetaLayout::Bar)
@@ -208,7 +230,7 @@ impl NowPlaying {
         let picture = track.as_ref().and_then(track_picture);
         let scale = self.scale(cx);
         let swap = self.swap_frame(track.as_ref(), window, cx);
-        let cover = self.cover_slot(INLINE_COVER * scale, track.as_ref(), &swap);
+        let cover = self.cover_slot(INLINE_COVER * scale, track.as_ref(), &swap, cx);
         let title = track.as_ref().map(|track| {
             NowPlayingMeta::new("bar", track)
                 .layout(MetaLayout::Inline)

@@ -1,7 +1,7 @@
 //! How Kopuz looks: its theme, chosen from examples drawn in each theme's own colours, and what the cover does to the background.
 
 use components::format::t;
-use components::{Segment, Segmented, SettingRow};
+use components::{Lockable as _, Segment, Segmented, SettingRow};
 use config::{BackgroundKey, SettingKey, SettingsEdit};
 use gpui_kit::component::v_flex;
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled};
@@ -46,14 +46,11 @@ impl FirstRun {
         let backdrop = Segmented::new("onboarding-backdrop")
             .segments(Backdrop::ALL.map(|look| Segment::new(label(look)).label(label(look))))
             .selected(Backdrop::ALL.iter().position(|look| *look == current))
+            .lock(pinned)
             .on_select(move |index, _, cx| {
                 let Some(look) = Backdrop::ALL.get(*index).copied() else {
                     return;
                 };
-                // A managed file pins these; the row says so, and a press must not try to write them.
-                if pinned {
-                    return;
-                }
                 let background = ConfigModel::global(cx).read(cx).config().background.clone();
                 for edit in look.edits(&background) {
                     ConfigModel::edit(cx, SettingsEdit::Background(edit));
@@ -77,7 +74,7 @@ impl FirstRun {
                     .child(
                         SettingRow::new(t("cover_art_background"))
                             .description(t("cover_art_background_description"))
-                            .control(backdrop)
+                            .setting(backdrop)
                             .bind("cover_art_background", cx)
                             // The look also writes the blur; a pin on either is a pin on the row.
                             .locked(pinned),

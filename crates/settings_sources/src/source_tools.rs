@@ -388,7 +388,15 @@ impl CloudStorage {
                         break;
                     }
                     Err(error) => {
-                        cx.update(|cx| Notices::error(error.to_string(), cx));
+                        cx.update(|cx| {
+                            Notices::error(
+                                t_with(
+                                    "music_upload_read_failed",
+                                    &[("error", error.to_string().into())],
+                                ),
+                                cx,
+                            )
+                        });
                         break;
                     }
                 };

@@ -13,7 +13,7 @@ mod toasts;
 mod update;
 mod url_download;
 
-use components::format::t;
+use components::format::{t, t_with};
 use components::{Heading, SectionHeading, icons, style};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenu;
@@ -247,17 +247,30 @@ impl StatusCluster {
 
     /// The count over a trigger, so something happening is visible without opening anything.
     fn badge(&self, count: usize, accent: gpui_kit::Hsla, cx: &App) -> Option<AnyElement> {
+        self.corner_badge(count, accent, false, cx)
+    }
+
+    /// A failure badge reads `!` at the bottom-right, so it is not told apart by colour alone.
+    fn corner_badge(
+        &self,
+        count: usize,
+        accent: gpui_kit::Hsla,
+        failure: bool,
+        cx: &App,
+    ) -> Option<AnyElement> {
         if count == 0 {
             return None;
         }
-        let label = match count > 9 {
-            true => SharedString::new_static("9+"),
-            false => SharedString::from(count.to_string()),
+        let label = match (failure, count > 9) {
+            (true, _) => SharedString::new_static("!"),
+            (false, true) => SharedString::new_static("9+"),
+            (false, false) => SharedString::from(count.to_string()),
         };
         Some(
             div()
                 .absolute()
-                .top(px(-2.))
+                .when(failure, |badge| badge.bottom(px(-2.)))
+                .when(!failure, |badge| badge.top(px(-2.)))
                 .right(px(-2.))
                 .min_w(BADGE)
                 .h(BADGE)
@@ -267,7 +280,7 @@ impl StatusCluster {
                 .justify_center()
                 .rounded_full()
                 .bg(accent)
-                .text_size(style::text_9())
+                .text_size(style::text_10())
                 .text_color(cx.theme().background)
                 .child(label)
                 .into_any_element(),
@@ -280,10 +293,6 @@ impl StatusCluster {
     /// opening the same popover the desktop's buttons open.
     pub fn phone_entries(this: &Entity<Self>, menu: PopupMenu, cx: &App) -> PopupMenu {
         let cluster = this.read(cx);
-        let counted = |label: SharedString, count: usize| match count {
-            0 => label,
-            count => SharedString::from(format!("{label} ({count})")),
-        };
         let entries = [
             (
                 Which::Activity,
@@ -361,15 +370,25 @@ impl Render for StatusCluster {
             Which::Activity,
             "status-activity",
             JOBS,
-            t("activity"),
+            counted(t("activity"), self.running),
             self.activity.clone().into(),
             cx,
         );
+        let downloads_tip = match self.pending + self.failed {
+            0 => t("downloads"),
+            _ => t_with(
+                "downloads_status",
+                &[
+                    ("pending", self.pending.to_string().into()),
+                    ("failed", self.failed.to_string().into()),
+                ],
+            ),
+        };
         let downloads = self.popover(
             Which::Downloads,
             "status-downloads",
             icons::DOWNLOAD,
-            t("downloads"),
+            downloads_tip,
             self.downloads.clone().into(),
             cx,
         );
@@ -385,9 +404,7 @@ impl Render for StatusCluster {
             return self.render_phone([jobs, downloads, centre], cx);
         }
         let queued = self.badge(self.pending, cx.theme().primary, cx);
-        let failed = self
-            .badge(self.failed, cx.theme().danger, cx)
-            .filter(|_| self.pending == 0);
+        let failed = self.corner_badge(self.failed, cx.theme().danger, true, cx);
         h_flex()
             .gap_0p5()
             .flex_shrink_0()
@@ -410,6 +427,13 @@ impl Render for StatusCluster {
                 cx,
             )))
             .into_any_element()
+    }
+}
+
+fn counted(label: SharedString, count: usize) -> SharedString {
+    match count {
+        0 => label,
+        count => SharedString::from(format!("{label} ({count})")),
     }
 }
 

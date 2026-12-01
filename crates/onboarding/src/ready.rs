@@ -20,12 +20,14 @@ impl FirstRun {
                 ],
             )),
             (None, true) => Some(t("first_run_sync_hint")),
-            (None, false) => None,
+            (None, false) => Some(t("onboarding_ready_no_source")),
         };
         let failed = self.outcome.is_some_and(|outcome| !outcome.ok);
-        let (glyph, ink) = match failed {
-            true => (icons::WARNING, cx.theme().warning),
-            false => (icons::CHECK, cx.theme().primary),
+        let no_source = self.outcome.is_none() && self.added.is_none();
+        let (glyph, ink) = match (failed, no_source) {
+            (true, _) => (icons::WARNING, cx.theme().warning),
+            (false, true) => (icons::LIBRARY, style::slate_400(cx)),
+            (false, false) => (icons::CHECK, cx.theme().primary),
         };
         crate::ui::card(cx)
             .items_center()

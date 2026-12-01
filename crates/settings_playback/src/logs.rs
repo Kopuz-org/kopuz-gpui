@@ -2,56 +2,60 @@
 
 use std::path::PathBuf;
 
-use components::format::t;
+use components::format::{t, t_with};
+use components::settings::SettingRow;
 use components::{icons, style};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::{AnyElement, App, IntoElement};
 use store::Notices;
 
 const EXPORT_NAME: &str = "kopuz-logs.txt";
 
-pub(crate) fn actions(cx: &App) -> impl IntoElement {
-    h_flex()
-        .flex_wrap()
-        .gap_3()
-        .px_5()
-        .pt_3()
-        .pb_5()
-        .child(
-            Button::new("open-logs-folder")
-                .custom(style::soft_button(cx.theme().foreground, cx))
-                .small()
-                .icon(icons::icon(icons::FOLDER))
-                .label(t("open_logs_folder"))
-                .on_click(|_, _, cx| open_folder(cx)),
-        )
-        .child(
-            Button::new("export-logs")
-                .custom(style::soft_button(cx.theme().foreground, cx))
-                .small()
-                .icon(icons::icon(icons::DOWNLOAD))
-                .label(t("export_logs"))
-                .on_click(|_, _, cx| export(cx)),
-        )
-        .when(cfg!(debug_assertions), |row| {
-            row.child(
+/// Each action as its own settings row, so a search finds it.
+pub(crate) fn rows(cx: &App) -> Vec<AnyElement> {
+    let open = Button::new("open-logs-folder")
+        .custom(style::soft_button(cx.theme().foreground, cx))
+        .small()
+        .icon(icons::icon(icons::FOLDER))
+        .label(t("open_logs_folder"))
+        .on_click(|_, _, cx| open_folder(cx));
+    let export_button = Button::new("export-logs")
+        .custom(style::soft_button(cx.theme().foreground, cx))
+        .small()
+        .icon(icons::icon(icons::DOWNLOAD))
+        .label(t("export_logs"))
+        .on_click(|_, _, cx| export(cx));
+    let mut rows = vec![
+        SettingRow::new(t("open_logs_folder")).control(open),
+        SettingRow::new(t("export_logs")).control(export_button),
+    ];
+    if cfg!(debug_assertions) {
+        // TODO(i18n): a debug-build tool, English-only in the Dioxus app too.
+        rows.push(
+            SettingRow::new("Trigger crash (debug)").control(
                 Button::new("trigger-crash")
                     .custom(style::soft_button(cx.theme().danger, cx))
                     .small()
                     .icon(icons::icon(icons::WARNING))
-                    // TODO(i18n): a debug-build tool, English-only in the Dioxus app too.
                     .label("Trigger crash (debug)")
                     .on_click(|_, _, _| panic!("manual crash trigger from settings (debug build)")),
-            )
-        })
+            ),
+        );
+    }
+    rows.into_iter()
+        .filter_map(|row| row.shown(cx))
+        .map(IntoElement::into_any_element)
+        .collect()
 }
 
 fn open_folder(cx: &mut App) {
     if let Err(error) = utils::logs::open_log_dir() {
         tracing::warn!(%error, "could not open the logs folder");
-        Notices::error(error.to_string(), cx);
+        Notices::error(
+            t_with("logs_open_failed", &[("error", error.to_string().into())]),
+            cx,
+        );
     }
 }
 
@@ -81,9 +85,17 @@ fn export(cx: &mut App) {
                 )
             })
             .await;
-        if let Err(error) = written {
-            tracing::warn!(%error, "could not export the logs");
-            cx.update(|cx| Notices::error(error.to_string(), cx));
+        match written {
+            Ok(_) => cx.update(|cx| Notices::info(t("logs_exported"), cx)),
+            Err(error) => {
+                tracing::warn!(%error, "could not export the logs");
+                cx.update(|cx| {
+                    Notices::error(
+                        t_with("logs_export_failed", &[("error", error.to_string().into())]),
+                        cx,
+                    )
+                });
+            }
         }
     })
     .detach();

@@ -176,9 +176,10 @@ impl NowPlaying {
         self.plugin_tab.clone().map(IntoElement::into_any_element)
     }
 
-    /// The tab to draw for `showing`: a plugin's whose plugin is gone is the queue instead.
+    /// The tab to draw for `showing`: a plugin's whose plugin is gone, or a stored Related, is the queue instead.
     pub(crate) fn resolve_tab(&mut self, showing: SheetTab, cx: &mut Context<Self>) -> SheetTab {
         match showing {
+            SheetTab::Related => SheetTab::Queue,
             SheetTab::Plugin if self.plugin_tab_to_draw(cx).is_none() => SheetTab::Queue,
             showing => showing,
         }

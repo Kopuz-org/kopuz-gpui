@@ -9,7 +9,9 @@ use components::format::{t, t_with};
 use components::settings::{
     Choice, SettingRow, SliderRow, on_slider_change, section, set_slider, slider_state, toggle_row,
 };
-use components::{Callout, CalloutTone, FieldChanged, Lockable as _, SchemaForm, icons};
+use components::{
+    Callout, CalloutTone, EmptyState, FieldChanged, Loading, Lockable as _, SchemaForm, icons,
+};
 use config::{
     ChannelMode, DeviceChangeBehavior, LYRICS_OFFSET_LIMIT_MS, LibraryEdit, LyricsEdit,
     OfflineQuality, PlaybackEdit, ReplayGainMode, SampleRateMode, SettingsEdit, StreamQuality,
@@ -174,6 +176,7 @@ impl PlaybackSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.notify();
         let query = query.read(cx);
         if query.is_loading() {
             return;
@@ -256,11 +259,27 @@ impl PlaybackSettings {
             .output_latency_ms()
             .unwrap_or(0);
 
+        let artwork_query = self.artwork_settings.clone();
+        let artwork_state = artwork_query.read(cx);
+        let artwork_error = artwork_state.error().map(store::human);
+        let artwork_pending = !artwork_state.is_settled();
+        let artwork_block = match (artwork_error, artwork_pending) {
+            (Some(detail), _) => EmptyState::failed(t("settings_read_failed"), move |_, _, cx| {
+                artwork_query.update(cx, |query, cx| query.refresh(cx))
+            })
+            .detail(detail)
+            .compact()
+            .into_any_element(),
+            (None, true) => Loading::new().compact().into_any_element(),
+            (None, false) => div()
+                .px_5()
+                .py_2p5()
+                .child(self.artwork.clone())
+                .into_any_element(),
+        };
+
         section(t("metadata"))
-            .children(components::settings::when_unfiltered(
-                div().px_5().py_2p5().child(self.artwork.clone()),
-                cx,
-            ))
+            .children(components::settings::when_unfiltered(artwork_block, cx))
             .children(
                 toggle_row(
                     "prefer_local_lyrics",
@@ -341,6 +360,7 @@ impl PlaybackSettings {
         let device_change = config.playback.device_change_behavior;
         let sample_rate = config.playback.sample_rate_mode;
         let output_device = config.playback.output_device.clone();
+        let devices_failed = self.output_devices.read(cx).error().is_some();
         let listed = self
             .output_devices
             .read(cx)
@@ -505,7 +525,10 @@ impl PlaybackSettings {
             .children(
                 SettingRow::new(t("output_device"))
                     .bind("output_device", cx)
-                    .description(t("output_device_description"))
+                    .description(match devices_failed {
+                        true => t("settings_read_failed"),
+                        false => t("output_device_description"),
+                    })
                     .setting(
                         Choice::new("output_device", output_device, devices).on_change(
                             ConfigModel::writer(|device| {
@@ -621,28 +644,29 @@ impl PlaybackSettings {
             .config()
             .system
             .tracing_enabled;
+        let tracing_row = toggle_row(
+            "tracing_enabled",
+            t("enable_tracing"),
+            tracing_enabled,
+            ConfigModel::writer(|on| SettingsEdit::System(SystemEdit::TracingEnabled(on))),
+        )
+        .bind("tracing_enabled", cx)
+        .description(t("enable_tracing_description"))
+        .shown(cx);
+        let warn = tracing_row.is_some();
         section(t("logs"))
-            .children(
-                toggle_row(
-                    "tracing_enabled",
-                    t("enable_tracing"),
-                    tracing_enabled,
-                    ConfigModel::writer(|on| SettingsEdit::System(SystemEdit::TracingEnabled(on))),
+            .children(tracing_row)
+            .when(warn, |section| {
+                section.child(
+                    div().px_5().pb_3().child(
+                        Callout::new(t("tracing_warning"))
+                            .tone(CalloutTone::Warning)
+                            .icon(icons::WARNING),
+                    ),
                 )
-                .bind("tracing_enabled", cx)
-                .description(t("enable_tracing_description"))
-                .shown(cx),
-            )
-            .children(components::settings::when_unfiltered(
-                div().px_5().pb_3().child(
-                    Callout::new(t("tracing_warning"))
-                        .tone(CalloutTone::Warning)
-                        .icon(icons::WARNING),
-                ),
-                cx,
-            ))
+            })
             .when(!cfg!(target_os = "android"), |section| {
-                section.children(components::settings::when_unfiltered(logs::actions(cx), cx))
+                section.children(logs::rows(cx))
             })
     }
 }

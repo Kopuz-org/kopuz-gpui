@@ -15,7 +15,9 @@ use api::{
     SearchResults, SearchSuggestion, Table,
 };
 use components::format::{t, t_with};
-use components::{Badge, CommandRow, EmptyState, KeyHint, SearchField, icons, motion, style};
+use components::{
+    Badge, CommandRow, EmptyState, KeyHint, Loading, SearchField, icons, motion, style,
+};
 use gpui_kit::component::input::{Escape, IndentInline, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -119,6 +121,10 @@ enum Act {
 
 /// One drawn row, already ranked.
 struct Item {
+    /// Names the row across rebuilds, so the highlight follows it when results land above it.
+    key: SharedString,
+    /// A destructive command, painted in the danger colour.
+    danger: bool,
     title: SharedString,
     subtitle: Option<SharedString>,
     icon: &'static str,
@@ -183,6 +189,10 @@ pub struct Palette {
     /// The track keys behind the track rows, in the order they are drawn.
     keys: Vec<String>,
     selected: usize,
+    /// The highlight was moved by hand, so a rebuild keeps it on its row rather than resetting it.
+    moved: bool,
+    /// The keyboard is scrolling, so a pointer resting over the list must not take the highlight.
+    pointer_parked: bool,
     open: bool,
     // Its own fade, so it can fold away after the shell stops asking for it.
     fade: motion::Fade,
@@ -241,6 +251,8 @@ impl Palette {
             lines: Vec::new(),
             keys: Vec::new(),
             selected: 0,
+            moved: false,
+            pointer_parked: false,
             open,
             fade: motion::Fade::hidden(),
             scroll: UniformListScrollHandle::new(),
@@ -258,6 +270,7 @@ impl Palette {
         self.mode = Mode::default();
         self.drill = None;
         self.selected = 0;
+        self.moved = false;
         self.debounce.cancel();
         self.was_focused = window.focused(cx);
         self.load(cx);
@@ -336,6 +349,7 @@ impl Palette {
         self.mode = mode;
         self.query = query.to_string();
         self.selected = 0;
+        self.moved = false;
         self.schedule(cx);
         self.rebuild(cx);
     }
@@ -387,6 +401,8 @@ impl Palette {
 
     fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.selected = mode::step(self.selected, self.items.len(), forward);
+        self.moved = true;
+        self.pointer_parked = true;
         self.reveal();
         cx.notify();
     }
@@ -414,6 +430,7 @@ impl Palette {
         };
         self.drill = Some(target);
         self.selected = 0;
+        self.moved = false;
         self.input
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.typed.clear();
@@ -430,6 +447,7 @@ impl Palette {
             return;
         }
         self.selected = 0;
+        self.moved = false;
         self.input
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.typed.clear();
@@ -604,11 +622,15 @@ impl Palette {
             // Last, because enter belongs to the best hit: the way out of the best few and into all of them.
             section(&mut lines, &mut items, t("discover"), self.browse_item());
         }
+        let held = self
+            .moved
+            .then(|| self.items.get(self.selected).map(|item| item.key.clone()));
         self.items = items;
         self.lines = lines;
-        if self.selected >= self.items.len() {
-            self.selected = 0;
-        }
+        self.selected = held
+            .flatten()
+            .and_then(|key| self.items.iter().position(|item| item.key == key))
+            .unwrap_or(0);
         self.reveal();
         cx.notify();
     }
@@ -631,7 +653,18 @@ impl Palette {
                 Some(target) => self.command_items(target, cx),
                 None => Vec::new(),
             },
-            Part::Commands => self.command_items(&Target::None, cx),
+            Part::Commands => {
+                let mut items = self.command_items(&Target::None, cx);
+                let sources = SourcesModel::global(cx).read(cx).sources().to_vec();
+                for source in sources {
+                    let target = Target::Source {
+                        id: source.id.clone().into(),
+                        name: source.name.clone().into(),
+                    };
+                    items.extend(self.command_items(&target, cx));
+                }
+                items
+            }
             Part::RecentCommands => self.recent_command_items(cx),
             Part::RecentSearches => self.recent_search_items(cx),
             Part::Suggestions => self.suggestion_items(cx),
@@ -684,6 +717,8 @@ impl Palette {
                 let title = SharedString::from(action.label.clone());
                 let score = fuzzy::score(&title, &self.query)?;
                 let item = Item {
+                    key: SharedString::from(format!("plugin:{}:{title}", action.plugin)),
+                    danger: false,
                     title,
                     subtitle: Some(SharedString::from(action.plugin.clone())),
                     icon: icons::GEARS,
@@ -705,6 +740,8 @@ impl Palette {
         cx: &gpui_kit::App,
     ) -> Item {
         Item {
+            key: SharedString::from(format!("cmd:{}:{}", command.id, target.label())),
+            danger: command.danger,
             title,
             subtitle: None,
             icon: command.icon.unwrap_or(icons::MORE),
@@ -724,6 +761,8 @@ impl Palette {
             return Vec::new();
         }
         vec![Item {
+            key: SharedString::from(format!("browse:{}", self.query)),
+            danger: false,
             title: t_with(
                 "palette_all_results",
                 &[("query", self.query.clone().into())],
@@ -763,6 +802,8 @@ impl Palette {
             .iter()
             .take(held.recents)
             .map(|query| Item {
+                key: SharedString::from(format!("recall:{query}")),
+                danger: false,
                 title: SharedString::from(query.clone()),
                 subtitle: None,
                 icon: icons::SEARCH,
@@ -789,6 +830,8 @@ impl Palette {
             .take(MANY)
             .enumerate()
             .map(|(at, track)| Item {
+                key: SharedString::from(format!("track:{}", track.key)),
+                danger: false,
                 title: SharedString::from(track.title.clone()),
                 subtitle: Some(SharedString::from(track.artist.clone())),
                 icon: icons::MUSIC,
@@ -822,6 +865,8 @@ impl Palette {
             .filter_map(|suggestion| match &suggestion.item {
                 Some(item) => suggested_item(item, cx),
                 None => Some(Item {
+                    key: SharedString::from(format!("suggest:{}", suggestion.text)),
+                    danger: false,
                     title: SharedString::from(suggestion.text.clone()),
                     subtitle: None,
                     icon: match suggestion.from_history {
@@ -863,6 +908,8 @@ impl Palette {
             scored.push((
                 score,
                 Item {
+                    key: SharedString::from(format!("album:{}", album.id)),
+                    danger: false,
                     title: SharedString::from(album.title.clone()),
                     subtitle: Some(SharedString::from(album.artist.clone())),
                     icon: icons::DISC,
@@ -895,6 +942,8 @@ impl Palette {
                 Some((
                     score,
                     Item {
+                        key: SharedString::from(format!("artist:{}", artist.key)),
+                        danger: false,
                         title: SharedString::from(artist.name.clone()),
                         subtitle: Some(t_with(
                             "track_count",
@@ -926,6 +975,8 @@ impl Palette {
                 Some((
                     score,
                     Item {
+                        key: SharedString::from(format!("playlist:{}", playlist.id)),
+                        danger: false,
                         title: SharedString::from(playlist.name.clone()),
                         subtitle: Some(t_with(
                             "track_count",
@@ -956,6 +1007,8 @@ impl Palette {
                 Some((
                     score,
                     Item {
+                        key: SharedString::from(format!("go:{}", place.name)),
+                        danger: false,
                         title,
                         subtitle: None,
                         icon: place.icon,
@@ -980,6 +1033,8 @@ impl Palette {
                 Some((
                     score,
                     Item {
+                        key: SharedString::from(format!("setting:{}:{title}", entry.slug)),
+                        danger: false,
                         title: title.clone(),
                         subtitle: Some(t("settings")),
                         icon: icons::SETTINGS,
@@ -1000,6 +1055,10 @@ impl Palette {
 
 /// A direct hit the source suggested: a song plays, anything else opens where its tile would.
 fn suggested_item(item: &CatalogItem, cx: &gpui_kit::App) -> Option<Item> {
+    let key = match &item.track {
+        Some(track) => format!("song:{}", track.key),
+        None => format!("catalog:{}", item.title),
+    };
     let (act, icon, target) = match &item.track {
         Some(track) => (
             Act::Song(track.key.clone()),
@@ -1019,6 +1078,8 @@ fn suggested_item(item: &CatalogItem, cx: &gpui_kit::App) -> Option<Item> {
         }
     };
     Some(Item {
+        key: SharedString::from(key),
+        danger: false,
         title: SharedString::from(item.title.clone()),
         subtitle: item.subtitle.clone().map(SharedString::from),
         icon,
@@ -1089,9 +1150,11 @@ impl Palette {
             .hint(item.hint.clone())
             .chosen(index == self.selected)
             .faded(item.faded)
+            .danger(item.danger)
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                if *over && this.selected != index {
+                if *over && !this.pointer_parked && this.selected != index {
                     this.selected = index;
+                    this.moved = true;
                     cx.notify();
                 }
             }))
@@ -1128,13 +1191,29 @@ impl Palette {
             )
     }
 
-    fn empty(&self) -> EmptyState {
+    fn empty(&self, cx: &gpui_kit::App) -> AnyElement {
+        let failed = self
+            .tracks
+            .as_ref()
+            .filter(|tracks| !self.query.is_empty() && tracks.read(cx).error().is_some());
+        if let Some(tracks) = failed {
+            let tracks = tracks.clone();
+            return EmptyState::failed(t("palette_search_failed"), move |_, _, cx| {
+                tracks.update(cx, |query, cx| query.refresh(cx))
+            })
+            .compact()
+            .into_any_element();
+        }
+        if self.drill.is_none() && self.mode == Mode::Everything && self.answered != self.asked {
+            return Loading::new().compact().into_any_element();
+        }
         EmptyState::new(match self.query.is_empty() {
             true => t("palette_empty"),
             false => t_with("no_results_found", &[("query", self.query.clone().into())]),
         })
         .icon(icons::SEARCH)
         .compact()
+        .into_any_element()
     }
 }
 
@@ -1235,29 +1314,41 @@ impl Render for Palette {
                                 ),
                             ),
                     )
-                    .when(count == 0, |panel| panel.child(self.empty()))
+                    .when(count == 0, |panel| panel.child(self.empty(cx)))
                     .when(count > 0, |panel| {
                         panel.child(
-                            div().w_full().h(height).py_1().child(
-                                uniform_list(
-                                    "palette-list",
-                                    count,
-                                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                        range
-                                            .map(|at| match &this.lines[at] {
-                                                Line::Head(title) => {
-                                                    this.head(title.clone(), cx).into_any_element()
-                                                }
-                                                Line::Row(index) => {
-                                                    this.row(*index, cx).into_any_element()
-                                                }
-                                            })
-                                            .collect()
-                                    }),
-                                )
-                                .track_scroll(&self.scroll)
-                                .size_full(),
-                            ),
+                            div()
+                                .w_full()
+                                .h(height)
+                                .py_1()
+                                .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                    if this.pointer_parked {
+                                        this.pointer_parked = false;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(
+                                    uniform_list(
+                                        "palette-list",
+                                        count,
+                                        cx.processor(
+                                            |this, range: std::ops::Range<usize>, _, cx| {
+                                                range
+                                                    .map(|at| match &this.lines[at] {
+                                                        Line::Head(title) => this
+                                                            .head(title.clone(), cx)
+                                                            .into_any_element(),
+                                                        Line::Row(index) => {
+                                                            this.row(*index, cx).into_any_element()
+                                                        }
+                                                    })
+                                                    .collect()
+                                            },
+                                        ),
+                                    )
+                                    .track_scroll(&self.scroll)
+                                    .size_full(),
+                                ),
                         )
                     })
                     .when(!touch, |panel| panel.child(self.footer(cx))),

@@ -2,14 +2,14 @@
 
 use components::format::t;
 use components::settings::{Choice, READOUT, SliderRow, Toggle, set_slider, slider_state};
-use components::{Lockable as _, motion, style};
+use components::{Lockable as _, motion, style, thin_slider};
 use config::{EqPreset, EqualizerSettings, PlaybackEdit, SettingsEdit};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled, Subscription, Window, div,
+    App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled, Subscription, Window, div, rems,
 };
 use link::Link;
 use store::ConfigModel;
@@ -25,9 +25,11 @@ const PREAMP_MIN_DB: f32 = -12.0;
 const PREAMP_MAX_DB: f32 = 6.0;
 const STEP_DB: f32 = 0.5;
 const CONFIG_KEY: &str = "equalizer";
+/// How faint the controls read while the equalizer is off.
+const DIMMED: f32 = 0.5;
 
 const BAND_LABELS: [&str; 10] = [
-    "32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
+    "32 Hz", "64 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz",
 ];
 
 pub struct Equalizer {
@@ -146,6 +148,7 @@ impl Render for Equalizer {
                     .w_full()
                     .gap_3()
                     .items_stretch()
+                    .flex_wrap()
                     .when(compact, |row| row.flex_col().items_start())
                     .child(
                         Toggle::new(CONFIG_KEY)
@@ -160,6 +163,7 @@ impl Render for Equalizer {
                     .child(
                         panel(cx)
                             .w_64()
+                            .when(!enabled, |preset| preset.opacity(DIMMED))
                             .when(compact, |preset| preset.w_full())
                             .child(div().text_xs().text_color(muted).child(t("eq_preset")))
                             .child(
@@ -172,6 +176,8 @@ impl Render for Equalizer {
                     .child(
                         panel(cx)
                             .flex_1()
+                            .min_w(rems(16.))
+                            .when(!enabled, |preamp| preamp.opacity(DIMMED))
                             .when(compact, |preamp| preamp.flex_none().w_full())
                             .gap_3()
                             .child(
@@ -194,10 +200,22 @@ impl Render for Equalizer {
                     ),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(style::slate_500(cx))
-                    .child(t("eq_graph_hint")),
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(style::slate_500(cx))
+                            .child(t("eq_graph_hint")),
+                    )
+                    .when(!enabled, |hint| {
+                        hint.child(
+                            div()
+                                .text_xs()
+                                .text_color(style::slate_500(cx))
+                                .child(t("eq_applies_when_on")),
+                        )
+                    }),
             )
             .child(
                 // The Dioxus panel drew a draggable SVG curve, which GPUI has no path element for.
@@ -205,6 +223,7 @@ impl Render for Equalizer {
                     .w_full()
                     .p_4()
                     .when(compact, |graph| graph.px_2())
+                    .when(!enabled, |graph| graph.opacity(DIMMED))
                     .rounded(style::radius_lg())
                     .border_1()
                     .border_color(style::white(GRAPH_BORDER, cx))
@@ -217,6 +236,7 @@ impl Render for Equalizer {
                             .justify_between()
                             .items_end()
                             .children(self.bands.iter().enumerate().map(|(index, band)| {
+                                let label = SharedString::from(BAND_LABELS[index]);
                                 v_flex()
                                     .gap_1()
                                     .items_center()
@@ -225,11 +245,23 @@ impl Render for Equalizer {
                                             .text_size(style::text_11())
                                             .text_color(readout)
                                             .child(SharedString::from(format!(
-                                                "{:+.1}",
+                                                "{:+.1} dB",
                                                 gains[index]
                                             ))),
                                     )
-                                    .child(Slider::new(band).vertical().disabled(locked))
+                                    .child(
+                                        thin_slider::focusable(
+                                            div()
+                                                .id(SharedString::from(format!("eq-band-{index}"))),
+                                            &SharedString::from(format!("eq-band-{index}")),
+                                            band,
+                                            Some(label),
+                                            locked,
+                                            window,
+                                            cx,
+                                        )
+                                        .child(Slider::new(band).vertical().disabled(locked)),
+                                    )
                                     .child(
                                         div()
                                             .text_size(style::text_11())

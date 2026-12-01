@@ -2,16 +2,18 @@
 
 use std::collections::HashMap;
 
-use components::format::t;
-use components::{ColorChanged, ColorField, Panel, ThemePreview, icons, style};
+use components::format::{t, t_with};
+use components::{
+    Callout, CalloutTone, ColorChanged, ColorField, FieldProblem, Panel, ThemePreview, icons, style,
+};
 use config::{CustomTheme, CustomThemeOp, SettingsEdit, UiEdit};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled, Subscription, Window, rems,
+    Styled, Subscription, Window, px, rems,
 };
 use store::ConfigModel;
 
@@ -78,6 +80,7 @@ pub struct ThemeEditor {
     vars: HashMap<String, String>,
     // What was last loaded or saved; anything else on screen is an edit nobody has kept yet.
     baseline: (String, HashMap<String, String>),
+    name_problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,7 +88,14 @@ impl ThemeEditor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let vars = default_vars();
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(t("my_custom_theme")));
-        let mut subscriptions = vec![cx.observe(&ConfigModel::global(cx), |_, _, cx| cx.notify())];
+        let mut subscriptions = vec![
+            cx.observe(&ConfigModel::global(cx), |_, _, cx| cx.notify()),
+            cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && this.name_problem.take().is_some() {
+                    cx.notify();
+                }
+            }),
+        ];
         let mut rows = Vec::new();
         for key in VAR_KEYS {
             let value = vars.get(*key).cloned().unwrap_or_default();
@@ -102,6 +112,7 @@ impl ThemeEditor {
             name,
             rows,
             baseline: (String::new(), vars.clone()),
+            name_problem: None,
             vars,
             _subscriptions: subscriptions,
         }
@@ -177,7 +188,13 @@ impl ThemeEditor {
         let name = self.name.read(cx).value().trim().to_string();
         let config = ConfigModel::global(cx);
         // Saving before the daemon's config arrived would be dropped, taking the edits with it.
-        if name.is_empty() || !config.read(cx).is_loaded() {
+        if name.is_empty() {
+            self.name_problem = Some(t("theme_name_required"));
+            self.name.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        if !config.read(cx).is_loaded() {
             return;
         }
         let vars = self.vars.clone();
@@ -328,6 +345,16 @@ impl ThemeEditor {
         .detach();
     }
 
+    /// The worse ratio of text and muted text on the background, when it is under AA.
+    fn low_contrast(&self) -> Option<f32> {
+        let colors = ::theme::Colors::from_vars(&self.vars)?;
+        let bg = components::color_field::parse_color(&colors.bg)?;
+        let text = components::color_field::parse_color(&colors.text)?;
+        let muted = components::color_field::parse_color(&colors.text_muted)?;
+        let ratio = ::theme::contrast(text, bg).min(::theme::contrast(muted, bg));
+        (ratio < ::theme::AA).then_some(ratio)
+    }
+
     fn saved_themes(&self, cx: &Context<Self>) -> Vec<(String, String)> {
         let mut themes: Vec<(String, String)> = ConfigModel::global(cx)
             .read(cx)
@@ -343,12 +370,14 @@ impl ThemeEditor {
 }
 
 impl Render for ThemeEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let saved = self.saved_themes(cx);
         let selected = self.selected.clone();
         let danger = cx.theme().danger;
         let dirty = self.dirty(cx);
-        let compact = ::theme::mobile::is_compact(cx);
+        let compact = ::theme::mobile::is_compact(cx) || window.viewport_size().width < px(1100.);
+        let contrast_low = self.low_contrast();
+        let name_problem = self.name_problem.clone();
         // The original laid the thirteen colors out in a two-column grid; GPUI has no grid.
         let columns = |parity: usize| {
             self.rows
@@ -402,9 +431,13 @@ impl Render for ThemeEditor {
                     .gap_5()
                     .when(compact, |form| form.flex_none().w_full())
                     .child(
-                        Panel::new(t("theme_name"))
-                            .dirty(dirty)
-                            .child(Input::new(&self.name)),
+                        Panel::new(t("theme_name")).dirty(dirty).child(
+                            v_flex()
+                                .w_full()
+                                .gap_1()
+                                .child(Input::new(&self.name))
+                                .children(name_problem.map(FieldProblem::new)),
+                        ),
                     )
                     .child(Panel::new(t("colors")).dirty(dirty).child(if compact {
                         v_flex()
@@ -420,12 +453,23 @@ impl Render for ThemeEditor {
                             .child(v_flex().flex_1().min_w_0().gap_3().children(columns(1)))
                     }))
                     .child(
-                        Panel::new(t("preview"))
-                            .dirty(dirty)
-                            .child(ThemePreview::new(self.vars.clone())),
+                        Panel::new(t("preview")).dirty(dirty).child(
+                            v_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(ThemePreview::new(self.vars.clone()))
+                                .children(contrast_low.map(|ratio| {
+                                    Callout::new(t_with(
+                                        "theme_contrast_low",
+                                        &[("ratio", format!("{ratio:.1}").into())],
+                                    ))
+                                    .tone(CalloutTone::Warning)
+                                })),
+                        ),
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_3()
                             .child(
                                 Button::new("save-theme")
@@ -468,11 +512,27 @@ impl Render for ThemeEditor {
                                         // Deleting the theme in use also resets you to default.
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let name = this.editing_name(cx);
+                                            let in_use =
+                                                this.selected.as_deref().is_some_and(|id| {
+                                                    ConfigModel::global(cx)
+                                                        .read(cx)
+                                                        .config()
+                                                        .ui
+                                                        .theme
+                                                        == id
+                                                });
+                                            let body = t_with(
+                                                match in_use {
+                                                    true => "theme_delete_in_use_body",
+                                                    false => "theme_delete_body",
+                                                },
+                                                &[("name", name.to_string().into())],
+                                            );
                                             let entity = cx.entity();
                                             components::dialogs::confirm(
                                                 components::dialogs::ConfirmKind::Delete,
                                                 t("delete"),
-                                                name,
+                                                body,
                                                 move |window, cx| {
                                                     entity.update(cx, |this, cx| {
                                                         this.delete_confirmed(window, cx)

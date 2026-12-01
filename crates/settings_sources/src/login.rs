@@ -1,9 +1,9 @@
 //! The username/password sign-in a server asks for when its `SignInKind` is `Password`.
 
 use api::SourceLoginRequest;
-use components::ErrorBanner;
 use components::dialogs::{DialogSize, FormDialog};
 use components::format::{t, t_with};
+use components::{ErrorBanner, FieldProblem, LabeledInput, tag_fields};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputContentType, InputState};
@@ -75,6 +75,8 @@ pub struct LoginForm {
     service: SharedString,
     username: Entity<InputState>,
     password: Entity<InputState>,
+    username_problem: Option<SharedString>,
+    password_problem: Option<SharedString>,
     error: Option<SharedString>,
     loading: bool,
 }
@@ -84,8 +86,10 @@ impl LoginForm {
         Self {
             server_id: String::new(),
             service: SharedString::default(),
-            username: cx.new(|cx| InputState::new(window, cx).placeholder(t("username"))),
-            password: cx.new(|cx| InputState::new(window, cx).placeholder(t("password"))),
+            username: cx.new(|cx| InputState::new(window, cx)),
+            password: cx.new(|cx| InputState::new(window, cx)),
+            username_problem: None,
+            password_problem: None,
             error: None,
             loading: false,
         }
@@ -106,6 +110,8 @@ impl LoginForm {
         self.password
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.error = None;
+        self.username_problem = None;
+        self.password_problem = None;
         self.loading = false;
         cx.notify();
     }
@@ -150,8 +156,14 @@ impl LoginForm {
             username: self.username.read(cx).value().to_string(),
             password: self.password.read(cx).value().to_string(),
         };
-        if request.username.is_empty() || request.password.is_empty() {
-            self.error = Some(t("username_and_password_required"));
+        self.username_problem = request.username.is_empty().then(|| t("username_required"));
+        self.password_problem = request.password.is_empty().then(|| t("password_required"));
+        if self.username_problem.is_some() || self.password_problem.is_some() {
+            let first = match self.username_problem.is_some() {
+                true => &self.username,
+                false => &self.password,
+            };
+            first.update(cx, |state, cx| state.focus(window, cx));
             cx.notify();
             return;
         }
@@ -170,6 +182,7 @@ impl LoginForm {
                 Ok(_) => {
                     cx.update(|window, cx| {
                         SourcesModel::global(cx).update(cx, |sources, cx| sources.refetch(cx));
+                        store::Notices::info(t("signed_in"), cx);
                         window.close_dialog(cx);
                     })
                     .ok();
@@ -196,12 +209,22 @@ impl Render for LoginForm {
         v_flex()
             .w_full()
             .gap_3()
-            .child(Input::new(&self.username).disabled(loading))
             .child(
-                Input::new(&self.password)
-                    .content_type(InputContentType::Password)
-                    .mask_toggle()
-                    .disabled(loading),
+                LabeledInput::new(t("username"), &self.username)
+                    .disabled(loading)
+                    .problem(self.username_problem.clone()),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(tag_fields::caption(t("password"), cx))
+                    .child(
+                        Input::new(&self.password)
+                            .content_type(InputContentType::Password)
+                            .mask_toggle()
+                            .disabled(loading),
+                    )
+                    .children(self.password_problem.clone().map(FieldProblem::new)),
             )
             .when_some(self.error.clone(), |form, message| {
                 form.child(ErrorBanner::new(message))

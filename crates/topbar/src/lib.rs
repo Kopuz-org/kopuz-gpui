@@ -598,6 +598,7 @@ impl TopBar {
     /// The sectioned sidebar: the switcher, each section under its heading, then the tools below a rule.
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let history = self.history(cx);
+        let search = self.search(cx);
         let artists_remote = store::SourcesModel::global(cx)
             .read(cx)
             .capabilities()
@@ -665,6 +666,7 @@ impl TopBar {
                     ),
                 )
             })
+            .child(div().w_full().px_2().pb_2().child(search))
             .child(
                 v_flex()
                     .id("nav-sidebar-entries")

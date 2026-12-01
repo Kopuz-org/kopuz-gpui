@@ -9,7 +9,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled, Task, Window, div,
+    Styled, Window, div,
 };
 use store::{Link, Notice, Notices};
 
@@ -18,9 +18,10 @@ pub(crate) fn open(keys: Vec<String>, window: &mut Window, cx: &mut App) {
         return;
     }
     let view = cx.new(|cx| BatchDialog::new(keys, window, cx));
-    let save = view.clone();
+    let (save, busy) = (view.clone(), view.clone());
     FormDialog::new(t("edit_metadata"))
         .size(DialogSize::Wide)
+        .busy_with(move |cx| busy.read(cx).saving)
         .on_submit(move |window, cx| save.update(cx, |this, cx| this.save(window, cx)))
         .open(view, window, cx);
 }
@@ -30,8 +31,9 @@ struct BatchDialog {
     artist: Entity<InputState>,
     album: Entity<InputState>,
     saving: bool,
+    /// How many of the selection's writes have landed.
+    progress: usize,
     failure: Option<SharedString>,
-    _save: Option<Task<()>>,
 }
 
 impl BatchDialog {
@@ -41,8 +43,8 @@ impl BatchDialog {
             artist: cx.new(|cx| InputState::new(window, cx).placeholder(t("metadata_batch_keep"))),
             album: cx.new(|cx| InputState::new(window, cx).placeholder(t("metadata_batch_keep"))),
             saving: false,
+            progress: 0,
             failure: None,
-            _save: None,
         }
     }
 
@@ -73,26 +75,45 @@ impl BatchDialog {
             })
             .collect();
         self.saving = true;
+        self.progress = 0;
         self.failure = None;
         cx.notify();
         let total = patches.len();
-        self._save = Some(cx.spawn_in(window, async move |this, cx| {
+        // Detached, so the writes in flight outlive the dialog.
+        cx.spawn_in(window, async move |this, cx| {
             let mut failure = None;
             let mut saved = 0;
             for patch in patches {
-                let Ok(call) = this.update(cx, |_, cx| {
+                let Ok(call) = cx.update(|_, cx| {
                     Link::global(cx)
                         .call(move |api| async move { api.update_track_metadata(patch).await })
                 }) else {
                     return;
                 };
                 match call.await {
-                    Ok(_) => saved += 1,
+                    Ok(_) => {
+                        saved += 1;
+                        this.update(cx, |this, cx| {
+                            this.progress = saved;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
                     Err(error) => {
                         failure = Some(error);
                         break;
                     }
                 }
+            }
+            // Said from here, so it still lands when the dialog was closed during the writes.
+            if failure.is_none() {
+                cx.update(|_, cx| {
+                    Notices::info(
+                        t_with("metadata_batch_saved", &[("count", saved.into())]),
+                        cx,
+                    )
+                })
+                .ok();
             }
             this.update_in(cx, |this, window, cx| {
                 this.saving = false;
@@ -118,7 +139,8 @@ impl BatchDialog {
                 }
             })
             .ok();
-        }));
+        })
+        .detach();
     }
 }
 
@@ -158,7 +180,16 @@ impl Render for BatchDialog {
                     .child(
                         Button::new("batch-save")
                             .primary()
-                            .label(if self.saving { t("saving") } else { t("save") })
+                            .label(match self.saving {
+                                true => t_with(
+                                    "metadata_batch_progress",
+                                    &[
+                                        ("done", self.progress.into()),
+                                        ("total", self.keys.len().into()),
+                                    ],
+                                ),
+                                false => t("save"),
+                            })
                             .loading(self.saving)
                             .disabled(self.saving || nothing)
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),

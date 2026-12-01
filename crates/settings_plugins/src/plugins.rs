@@ -2,7 +2,7 @@
 
 use api::{PluginCatalog, PluginInfo, PluginOrigin, Table};
 use components::format::{t, t_with};
-use components::{Badge, BadgeTone, EmptyState, Heading, SectionHeading};
+use components::{Badge, BadgeTone, EmptyState, Heading, Loading, SectionHeading};
 use components::{icons, style};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
@@ -214,13 +214,28 @@ impl Plugins {
         }
         // A package manager's plugin is its own to remove.
         if community && !plugin.system && on_disk(plugin) {
+            let name = SharedString::from(plugin.name.clone());
             actions = actions.child(
                 Button::new(SharedString::from(format!("plugin-remove-{id}")))
                     .custom(style::tint_text_button(cx.theme().danger, cx))
                     .small()
                     .label(t("plugin_remove"))
                     .disabled(!idle)
-                    .on_click(cx.listener(move |this, _, _, cx| this.uninstall(id.clone(), cx))),
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let this = cx.entity();
+                        let id = id.clone();
+                        components::dialogs::confirm(
+                            components::dialogs::ConfirmKind::Delete,
+                            name.clone(),
+                            t_with("plugin_remove_body", &[("name", name.to_string().into())]),
+                            move |_, cx| {
+                                let id = id.clone();
+                                this.update(cx, |this, cx| this.uninstall(id, cx));
+                            },
+                            window,
+                            cx,
+                        );
+                    })),
             );
         }
 
@@ -383,6 +398,11 @@ impl Render for Plugins {
                         .compact(),
                 ),
             );
+        }
+        if self.catalog.is_none() {
+            return ui::section(t("plugins"))
+                .opaque()
+                .child(card.child(Loading::new().compact()));
         }
         card = card.child(SectionHeading::new(t("plugins_installed")).heading(Heading::Group));
         for plugin in &installed {

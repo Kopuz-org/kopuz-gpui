@@ -8,8 +8,8 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled, Subscription, Window,
 };
-use store::LayoutModel;
 use store::layout::{Accent, Ambient, Motion, PageWidth, Section as Group};
+use store::{ConfigModel, LayoutModel};
 
 /// The scale steps the size setting offers, inside `layout::SCALE_RANGE`.
 const STEPS: &[f32] = &[0.8, 0.9, 1.0, 1.1, 1.25, 1.4];
@@ -64,7 +64,11 @@ impl General {
         Self {
             font,
             missing,
-            _subscriptions: vec![subscription, layout_subscription],
+            _subscriptions: vec![
+                subscription,
+                layout_subscription,
+                cx.observe(&ConfigModel::global(cx), |_, _, cx| cx.notify()),
+            ],
         }
     }
 }
@@ -78,13 +82,21 @@ impl Render for General {
         let scale = layout.interface.scale;
         let page_width = layout.interface.page_width;
         let similar_artists = layout.interface.similar_artists;
+        let typed_family = layout.interface.font.is_some();
+        let (reduced, font_file) = {
+            let ui = &ConfigModel::global(cx).read(cx).config().ui;
+            (ui.reduce_animations, !ui.custom_font_path.is_empty())
+        };
         v_flex()
             .w_full()
             .child(
                 section(t("interface_general"))
                     .children(
                         SettingRow::new(t("interface_motion"))
-                            .description(t("interface_motion_description"))
+                            .description(match reduced {
+                                true => t("interface_motion_overridden"),
+                                false => t("interface_motion_description"),
+                            })
                             .control(choice(
                                 "interface-motion",
                                 &motion,
@@ -187,6 +199,9 @@ impl Render for General {
                                     "interface_font_missing",
                                     &[("font", font.to_string().into())],
                                 ),
+                                None if typed_family && font_file => {
+                                    t("interface_font_overrides_file")
+                                }
                                 None => t("interface_font_description"),
                             })
                             .control(Input::new(&self.font).w(select_width()))

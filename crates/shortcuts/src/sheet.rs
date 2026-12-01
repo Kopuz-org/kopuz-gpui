@@ -6,8 +6,8 @@ use components::{Keycap, style};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
-    Window, div, px,
+    App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 const SHEET_HEIGHT: Pixels = px(520.);
@@ -49,13 +49,18 @@ fn body(cx: &App) -> impl IntoElement {
             .into_any_element();
         columns[index % COLUMNS].push(block);
     }
-    v_flex().w_full().max_h(SHEET_HEIGHT).child(
-        h_flex().w_full().gap_8().items_start().children(
-            columns
-                .into_iter()
-                .map(|column| v_flex().flex_1().min_w_0().gap_5().children(column)),
-        ),
-    )
+    v_flex()
+        .id("shortcut-sheet")
+        .w_full()
+        .max_h(SHEET_HEIGHT)
+        .overflow_y_scroll()
+        .child(
+            h_flex().w_full().gap_8().items_start().children(
+                columns
+                    .into_iter()
+                    .map(|column| v_flex().flex_1().min_w_0().gap_5().children(column)),
+            ),
+        )
 }
 
 fn line(entry: crate::Entry, cx: &App) -> impl IntoElement {

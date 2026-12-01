@@ -38,7 +38,7 @@ pub fn register(cx: &mut App) {
 
 fn open(key: String, editable: bool, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| MetadataDialog::new(key, editable, window, cx));
-    let (title, closable, submit) = (view.clone(), view.clone(), view.clone());
+    let (title, closable, submit, dirty) = (view.clone(), view.clone(), view.clone(), view.clone());
     FormDialog::new(t("metadata"))
         .title_with(move |cx| match title.read(cx).editing {
             true => t("edit_metadata"),
@@ -47,6 +47,7 @@ fn open(key: String, editable: bool, window: &mut Window, cx: &mut App) {
         .size(DialogSize::Wide)
         // An edit in progress is typed text; only Cancel or Save may end it.
         .closable_with(move |cx| !closable.read(cx).editing)
+        .dirty_with(move |cx| dirty.read(cx).editing)
         .footer(FormFooter::None)
         .on_submit(move |window, cx| match submit.read(cx).editing {
             true => submit.update(cx, |this, cx| this.save(window, cx)),
@@ -242,7 +243,10 @@ impl MetadataDialog {
                         Ok(bytes) => ArtworkChange::Set(bytes),
                         // Reading the picked file, not a daemon call: its own message is the one to show.
                         Err(error) => {
-                            let notice = Notice::new(api::NoticeLevel::Error, error.to_string());
+                            let notice = Notice::new(
+                                api::NoticeLevel::Error,
+                                t_with("cover_read_failed", &[("error", error.to_string().into())]),
+                            );
                             this.update(cx, |this, cx| this.held_open(notice, cx)).ok();
                             return;
                         }
@@ -439,8 +443,9 @@ impl Render for MetadataDialog {
                             .outline()
                             .icon(icons::icon(icons::EDIT))
                             .label(t("edit"))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.editing = true;
+                                this.title.update(cx, |state, cx| state.focus(window, cx));
                                 cx.notify();
                             })),
                     ),

@@ -2,15 +2,13 @@
 
 use api::{JobKind, JobProgress};
 use components::format::t;
-use components::{JobLine, ProgressBar, icons, motion, style};
+use components::{DismissButton, JobLine, ProgressBar, icons, motion, style};
 use gpui_kit::base::motion::{Easing, Presence, Transition};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, px,
+    ParentElement as _, Pixels, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 mod hint;
 
@@ -22,12 +20,10 @@ const SCAN_ROW_PY: Pixels = px(3.);
 const TINY_ICON: Pixels = px(9.);
 const SMALL_ICON: Pixels = px(12.);
 
-// `bg-black/30` behind the scan line, and the two off-scale text alphas it uses.
+// `bg-black/30` behind the scan line and its glyph alpha.
 const SCAN_SCRIM: f32 = 0.30;
 const SCAN_GLYPH: f32 = 0.30;
-const SCAN_TEXT: f32 = 0.35;
-// `text-white/40` on the dismiss ✕, and `bg-rose-500/15` behind the error banner.
-const DISMISS_TEXT: f32 = 0.40;
+// `bg-rose-500/15` behind the error banner.
 const BANNER_FILL: f32 = 0.15;
 const BANNER_EDGE: f32 = 0.20;
 // The page stays readable behind a disconnect, but not mistakable for live.
@@ -98,8 +94,8 @@ impl Overlays {
                     .bg(style::black(SCAN_SCRIM, cx))
                     .border_b_1()
                     .border_color(style::white(style::BORDER_SOFT, cx))
-                    .text_size(style::text_10())
-                    .text_color(style::white(SCAN_TEXT, cx))
+                    .text_xs()
+                    .text_color(style::slate_400(cx))
                     .child(
                         icons::icon(icons::DISC)
                             .size(TINY_ICON)
@@ -129,17 +125,7 @@ impl Overlays {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let focus = components::focus::handle("dismiss-playback-error", window, cx);
-        let focused = focus.is_focused(window);
         let danger = cx.theme().danger;
-        let (over, pointer) = motion::hovered("dismiss-error-hover", window, cx);
-        let dismiss = motion::amount(
-            "dismiss-error-alpha",
-            if over { 1. } else { 0.5 },
-            motion::FAST,
-            window,
-            cx,
-        );
         h_flex()
             .w_full()
             .flex_shrink_0()
@@ -165,28 +151,9 @@ impl Overlays {
                     .child(div().flex_1().min_w_0().child(message.clone())),
             )
             .child(
-                div()
-                    .id("dismiss-playback-error")
-                    .track_focus(&focus)
-                    .tab_index(0)
-                    .on_key_down(|event: &gpui_kit::KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            PlayerModel::global(cx)
-                                .update(cx, |player, cx| player.dismiss_error(cx));
-                        }
-                    })
-                    .flex()
-                    .flex_shrink_0()
-                    .p_1()
-                    .cursor_pointer()
-                    .opacity(if focused { 1. } else { dismiss })
-                    .text_color(style::white(DISMISS_TEXT, cx))
-                    .on_hover(motion::track(pointer))
-                    .tooltip(|window, cx| Tooltip::new(t("close")).build(window, cx))
-                    .child(icons::icon(icons::CLOSE).size(SMALL_ICON))
-                    .on_click(|_, _, cx| {
-                        PlayerModel::global(cx).update(cx, |player, cx| player.dismiss_error(cx))
-                    }),
+                DismissButton::new("dismiss-playback-error").on_dismiss(|_, cx| {
+                    PlayerModel::global(cx).update(cx, |player, cx| player.dismiss_error(cx))
+                }),
             )
             .into_any_element()
     }
@@ -200,26 +167,20 @@ fn appear(id: &'static str, window: &mut Window, cx: &mut App) -> f32 {
         .progress
 }
 
-impl Render for Overlays {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Overlays {
+    /// The update, network, scan and error strips, in flow so the page sits below them.
+    pub fn banners(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lost = ConnectionBanner::is_offline(cx);
         let scan = JobsModel::global(cx)
             .read(cx)
             .progress(JobKind::Scan)
             .cloned();
         let error = self.playback_error(cx);
-        let lost = ConnectionBanner::is_offline(cx);
-        let dimmed = self.offline_fade.sample(lost, motion::MEDIUM, window, cx);
-        let offline = dimmed > 0.;
         let network = !lost && self.network.read(cx).is_showing(cx);
         let update = !lost && self.update.read(cx).is_showing(cx);
-        let tips = match lost {
-            true => None,
-            false => hint::card(window, cx),
-        };
-        if scan.is_none() && error.is_none() && !offline && !network && !update && tips.is_none() {
+        if scan.is_none() && error.is_none() && !network && !update {
             return div().into_any_element();
         }
-
         let scan = scan.map(|progress| self.scan_banner(&progress, window, cx));
         let error = error.map(|message| self.error_banner(message, window, cx));
         let network = network.then(|| {
@@ -235,29 +196,47 @@ impl Render for Overlays {
                 .child(self.update.clone())
         });
         v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .children(update)
+            .children(network)
+            .children(scan)
+            .children(error)
+            .into_any_element()
+    }
+}
+
+impl Render for Overlays {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lost = ConnectionBanner::is_offline(cx);
+        let dimmed = self.offline_fade.sample(lost, motion::MEDIUM, window, cx);
+        let offline = dimmed > 0.;
+        let tips = match lost {
+            true => None,
+            false => hint::card(window, cx),
+        };
+        if !offline && tips.is_none() {
+            return div().into_any_element();
+        }
+        v_flex()
             .absolute()
             .inset_0()
             // The page stays where it was, dimmed, rather than being replaced by a status screen.
             .when(offline, |layer| {
-                layer.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .bg(style::black(OFFLINE_SCRIM * dimmed, cx)),
-                )
+                layer
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .bg(style::black(OFFLINE_SCRIM * dimmed, cx)),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .child(div().w_full().opacity(dimmed).child(self.banner.clone())),
+                    )
             })
-            .child(
-                v_flex()
-                    .w_full()
-                    .when(offline, |column| {
-                        column.child(div().w_full().opacity(dimmed).child(self.banner.clone()))
-                    })
-                    .children(update)
-                    .children(network)
-                    .children(scan)
-                    .children(error),
-            )
             .children(tips)
             .into_any_element()
     }
