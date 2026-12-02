@@ -140,16 +140,19 @@ fn frame(
     let target = state.clone();
     element
         .when(!disabled, |element| {
-            element
-                .key_context("Slider")
-                .track_focus(&handle)
-                .tab_index(0)
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if let Some(next) = key_step(event.keystroke.key.as_str()) {
-                        step_by(&target, next, unit, window, cx);
-                        cx.stop_propagation();
-                    }
-                })
+            focus::space_plays(
+                element
+                    .key_context("Slider")
+                    .track_focus(&handle)
+                    .tab_index(0),
+                &handle,
+            )
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if let Some(next) = key_step(event.keystroke.key.as_str()) {
+                    step_by(&target, next, unit, window, cx);
+                    cx.stop_propagation();
+                }
+            })
         })
         .role(Role::Slider)
         .aria_numeric_value(f64::from(value))

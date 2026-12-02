@@ -19,12 +19,13 @@ mod tray;
 
 use std::time::Instant;
 
+use components::focus::Escape;
 use gpui_kit::component::Root;
 use gpui_kit::{
     App, AppContext as _, Bounds, Global, KeyBinding, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, px, size,
 };
-use shell::{Back, Escape, Forward, QuickSearch, Shell, TogglePlayback, TogglePlaylistsPanel};
+use shell::{Back, Forward, QuickSearch, Shell, TogglePlayback, TogglePlaylistsPanel};
 
 /// Keep the saved window large enough for the navigation rail and a useful page area.
 const MAIN_WINDOW_MIN_SIZE: gpui_kit::Size<gpui_kit::Pixels> = size(px(720.), px(480.));

@@ -19,7 +19,7 @@ use api::{
 };
 use components::dialogs::{self, ConfirmKind};
 use components::format::t;
-use components::{EmptyState, PageHeader, TitleSize, icons, skin, style};
+use components::{EmptyState, PageHeader, TitleSize, focus, icons, skin, style};
 use config::{AlbumSortField, ListenNowStyle, SortCriterion, SortDirection};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -27,8 +27,8 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, div,
 };
 use store::layout::Ordered;
 use store::{
@@ -599,37 +599,40 @@ impl Render for Home {
             true => state.flex(),
             false => state,
         };
-        v_flex()
-            .id("home")
-            .key_context("Home")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                match this.editing && event.keystroke.key == "escape" {
-                    true => {
-                        this.editing = false;
-                        cx.notify();
-                    }
-                    false => cx.propagate(),
+        focus::space_plays(
+            v_flex()
+                .id("home")
+                .key_context("Home")
+                .track_focus(&self.focus),
+            &self.focus,
+        )
+        .on_action(
+            cx.listener(|this, _: &focus::Escape, _, cx| match this.editing {
+                true => {
+                    this.editing = false;
+                    cx.notify();
                 }
-            }))
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.page)
-            .map(|page| match compact {
-                true => page
-                    .px(components::phone::PAGE_PAD)
-                    .pt(components::phone::PAGE_PAD)
-                    .pb_16()
-                    .gap_6(),
-                false => page.p(skin::arrangement().pages.padding).pb_32().gap_12(),
-            })
-            .child(heading)
-            .children(banner)
-            .children(rows)
-            .when(bare && offline, |page| {
-                page.child(fit(EmptyState::offline()))
-            })
-            .children(empty.map(fit))
+                false => cx.propagate(),
+            }),
+        )
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&self.page)
+        .map(|page| match compact {
+            true => page
+                .px(components::phone::PAGE_PAD)
+                .pt(components::phone::PAGE_PAD)
+                .pb_16()
+                .gap_6(),
+            false => page.p(skin::arrangement().pages.padding).pb_32().gap_12(),
+        })
+        .child(heading)
+        .children(banner)
+        .children(rows)
+        .when(bare && offline, |page| {
+            page.child(fit(EmptyState::offline()))
+        })
+        .children(empty.map(fit))
     }
 }
 

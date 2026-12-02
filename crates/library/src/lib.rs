@@ -1277,60 +1277,59 @@ impl Render for Library {
         let picking = bar.is_some();
         let clearance = style::to_px(components::selection::clearance(PILL_LIFT), window);
         let compact = components::phone::is_compact(cx);
-        components::page()
-            .when(compact, |page| {
-                page.px(components::phone::PAGE_PAD)
-                    .pt(components::phone::PAGE_PAD)
-            })
-            .relative()
-            .track_focus(&self.focus)
-            .key_context("Library")
-            .tab_index(0)
-            .on_action(
-                cx.listener(|this, _: &FocusFilter, window, cx| this.focus_filter(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &CursorDown, _, cx| this.move_cursor(this.row_step(), cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &CursorUp, _, cx| this.move_cursor(-this.row_step(), cx)),
-            )
-            // Across a grid the side arrows step a tile; in a list they stay the player's seek.
-            .on_action(
-                cx.listener(|this, _: &CursorLeft, _, cx| match this.is_grid() {
-                    true => this.move_cursor(-1, cx),
-                    false => cx.propagate(),
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &CursorRight, _, cx| match this.is_grid() {
-                    true => this.move_cursor(1, cx),
-                    false => cx.propagate(),
-                }),
-            )
-            .on_action(cx.listener(|this, _: &SelectEverything, _, cx| this.select_everything(cx)))
-            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
-            .on_action(cx.listener(|this, _: &Activate, window, cx| this.activate(window, cx)))
-            .on_action(cx.listener(|this, _: &NextFacet, _, cx| this.cycle_facet(1, cx)))
-            .on_action(cx.listener(|this, _: &PreviousFacet, _, cx| this.cycle_facet(-1, cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        components::focus::space_plays(
+            components::page()
+                .when(compact, |page| {
+                    page.px(components::phone::PAGE_PAD)
+                        .pt(components::phone::PAGE_PAD)
+                })
+                .relative()
+                .track_focus(&self.focus),
+            &self.focus,
+        )
+        .key_context("Library")
+        .tab_index(0)
+        .on_action(cx.listener(|this, _: &FocusFilter, window, cx| this.focus_filter(window, cx)))
+        .on_action(cx.listener(|this, _: &CursorDown, _, cx| this.move_cursor(this.row_step(), cx)))
+        .on_action(cx.listener(|this, _: &CursorUp, _, cx| this.move_cursor(-this.row_step(), cx)))
+        // Across a grid the side arrows step a tile; in a list they stay the player's seek.
+        .on_action(
+            cx.listener(|this, _: &CursorLeft, _, cx| match this.is_grid() {
+                true => this.move_cursor(-1, cx),
+                false => cx.propagate(),
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &CursorRight, _, cx| match this.is_grid() {
+                true => this.move_cursor(1, cx),
+                false => cx.propagate(),
+            }),
+        )
+        .on_action(cx.listener(|this, _: &SelectEverything, _, cx| this.select_everything(cx)))
+        .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
+        .on_action(cx.listener(|this, _: &Activate, window, cx| this.activate(window, cx)))
+        .on_action(cx.listener(|this, _: &NextFacet, _, cx| this.cycle_facet(1, cx)))
+        .on_action(cx.listener(|this, _: &PreviousFacet, _, cx| this.cycle_facet(-1, cx)))
+        .on_key_down(
+            cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.type_ahead(event, window, cx)
-            }))
-            .child(chrome)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    // A held value that answers the previous filters is dimmed, never blanked.
-                    .when(dimmed, |body| body.opacity(0.55))
-                    .when(picking, |body| body.pb(clearance))
-                    .child(body)
-                    .when(dimmed, |body| {
-                        body.child(div().absolute().inset_0().occlude())
-                    }),
-            )
-            .children(bar)
+            }),
+        )
+        .child(chrome)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                // A held value that answers the previous filters is dimmed, never blanked.
+                .when(dimmed, |body| body.opacity(0.55))
+                .when(picking, |body| body.pb(clearance))
+                .child(body)
+                .when(dimmed, |body| {
+                    body.child(div().absolute().inset_0().occlude())
+                }),
+        )
+        .children(bar)
     }
 }
 

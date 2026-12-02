@@ -75,6 +75,7 @@ impl RenderOnce for RadioGroup {
             .position(|(value, _)| *value == self.chosen);
         let count = self.options.len();
         rv.update(cx, |rv, _| {
+            rv.activates_on_space(true);
             rv.set_len(count);
             if !held {
                 rv.set_cursor(picked.unwrap_or(0));

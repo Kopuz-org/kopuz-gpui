@@ -248,11 +248,16 @@ pub fn apply_easing(
     Theme::change(mode, window, cx);
 }
 
-/// Upstream toasts rise bottom-centre, clear of whatever the window keeps along its bottom edge.
-pub fn place_toasts(clearance: gpui_kit::Pixels, cx: &mut App) {
+/// Upstream toasts rise from `anchor`'s edge, `offset` in from it, clear of whatever the window keeps there.
+pub fn place_toasts(anchor: gpui_kit::Anchor, offset: gpui_kit::Pixels, cx: &mut App) {
     let notification = &mut Theme::global_mut(cx).notification;
-    notification.placement = gpui_kit::Anchor::BottomCenter;
-    notification.margins.bottom = clearance;
+    notification.placement = anchor;
+    match anchor {
+        gpui_kit::Anchor::TopLeft | gpui_kit::Anchor::TopCenter | gpui_kit::Anchor::TopRight => {
+            notification.margins.top = offset
+        }
+        _ => notification.margins.bottom = offset,
+    }
 }
 
 /// Apply a built-in theme by name, falling back to the default.
