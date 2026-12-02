@@ -269,12 +269,12 @@ impl RenderOnce for StepFrame {
                             .data(logo::BOLD_SVG.as_bytes()),
                     )
                     .child(SectionHeading::new(self.title))
-                    .child(
+                    .children((!self.subtitle.is_empty()).then(|| {
                         div()
                             .text_sm()
                             .text_color(style::slate_400(cx))
-                            .child(self.subtitle),
-                    ),
+                            .child(self.subtitle)
+                    })),
             )
             .children(self.stepper)
             .child(

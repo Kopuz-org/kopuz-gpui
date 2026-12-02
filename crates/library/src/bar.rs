@@ -114,8 +114,7 @@ impl Library {
                         .items_center()
                         .gap_2()
                         .child(switch)
-                        .child(div().flex_1())
-                        .child(controls),
+                        .child(div().ml_auto().child(controls)),
                 )
             }
         };

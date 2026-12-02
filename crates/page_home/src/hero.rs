@@ -32,8 +32,8 @@ pub(crate) const HEIGHT_STEP: u32 = 40;
 const PHONE_HEIGHT: u32 = 280;
 /// The hero's album title on a phone, where `text-5xl` would fit one word.
 const PHONE_TITLE: Pixels = px(28.);
-/// What the hero's body holds besides its title, in rems: the kicker and its gap, the title's gap, and Play.
-const FIXED_REMS: f32 = 1.75 + 1. + 2.75;
+/// What the hero's body holds besides its title, in rems: the title's gap and Play.
+const FIXED_REMS: f32 = 1. + 2.75;
 /// The artist line and its gap, in rems.
 const ARTIST_REMS: f32 = 1.75 + 2.;
 /// Where the wash starts to thin, as a share of the hero's width.
@@ -111,7 +111,7 @@ pub(crate) fn hero(hero: Hero<'_>, window: &mut Window, cx: &mut App) -> AnyElem
             }
         }
     };
-    focus::tab_stop(frame, &handle)
+    focus::tab_stop(frame.aria_label(t("featured_album")), &handle)
         .when(route.is_some() && !hero.editing, |frame| {
             frame
                 .cursor_pointer()
@@ -218,14 +218,6 @@ fn body(
             true => body.p(pad),
             false => body.px_12().py(pad),
         })
-        .child(
-            div()
-                .mb_3()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(cx.theme().primary)
-                .child(t("featured_album")),
-        )
         .child(
             div()
                 .id("home-hero-title")
@@ -441,6 +433,18 @@ mod tests {
     #[test]
     fn the_default_hero_keeps_one_full_line_and_the_artist() {
         assert_eq!(fit_lines(px(236.), px(60.), px(16.), true), (1, true));
+    }
+
+    #[test]
+    fn the_title_wraps_once_two_lines_and_the_artist_fit_exactly() {
+        assert_eq!(fit_lines(px(239.), px(60.), px(16.), true), (1, true));
+        assert_eq!(fit_lines(px(240.), px(60.), px(16.), true), (2, true));
+    }
+
+    #[test]
+    fn the_artist_drops_the_moment_one_line_and_it_no_longer_fit() {
+        assert_eq!(fit_lines(px(180.), px(60.), px(16.), true), (1, true));
+        assert_eq!(fit_lines(px(179.), px(60.), px(16.), true), (1, false));
     }
 
     #[test]

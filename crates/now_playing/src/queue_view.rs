@@ -515,13 +515,14 @@ impl QueueView {
                             .disabled(upcoming == 0)
                             .on_click(cx.listener(|this, _, _, cx| this.clear_upcoming(cx))),
                     )
-                    .child(div().flex_1())
                     .when(can_mix, |bar| {
                         bar.child(
-                            tool("queue-mix", icons::RADIO, cx)
-                                .tooltip(t("mix_from_queue"))
-                                .disabled(empty)
-                                .on_click(|_, _, cx| store::actions::start_queue_mix(cx)),
+                            div().ml_auto().child(
+                                tool("queue-mix", icons::RADIO, cx)
+                                    .tooltip(t("mix_from_queue"))
+                                    .disabled(empty)
+                                    .on_click(|_, _, cx| store::actions::start_queue_mix(cx)),
+                            ),
                         )
                     }),
             )

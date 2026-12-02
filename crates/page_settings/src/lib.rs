@@ -390,8 +390,7 @@ impl Settings {
             .w(rems(15.))
             .h_full()
             .px_3()
-            .pt_7()
-            .pb_7()
+            .py_8()
             .overflow_y_scroll()
             .border_r_1()
             .border_color(style::white(FAN_BORDER, cx))
@@ -485,7 +484,7 @@ impl Render for Settings {
                     .max_w(rems(80.))
                     .mx_auto()
                     .px_6()
-                    .py_7()
+                    .py_8()
                     .when(compact, |column| column.px_4().py_4())
                     .child(PageHeader::new(t("settings")))
                     .map(|page| {

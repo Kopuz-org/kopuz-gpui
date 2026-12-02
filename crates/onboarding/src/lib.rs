@@ -584,7 +584,7 @@ impl Render for FirstRun {
         };
         let subtitle = match step {
             Step::Welcome => t("onboarding_welcome_blurb"),
-            _ => t("first_run_subtitle"),
+            _ => "".into(),
         };
         let title = match (step, step.index()) {
             (Step::Welcome, _) => t("first_run_title"),

@@ -597,7 +597,7 @@ impl RenderOnce for Section {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(style::white(HEADING, cx))
-                                            .child(SharedString::from(self.title.to_uppercase())),
+                                            .child(self.title.clone()),
                                     )
                                     .child(
                                         icons::icon(if expanded {
