@@ -38,12 +38,12 @@ use store::{
 
 use data::{RECENT_TRACKS_WINDOW, RECENTLY_ADDED_WINDOW, Shelf};
 
-/// A source's feed for Home, and its chips, which Home draws over its first row rather than in the feed.
+/// A source's feed for Home; its chips are no longer drawn here.
 #[derive(Clone)]
 pub struct CatalogViews {
     pub chips: AnyView,
     pub feed: AnyView,
-    /// Whether For you wears the feed's opening line, or the feed keeps it.
+    /// Home claims the feed's opening line, an account name on some sources, and draws it nowhere.
     pub strapline_to_host: HandStrapline,
 }
 
@@ -73,27 +73,12 @@ pub(crate) struct Shared {
     offline: bool,
     catalog: bool,
     settled: bool,
-    // The feed's opening line, which For you wears instead.
-    pub(crate) strapline: Option<SharedString>,
 }
 
 impl Shared {
     fn read(home: &Home, cx: &App) -> Self {
         let sources = SourcesModel::global(cx).read(cx);
-        let strapline = sources
-            .has_catalog()
-            .then(|| {
-                let first = sources
-                    .capabilities()
-                    .pages
-                    .first()
-                    .map(|page| page.id.clone());
-                store::CatalogCache::strapline(&first.unwrap_or_default(), cx)
-            })
-            .flatten()
-            .map(SharedString::from);
         Self {
-            strapline,
             resume: resume::Resume::read(home.playing, cx),
             now: cards::Now::read(home.playing, cx),
             for_you: for_you::Status::read(cx),
@@ -143,8 +128,8 @@ pub struct Home {
     page: ScrollHandle,
     // The catalog section, and the source and page it was built for.
     catalog: Option<(String, CatalogViews)>,
-    // The feed the strapline was last handed over for, and whether it was.
-    handed: Option<(gpui_kit::EntityId, bool)>,
+    // The feed Home last claimed the opening line of.
+    handed: Option<gpui_kit::EntityId>,
     seed: u64,
     // The For you row's fade over its placeholder, kept here so a revisit finds it already in.
     for_you: components::motion::Fade,
@@ -481,13 +466,12 @@ impl Render for Home {
             true => self.catalog(window, cx),
             false => None,
         };
-        if let Some(views) = &catalog {
-            let handed = (views.feed.entity_id(), asks);
-            if self.handed != Some(handed) {
-                self.handed = Some(handed);
-                let hand = views.strapline_to_host.clone();
-                cx.defer(move |cx| hand(asks, cx));
-            }
+        if let Some(views) = &catalog
+            && self.handed != Some(views.feed.entity_id())
+        {
+            self.handed = Some(views.feed.entity_id());
+            let hand = views.strapline_to_host.clone();
+            cx.defer(move |cx| hand(true, cx));
         }
         let layout = store::layout(cx);
         let (hero_height, listed) = (
@@ -500,18 +484,12 @@ impl Render for Home {
             _ => Vec::new(),
         };
         let mut rows: Vec<AnyElement> = Vec::with_capacity(arranged.len());
-        // The chips head For you, or the feed where For you is not shown, whichever comes first.
-        let mut chips = catalog.as_ref().map(|views| views.chips.clone());
-        let headed = |chips: &mut Option<AnyView>, row: AnyElement| match chips.take() {
-            Some(chips) => v_flex().child(chips).child(row).into_any_element(),
-            None => row,
-        };
         for row in &arranged {
             let drawn: Option<AnyElement> = match row.drawn {
                 None => None,
                 Some(Drawn::Catalog) => catalog
                     .as_ref()
-                    .map(|views| headed(&mut chips, views.feed.clone().into_any_element())),
+                    .map(|views| views.feed.clone().into_any_element()),
                 Some(Drawn::Shelf(index)) => {
                     let shelf = &self.shelves[index];
                     let handle = self.scroll.get(shelf.name).cloned().unwrap_or_default();
@@ -528,17 +506,14 @@ impl Render for Home {
                             cx,
                         ),
                         data::Form::Ranked => ranked::ranked(shelf, cx),
-                        _ if shelf.name == "for_you" => headed(
-                            &mut chips,
-                            for_you::row(
-                                shelf,
-                                &shared,
-                                &self.for_you_last,
-                                &handle,
-                                &mut self.for_you,
-                                window,
-                                cx,
-                            ),
+                        _ if shelf.name == "for_you" => for_you::row(
+                            shelf,
+                            &shared,
+                            &self.for_you_last,
+                            &handle,
+                            &mut self.for_you,
+                            window,
+                            cx,
                         ),
                         _ if shelf.name == "listen_now" && listed => {
                             shelf::rows(shelf, &shared.now, window, cx)

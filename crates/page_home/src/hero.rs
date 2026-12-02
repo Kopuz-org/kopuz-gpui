@@ -36,6 +36,19 @@ const PHONE_TITLE: Pixels = px(28.);
 const FIXED_REMS: f32 = 1.75 + 1. + 2.75;
 /// The artist line and its gap, in rems.
 const ARTIST_REMS: f32 = 1.75 + 2.;
+/// Where the wash starts to thin, as a share of the hero's width.
+const WASH_HOLD: f32 = 0.5;
+/// How far across the title and artist may run, so they stay on the held part of the wash.
+const TEXT_REACH: f32 = 0.6;
+const WASH_FULL: f32 = 0.95;
+const WASH_EDGE: f32 = 0.2;
+
+/// The wash's alpha at `x` across the hero, as the two-stop gradient draws it.
+#[cfg(test)]
+fn wash_at(x: f32) -> f32 {
+    let t = ((x - WASH_HOLD) / (1. - WASH_HOLD)).clamp(0., 1.);
+    WASH_FULL + (WASH_EDGE - WASH_FULL) * t
+}
 
 /// `w-11 h-11`: the heart and the dots beside Start listening.
 const SIDE_BUTTON: Pixels = px(44.);
@@ -123,8 +136,8 @@ pub(crate) fn hero(hero: Hero<'_>, window: &mut Window, cx: &mut App) -> AnyElem
                 .rounded(radius)
                 .bg(linear_gradient(
                     90.,
-                    linear_color_stop(style::black(0.95, cx), 0.),
-                    linear_color_stop(style::black(0.2, cx), 1.),
+                    linear_color_stop(style::black(WASH_FULL, cx), WASH_HOLD),
+                    linear_color_stop(style::black(WASH_EDGE, cx), 1.),
                 )),
         )
         .child(room.probe())
@@ -196,7 +209,7 @@ fn body(
         Play::Album(id) => Some(id.clone()),
         _ => None,
     };
-    let muted = style::ink(style::TEXT_MUTED, cx);
+    let artist_ink = style::ink(style::TEXT_STRONG, cx);
     v_flex()
         .absolute()
         .inset_0()
@@ -218,7 +231,7 @@ fn body(
                 .id("home-hero-title")
                 .flex_shrink_0()
                 .mb_4()
-                .max_w_full()
+                .max_w(relative(TEXT_REACH))
                 .line_clamp(lines)
                 .text_ellipsis()
                 .tooltip(tip(tile.title.clone()))
@@ -237,12 +250,12 @@ fn body(
                 div()
                     .flex_shrink_0()
                     .mb_8()
-                    .max_w(rems(28.))
+                    .max_w(relative(TEXT_REACH))
                     .truncate()
                     .text_lg()
                     .line_height(rems(1.75))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(muted)
+                    .text_color(artist_ink)
                     .child(t_with(
                         "by_artist_full",
                         &[("artist", tile.subtitle.to_string().into())],
@@ -383,6 +396,47 @@ fn grip(height: u32, window: &mut Window, cx: &mut App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn channel(hex: u32, shift: u32) -> f32 {
+        ((hex >> shift) & 0xff) as f32 / 255.
+    }
+
+    fn mix(top: u32, over: [f32; 3], alpha: f32) -> [f32; 3] {
+        let top = [channel(top, 16), channel(top, 8), channel(top, 0)];
+        [0, 1, 2].map(|i| top[i] * alpha + over[i] * (1. - alpha))
+    }
+
+    fn luminance(rgb: [f32; 3]) -> f32 {
+        let lin = |c: f32| match c <= 0.03928 {
+            true => c / 12.92,
+            false => ((c + 0.055) / 1.055).powf(2.4),
+        };
+        0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+    }
+
+    fn ratio(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn the_wash_holds_under_the_text() {
+        assert!(wash_at(TEXT_REACH) >= 0.8 - f32::EPSILON);
+        assert_eq!(wash_at(0.), WASH_FULL);
+    }
+
+    #[test]
+    fn hero_text_reads_over_any_cover_in_dark_and_light() {
+        for (bg, fg) in [(0x141415, 0xffffff), (0xfafafa, 0x111111)] {
+            for cover in [[1.; 3], [0.; 3]] {
+                let ground = mix(bg, cover, wash_at(TEXT_REACH));
+                let title = mix(fg, [0.; 3], 1.);
+                assert!(ratio(title, ground) >= 3.0, "title {bg:x} over {cover:?}");
+                let artist = mix(fg, ground, 0.9);
+                assert!(ratio(artist, ground) >= 4.5, "artist {bg:x} over {cover:?}");
+            }
+        }
+    }
 
     #[test]
     fn the_default_hero_keeps_one_full_line_and_the_artist() {

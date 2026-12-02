@@ -1,7 +1,7 @@
 //! A shelf: the shared carousel, titled by its name and filled with its cards.
 
 use components::format::t;
-use components::{Carousel, Heading, SectionHeading};
+use components::{Arrows, Carousel, Heading, SectionHeading};
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, Pixels, ScrollHandle, Styled as _, Window,
@@ -63,6 +63,8 @@ pub(crate) fn carousel(shelf: &Shelf, handle: &ScrollHandle, now: &Now, size: Pi
         move |index, slot, _, _| card(&tiles[index], &now, size, slot),
     )
     .gap(px(GAP))
+    .arrows(Arrows::Always)
+    .grow_arrows(true)
     .heading(match shelf.form {
         Form::Mosaic => Heading::Lead,
         _ => Heading::Shelf,

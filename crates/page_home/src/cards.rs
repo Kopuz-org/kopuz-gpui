@@ -10,8 +10,8 @@ use crate::data::{Play, Tile};
 /// `gap-5` between cards.
 pub(crate) const GAP: f32 = 20.;
 
-/// `md:w-48`, which every shelf upstream settles on at desktop width.
-pub(crate) const TILE: Pixels = px(192.);
+/// The catalog's shelf tile (`discover/src/shelves.rs:26`), so Home's rows and the feed's line up.
+pub(crate) const TILE: Pixels = px(176.);
 
 /// A phone's card: two and a half to the screen's width, so a shelf reads as a row that scrolls.
 const PHONE_TILE: Pixels = px(148.);

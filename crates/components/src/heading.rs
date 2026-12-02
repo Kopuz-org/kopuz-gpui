@@ -29,7 +29,7 @@ pub enum Heading {
     Caption,
 }
 
-/// A section's heading row: an optional strapline over the title, and what sits at its end.
+/// A section's heading row: the title and what sits at its end, with an optional subtitle under it.
 #[derive(IntoElement)]
 pub struct SectionHeading {
     title: SharedString,
@@ -54,7 +54,7 @@ impl SectionHeading {
         }
     }
 
-    /// The small line over the title, such as what a catalog shelf is grouped by.
+    /// The muted line under the title, such as what a catalog shelf is grouped by.
     pub fn strapline(mut self, strapline: Option<impl Into<SharedString>>) -> Self {
         self.strapline = strapline.map(Into::into);
         self
@@ -97,7 +97,6 @@ impl SectionHeading {
 
 impl RenderOnce for SectionHeading {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let stacked = self.strapline.is_some();
         let heading = self.heading;
         let title = h_flex()
             .min_w_0()
@@ -134,29 +133,12 @@ impl RenderOnce for SectionHeading {
                 title.child(div().flex_shrink_0().child(count))
             })
             .children(self.beside);
-        h_flex()
+        let line = h_flex()
             .w_full()
             .justify_between()
+            .items_center()
             .gap_4()
-            .map(|row| match stacked {
-                true => row.items_end(),
-                false => row.items_center(),
-            })
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .when_some(self.strapline, |column, strapline| {
-                        column.child(
-                            div()
-                                .mb_0p5()
-                                .text_size(style::text_10())
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(style::white(0.4, cx))
-                                .child(strapline),
-                        )
-                    })
-                    .child(title),
-            )
+            .child(title)
             .when(!self.trailing.is_empty(), |row| {
                 row.child(
                     h_flex()
@@ -164,6 +146,21 @@ impl RenderOnce for SectionHeading {
                         .items_center()
                         .gap_4()
                         .children(self.trailing),
+                )
+            });
+        v_flex()
+            .w_full()
+            .gap_1()
+            .child(line)
+            .when_some(self.strapline, |column, strapline| {
+                column.child(
+                    div()
+                        .min_w_0()
+                        .line_clamp(2)
+                        .text_sm()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(style::ink(style::TEXT_SECONDARY, cx))
+                        .child(strapline),
                 )
             })
     }
