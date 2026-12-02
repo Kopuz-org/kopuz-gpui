@@ -68,6 +68,18 @@ impl Lerp for Mixed {
 
 /// The accent `surface` wears, eased over a track change; `base` is what the theme would paint.
 pub fn accent(surface: theme::Surface, base: Hsla, window: &mut Window, cx: &mut App) -> Hsla {
+    use gpui_kit::component::ActiveTheme as _;
+    if theme::worn(cx) && surface.allowed(store::layout(cx).accent) {
+        // A zero-length tween snaps, and keeps the channel current for a later per-site one.
+        let primary = cx.theme().primary;
+        return color_over(
+            id("accent", surface.key()),
+            primary,
+            Duration::ZERO,
+            window,
+            cx,
+        );
+    }
     let target = theme::accent_for(surface, window, cx).unwrap_or(base);
     color_over(
         id("accent", surface.key()),
@@ -390,9 +402,124 @@ pub fn track(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::{Context, Render, TestAppContext, div};
+    use store::layout::Accent;
+
     use super::*;
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    struct Probe {
+        surface: theme::Surface,
+        base: Hsla,
+        shown: Rc<Cell<Option<Hsla>>>,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.shown
+                .set(Some(accent(self.surface, self.base, window, cx)));
+            div()
+        }
+    }
+
+    fn boot(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            i18n::init("en");
+            link::init(
+                link::Address::Socket("/nonexistent/kopuz.sock".into()),
+                false,
+                cx,
+            )
+            .expect("an unconnected link");
+            store::init(cx);
+            theme::apply_named("default", None, cx);
+        });
+    }
+
+    fn cyan() -> Hsla {
+        gpui_kit::hsla(185. / 360., 0.8, 0.5, 1.)
+    }
+
+    fn hex(color: &str) -> Hsla {
+        Rgba::try_from(color)
+            .expect("a palette colour parses")
+            .into()
+    }
+
+    fn close(a: Hsla, b: Hsla) -> bool {
+        let (a, b): (Rgba, Rgba) = (a.into(), b.into());
+        [(a.r, b.r), (a.g, b.g), (a.b, b.b)]
+            .iter()
+            .all(|(a, b)| (a - b).abs() < 1e-3)
+    }
+
+    #[gpui_kit::test]
+    fn a_theme_change_keeps_the_worn_accent(cx: &mut TestAppContext) {
+        boot(cx);
+        cx.update(|cx| {
+            cx.set_global(theme::Worn {
+                shown: Some(cyan()),
+                cover_target: true,
+            });
+            theme::apply_named("nord", None, cx);
+            let nord = theme::palette("nord").expect("nord is built in");
+            assert!(close(cx.theme().primary, cyan()));
+            assert!(close(cx.theme().background, hex(nord.bg)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn motion_accent_returns_primary_while_worn(cx: &mut TestAppContext) {
+        boot(cx);
+        cx.update(|cx| {
+            cx.set_global(theme::Worn {
+                shown: Some(cyan()),
+                cover_target: true,
+            });
+            theme::apply_named("default", None, cx);
+        });
+        let base = gpui_kit::hsla(0., 0.8, 0.5, 1.);
+        let shown = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, _| Probe {
+            surface: theme::Surface::Chrome,
+            base,
+            shown: shown.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shown = shown.get().expect("probe rendered");
+            assert!(close(shown, cx.theme().primary));
+            assert!(close(shown, cyan()));
+            assert!(!close(shown, base));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn sheet_only_leaves_chrome_on_the_theme(cx: &mut TestAppContext) {
+        boot(cx);
+        cx.update(|cx| {
+            store::LayoutModel::edit(cx, |layout| layout.accent = Accent::SheetOnly);
+            let default = theme::palette("default").expect("default is built in");
+            assert!(close(cx.theme().primary, hex(default.accent)));
+            assert!(!theme::worn(cx));
+        });
+        let base = gpui_kit::hsla(0., 0.8, 0.5, 1.);
+        let shown = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, _| Probe {
+            surface: theme::Surface::Chrome,
+            base,
+            shown: shown.clone(),
+        });
+        cx.run_until_parked();
+        assert!(close(shown.get().expect("probe rendered"), base));
+    }
 
     #[test]
     fn progress_eases_out_from_nothing_to_settled() {

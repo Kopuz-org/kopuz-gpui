@@ -273,8 +273,8 @@ impl RenderOnce for TrackRow {
         let accent = cx.theme().primary;
         let touch = phone::is_touch(cx);
         let wash = match (self.playing, self.selected) {
-            (true, _) => style::accent(style::PLAYING, cx),
-            (false, true) => style::white(style::SELECTED, cx),
+            (_, true) => style::selected(cx),
+            (true, false) => style::accent(style::PLAYING, cx),
             (false, false) => style::white(0., cx),
         };
         let wash = match touch {
@@ -399,7 +399,11 @@ impl RenderOnce for TrackRow {
                 })
             })
             .when(self.cursor, |row| {
-                row.border_1().border_color(cx.theme().ring)
+                let edge = match crate::focus::keyboard(cx) {
+                    true => cx.theme().ring,
+                    false => style::white(0., cx),
+                };
+                row.border_1().border_color(edge)
             })
             .when_some(self.click, |row, click| {
                 row.on_click(move |event, window, cx| {
@@ -412,13 +416,7 @@ impl RenderOnce for TrackRow {
 
         let compact = phone::is_compact(cx);
         if compact || self.stacked {
-            let mut subtitle: SharedString = match self.album.is_empty() {
-                true => self.artist.clone(),
-                false => format!("{} · {}", self.artist, self.album).into(),
-            };
-            if !compact && !self.length.is_empty() {
-                subtitle = format!("{subtitle} · {}", self.length).into();
-            }
+            let subtitle = subtitle(&self.artist, &self.album, &self.length, compact);
             let subtitle_ink = style::slate_500(cx);
             let row = TwoLine {
                 slot,
@@ -855,6 +853,17 @@ fn link(
     .into_any_element()
 }
 
+/// A two-line row's second line: the non-empty parts of artist, album and (off compact) length.
+fn subtitle(artist: &str, album: &str, length: &str, compact: bool) -> SharedString {
+    let length = if compact { "" } else { length };
+    [artist, album, length]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+        .into()
+}
+
 fn dim(cell: Div, cx: &App) -> Div {
     // Small type needs more ink than a large label to stay readable.
     cell.text_xs()
@@ -865,7 +874,14 @@ fn dim(cell: Div, cx: &App) -> Div {
 mod tests {
     use gpui_kit::Task;
 
-    use super::{CopyMark, Press};
+    use super::{CopyMark, Press, subtitle};
+
+    #[test]
+    fn subtitle_skips_empty_parts() {
+        assert_eq!(&*subtitle("", "Album", "3:12", false), "Album · 3:12");
+        assert_eq!(&*subtitle("A", "", "", true), "A");
+        assert_eq!(&*subtitle("A", "B", "1:00", true), "A · B");
+    }
 
     #[test]
     fn a_download_outranks_a_cached_copy() {

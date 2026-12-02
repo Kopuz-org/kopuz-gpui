@@ -1,6 +1,7 @@
 //! The Kopuz GPUI app: its setup and main window. `main.rs` runs it on the desktop platform; an Android
 //! host hands in its own platform and the daemon core it runs in-process (`run_in_process`).
 
+mod accent_ease;
 #[cfg(not(target_os = "android"))]
 mod args;
 mod backdrop;

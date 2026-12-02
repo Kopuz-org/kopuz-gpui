@@ -2,19 +2,127 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeColor};
 use gpui_kit::{App, Hsla, Window};
 use store::ambient::{Ground, Spread};
 use store::layout::{Accent, Ambient};
 use store::{PlayerModel, Swatches, api::ArtworkRef};
+
+use crate::contrast::{AA_LARGE, contrast, over, readable_on};
+use crate::system::{HOVER_TONE, PRESS_TONE, argb, chroma, toned};
 
 /// How long the accent takes to travel on a track change.
 pub const ACCENT_TWEEN: Duration = Duration::from_millis(600);
 
 /// What a swatch is saturated to before chrome wears it; extraction favours mid-lightness over colour.
 const WORN_SATURATION: f32 = 0.62;
-/// Below this the cover has no colour of its own, and saturating it would invent one.
-const WORN_GREY: f32 = 0.3;
+/// Below this HCT chroma a cover has no colour of its own, and saturating it would invent one.
+pub const CHROMA_FLOOR: f64 = 15.0;
+
+/// What the accent resolves to, and whether it is the cover's rather than the theme's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Resolved {
+    pub accent: Hsla,
+    pub cover: bool,
+}
+
+/// The one accent: the cover's when it has colour and reads on `background`, else the theme's.
+pub fn resolve(theme: Hsla, vibrant: Option<Hsla>, background: Hsla, adaptive: bool) -> Resolved {
+    let kept = Resolved {
+        accent: theme,
+        cover: false,
+    };
+    let Some(vibrant) = vibrant.filter(|_| adaptive) else {
+        return kept;
+    };
+    if chroma(argb(vibrant)) < CHROMA_FLOOR {
+        return kept;
+    }
+    let worn = lend(vibrant, background);
+    // A ground the clamp cannot clear in either direction keeps the theme's own accent.
+    if contrast(worn, background) < AA_LARGE {
+        return kept;
+    }
+    Resolved {
+        accent: worn,
+        cover: true,
+    }
+}
+
+/// What the chrome is wearing: `shown` is `None` while the theme's own accent shows.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Worn {
+    pub shown: Option<Hsla>,
+    pub cover_target: bool,
+}
+
+impl gpui_kit::Global for Worn {}
+
+/// Write `accent` into every role the theme paints it through, leaving the surfaces alone.
+pub fn wear(colors: &mut ThemeColor, accent: Hsla, background: Hsla, dark: bool) {
+    let tone = |by: f64| {
+        let moved = toned(argb(accent), by, dark);
+        let channel = |value: u8| f32::from(value) / 255.;
+        let rgba = gpui_kit::Rgba {
+            r: channel(moved.red),
+            g: channel(moved.green),
+            b: channel(moved.blue),
+            a: 1.,
+        };
+        Hsla::from(rgba)
+    };
+    let (hover, press) = (tone(HOVER_TONE), tone(PRESS_TONE));
+    let wash = over(accent.opacity(0.35), background);
+    colors.primary = accent;
+    colors.primary_hover = hover;
+    colors.primary_active = press;
+    colors.ring = accent;
+    colors.link = accent;
+    colors.link_hover = hover;
+    colors.link_active = press;
+    colors.caret = accent;
+    colors.button_primary = accent;
+    colors.button_primary_hover = hover;
+    colors.button_primary_active = press;
+    colors.sidebar_primary = accent;
+    colors.list_active_border = accent;
+    colors.drag_border = accent;
+    colors.selection = wash;
+    colors.drop_target = wash;
+}
+
+/// Lay the worn accent over the theme just applied, so a recolour never flashes the theme's own.
+pub fn rewear(cx: &mut App) {
+    let Some(shown) = cx.try_global::<Worn>().and_then(|worn| worn.shown) else {
+        return;
+    };
+    let theme = Theme::global_mut(cx);
+    let (background, dark) = (theme.background, theme.is_dark());
+    wear(&mut theme.colors, shown, background, dark);
+    Theme::sync_base(cx);
+}
+
+/// Whether the driver owns the hue: it is heading to a cover's, or System colours already are the cover's.
+pub fn worn(cx: &App) -> bool {
+    cx.try_global::<Worn>()
+        .is_some_and(|worn| worn.cover_target)
+        || on_system(cx)
+}
+
+fn on_system(cx: &App) -> bool {
+    store::ConfigModel::global(cx).read(cx).config().ui.theme == crate::SYSTEM
+}
+
+/// The accent, background and appearance of the theme as it will land, for the driver to resolve against.
+pub fn settled_accent(cx: &App) -> (Hsla, Hsla, bool) {
+    let settled = crate::settled(cx);
+    let theme = cx.theme();
+    (
+        crate::parse(&settled.accent).unwrap_or(theme.primary),
+        crate::parse(&settled.bg).unwrap_or(theme.background),
+        settled.dark,
+    )
+}
 
 /// Where an accent is being asked for, which is what *sheet only* discriminates on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +142,7 @@ impl Surface {
         }
     }
 
-    fn allowed(self, accent: Accent) -> bool {
+    pub fn allowed(self, accent: Accent) -> bool {
         match accent {
             Accent::On => true,
             Accent::SheetOnly => self == Surface::Sheet,
@@ -59,19 +167,18 @@ pub fn accent_from(
     cx: &mut App,
 ) -> Option<Hsla> {
     let vibrant = swatches(artwork, window, cx)?.vibrant;
-    worn(vibrant, cx.theme().background)
+    let theme = cx.theme();
+    let resolved = resolve(theme.primary, Some(vibrant), theme.background, true);
+    resolved.cover.then_some(resolved.accent)
 }
 
-/// A swatch as chrome wears it, or `None` for a grey cover, which keeps the theme's own accent.
-fn worn(color: Hsla, background: Hsla) -> Option<Hsla> {
-    if color.s < WORN_GREY {
-        return None;
-    }
+/// A swatch as chrome wears it: saturated to the floor, then lifted or darkened until it reads on `background`.
+fn lend(color: Hsla, background: Hsla) -> Hsla {
     let saturated = Hsla {
         s: color.s.max(WORN_SATURATION),
         ..color
     };
-    Some(crate::readable_on(saturated, background))
+    readable_on(saturated, background)
 }
 
 /// The accent `surface` should be wearing: the playing cover's, or `None` to stay on the theme's.
@@ -132,39 +239,175 @@ fn playing_artwork(cx: &App) -> Option<ArtworkRef> {
 #[cfg(test)]
 mod tests {
     use gpui_kit::hsla;
+    use material_colors::color::Argb;
+    use material_colors::hct::Hct;
 
     use super::*;
+
+    const AA: f32 = crate::AA;
+
+    fn black() -> Hsla {
+        hsla(0., 0., 0., 1.)
+    }
+
+    /// The orange the default theme paints, standing in for any theme accent.
+    fn theme_accent() -> Hsla {
+        hsla(30. / 360., 0.7, 0.5, 1.)
+    }
 
     /// The steel blue a real cover extracted to, which read as dim and cleared only 4.12 on black.
     fn measured() -> Hsla {
         hsla(210. / 360., 0.386, 0.447, 1.)
     }
 
-    #[test]
-    fn a_muted_swatch_is_worn_louder_than_it_was_extracted() {
-        let background = hsla(0., 0., 0., 1.);
-        let accent = worn(measured(), background).expect("a coloured swatch is worn");
-        assert!(accent.s >= WORN_SATURATION, "{} is still muted", accent.s);
-        assert!(crate::contrast(accent, background) >= crate::AA);
+    /// A swatch at an exact HCT hue, chroma and tone.
+    fn hct(hue: f64, chroma: f64, tone: f64) -> Hsla {
+        let argb = Argb::from(Hct::from(hue, chroma, tone));
+        let channel = |value: u8| f32::from(value) / 255.;
+        gpui_kit::Rgba {
+            r: channel(argb.red),
+            g: channel(argb.green),
+            b: channel(argb.blue),
+            a: 1.,
+        }
+        .into()
+    }
+
+    fn parse(color: &str) -> Hsla {
+        crate::parse(color).expect("a palette colour parses")
     }
 
     #[test]
-    fn a_grey_cover_is_not_given_colour_it_does_not_have() {
+    fn a_grey_cover_keeps_the_theme_accent() {
         let grey = hsla(0., 0.04, 0.5, 1.);
-        assert_eq!(worn(grey, hsla(0., 0., 0., 1.)), None);
+        let resolved = resolve(theme_accent(), Some(grey), black(), true);
+        assert!(!resolved.cover);
+        assert_eq!(resolved.accent, theme_accent());
     }
 
     #[test]
-    fn a_cover_just_above_grey_still_lends_its_colour() {
-        let faint = hsla(0.6, WORN_GREY, 0.5, 1.);
-        assert!(worn(faint, hsla(0., 0., 0., 1.)).is_some());
+    fn a_near_black_tinted_cover_is_not_given_colour() {
+        let tinted = hsla(0.6, 0.5, 0.08, 1.);
+        assert!(chroma(argb(tinted)) < CHROMA_FLOOR);
+        assert!(!resolve(theme_accent(), Some(tinted), black(), true).cover);
+    }
+
+    #[test]
+    fn a_faint_but_real_colour_still_lends_it() {
+        let faint = hct(260., CHROMA_FLOOR + 5., 50.);
+        assert!(chroma(argb(faint)) >= CHROMA_FLOOR);
+        assert!(resolve(theme_accent(), Some(faint), black(), true).cover);
+    }
+
+    #[test]
+    fn the_measured_steel_blue_is_worn_louder_and_clears_aa() {
+        let resolved = resolve(theme_accent(), Some(measured()), black(), true);
+        assert!(resolved.cover);
+        assert!(
+            resolved.accent.s >= WORN_SATURATION,
+            "{} is still muted",
+            resolved.accent.s
+        );
+        assert!(contrast(resolved.accent, black()) >= AA);
+    }
+
+    #[test]
+    fn a_ground_the_clamp_cannot_clear_keeps_the_theme_accent() {
+        let ground = hsla(0., 0., 0.5, 1.);
+        let red = hsla(0., 0.8, 0.5, 1.);
+        let resolved = resolve(theme_accent(), Some(red), ground, true);
+        match resolved.cover {
+            true => assert!(contrast(resolved.accent, ground) >= AA_LARGE),
+            false => assert_eq!(resolved.accent, theme_accent()),
+        }
+    }
+
+    #[test]
+    fn adaptive_off_always_returns_the_theme_accent() {
+        let red = hsla(0., 0.8, 0.5, 1.);
+        let resolved = resolve(theme_accent(), Some(red), black(), false);
+        assert!(!resolved.cover);
+        assert_eq!(resolved.accent, theme_accent());
+    }
+
+    #[test]
+    fn every_built_in_palette_resolves_to_aa() {
+        let swatches = [
+            hsla(0., 0.8, 0.5, 1.),
+            hsla(185. / 360., 0.8, 0.5, 1.),
+            hsla(40. / 360., 0.9, 0.5, 1.),
+            measured(),
+        ];
+        for palette in crate::BUILT_IN {
+            let (accent, background) = (parse(palette.accent), parse(palette.bg));
+            for swatch in swatches {
+                let resolved = resolve(accent, Some(swatch), background, true);
+                let name = palette.name;
+                match resolved.cover {
+                    true => assert!(
+                        contrast(resolved.accent, background) >= AA - 0.01,
+                        "{name} {swatch:?}"
+                    ),
+                    false => assert_eq!(resolved.accent, accent, "{name} {swatch:?}"),
+                }
+            }
+        }
     }
 
     #[test]
     fn a_light_theme_darkens_the_accent_rather_than_brightening_it() {
-        let pale = hsla(210. / 360., 0.386, 0.75, 1.);
-        let accent = worn(pale, hsla(0., 0., 1., 1.)).expect("a coloured swatch is worn");
-        assert!(accent.l < pale.l);
+        let pale = hsla(210. / 360., 0.6, 0.75, 1.);
+        let resolved = resolve(theme_accent(), Some(pale), hsla(0., 0., 1., 1.), true);
+        assert!(resolved.cover);
+        assert!(resolved.accent.l < pale.l);
+    }
+
+    #[test]
+    fn wear_patches_every_accent_role_and_nothing_else() {
+        let (background, foreground, label) = (
+            hsla(0., 0., 0.05, 1.),
+            hsla(0., 0., 0.95, 1.),
+            hsla(0., 0., 0.05, 1.),
+        );
+        let mut colors = ThemeColor {
+            background,
+            foreground,
+            primary_foreground: label,
+            ..ThemeColor::default()
+        };
+        let accent = hsla(190. / 360., 0.7, 0.5, 1.);
+        wear(&mut colors, accent, background, true);
+        for role in [
+            colors.primary,
+            colors.ring,
+            colors.link,
+            colors.caret,
+            colors.button_primary,
+            colors.sidebar_primary,
+            colors.list_active_border,
+            colors.drag_border,
+        ] {
+            assert_eq!(role, accent);
+        }
+        assert_eq!(colors.background, background);
+        assert_eq!(colors.foreground, foreground);
+        assert_eq!(colors.primary_foreground, label);
+    }
+
+    #[test]
+    fn wear_derives_distinct_hover_and_press() {
+        let background = hsla(0., 0., 0.05, 1.);
+        let mut colors = ThemeColor {
+            background,
+            ..ThemeColor::default()
+        };
+        let accent = hsla(0., 0.7, 0.45, 1.);
+        wear(&mut colors, accent, background, true);
+        assert_ne!(colors.primary_hover, colors.primary);
+        assert_ne!(colors.primary_active, colors.primary_hover);
+        let on = |fill: Hsla| contrast(fill, background);
+        assert!(on(colors.primary_hover) >= on(colors.primary));
+        assert!(on(colors.primary_active) >= on(colors.primary_hover));
     }
 
     #[test]

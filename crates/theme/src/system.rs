@@ -42,22 +42,22 @@ fn tonal_spot(seed: Argb, dark: bool) -> DynamicScheme {
     SchemeTonalSpot::new(Hct::new(seed), dark, Some(0.0)).scheme
 }
 
-fn chroma(color: Argb) -> f64 {
+pub(crate) fn chroma(color: Argb) -> f64 {
     Hct::new(color).get_chroma()
 }
 
-fn argb(color: gpui_kit::Hsla) -> Argb {
+pub(crate) fn argb(color: gpui_kit::Hsla) -> Argb {
     let rgba = gpui_kit::Rgba::from(color);
     let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
     Argb::new(255, channel(rgba.r), channel(rgba.g), channel(rgba.b))
 }
 
 /// How far, in HCT tone, a primary button moves on hover and on press.
-const HOVER_TONE: f64 = 5.0;
-const PRESS_TONE: f64 = 10.0;
+pub(crate) const HOVER_TONE: f64 = 5.0;
+pub(crate) const PRESS_TONE: f64 = 10.0;
 
 /// `color` moved `by` tones away from the background, which is also away from the button's label.
-fn toned(color: Argb, by: f64, dark: bool) -> Argb {
+pub(crate) fn toned(color: Argb, by: f64, dark: bool) -> Argb {
     let mut hct = Hct::new(color);
     let tone = match dark {
         true => hct.get_tone() + by,

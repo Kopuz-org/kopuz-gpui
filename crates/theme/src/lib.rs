@@ -15,7 +15,8 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{App, Window};
 
 pub use accent::{
-    ACCENT_TWEEN, Surface, accent_for, accent_from, ambient, ground, swatches, wash_for,
+    ACCENT_TWEEN, CHROMA_FLOOR, Resolved, Surface, Worn, accent_for, accent_from, ambient, ground,
+    resolve, rewear, settled_accent, swatches, wash_for, wear, worn,
 };
 pub use contrast::{AA, AA_LARGE, contrast, luminance, over, readable, readable_at, readable_on};
 pub use live::{LIVE, live_colors};
@@ -246,6 +247,13 @@ pub fn apply_easing(
         theme.light_theme = config;
     }
     Theme::change(mode, window, cx);
+    accent::rewear(cx);
+}
+
+/// Lay the showing colours over the theme again, which drops whatever accent was worn on top of them.
+pub fn restore(window: &mut Window, cx: &mut App) {
+    let name = Theme::global(cx).theme_name().to_string();
+    apply_easing(&name, &colors(cx), &settled(cx), Some(window), cx);
 }
 
 /// Upstream toasts rise from `anchor`'s edge, `offset` in from it, clear of whatever the window keeps there.

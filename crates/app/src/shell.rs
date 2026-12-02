@@ -173,6 +173,7 @@ pub struct Shell {
     frame_mode: config::TitlebarMode,
     shown_artwork: Option<api::ArtworkRef>,
     system_ease: crate::system_ease::SystemEase,
+    accent_ease: crate::accent_ease::AccentEase,
     // The route last drawn and the incoming page's fade, kept here so a cached page fades like a new one.
     page_key: String,
     page_fade: motion::Fade,
@@ -377,6 +378,7 @@ impl Shell {
             frame_mode,
             shown_artwork: None,
             system_ease: Default::default(),
+            accent_ease: Default::default(),
             page_key: String::new(),
             page_fade: motion::Fade::hidden(),
             page_leaving: None,
@@ -746,6 +748,7 @@ impl Render for Shell {
             // Picking System again snaps to its scheme, as picking any theme does.
             self.system_ease = Default::default();
         }
+        self.accent_ease.follow(window, cx);
         if let Some(loader) = self.loader.clone() {
             let loader = safe_area(div(), cx)
                 .size_full()

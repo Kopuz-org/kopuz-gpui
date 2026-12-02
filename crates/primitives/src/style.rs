@@ -29,8 +29,8 @@ pub const TEXT_SUBTLE: f32 = 0.45;
 pub const TEXT_DIM: f32 = 0.30;
 /// `text-white/20`, a placeholder glyph.
 pub const TEXT_FAINT: f32 = 0.20;
-/// The `inset 0 0 0 9999px rgba(255,255,255,0.07)` a selected row is washed with.
-pub const SELECTED: f32 = 0.07;
+/// How much of the accent a selected row or tile is filled with.
+pub const SELECTION: f32 = 0.14;
 /// `color-mix(… indigo-500 12%, transparent)`: the now-playing row's tint.
 pub const PLAYING: f32 = 0.12;
 
@@ -47,6 +47,11 @@ pub fn black(alpha: f32, cx: &App) -> Hsla {
 /// `color-mix(in oklab, var(--color-indigo-500) N%, transparent)`: the accent as a wash.
 pub fn accent(alpha: f32, cx: &App) -> Hsla {
     cx.theme().primary.opacity(alpha)
+}
+
+/// The fill a selected row or tile wears: the resolved accent at [`SELECTION`].
+pub fn selected(cx: &App) -> Hsla {
+    accent(SELECTION, cx)
 }
 
 /// `text-slate-400`: the muted text every secondary line uses, clamped to AA like `slate_500`.

@@ -298,7 +298,7 @@ impl RenderOnce for Tile {
         let wash = motion::color(
             motion::channel(&id, WASH),
             match (framed, self.selected, hovered || focused) {
-                (true, true, _) => style::white(style::SELECTED, cx),
+                (true, true, _) => style::selected(cx),
                 (true, false, true) => style::white(style::HOVER, cx),
                 (true, false, false) => style::white(style::RAISED, cx),
                 (false, _, true) => style::black(0.2, cx),
@@ -489,28 +489,18 @@ impl RenderOnce for Tile {
             .child(lines)
             .when(self.selected, |tile| {
                 let inset = if framed { px(24.) } else { px(8.) };
-                let tile = tile.child(
+                tile.child(
                     div()
                         .absolute()
                         .top(inset)
                         .left(inset)
                         .child(picked_badge(cx)),
-                );
-                match framed {
-                    true => tile.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(style::radius_xl())
-                            .border_2()
-                            .border_color(cx.theme().primary),
-                    ),
-                    false => tile,
-                }
+                )
             })
-            .when(crate::focus::visible(focused, cx) || self.cursor, |tile| {
-                tile.child(crate::focus::ring(style::radius_xl(), cx))
-            });
+            .when(
+                crate::focus::visible(focused, cx) || (self.cursor && crate::focus::keyboard(cx)),
+                |tile| tile.child(crate::focus::ring(style::radius_xl(), cx)),
+            );
         tile.with_context_menu(menus::pictured(self.menu.map(menus::menu_for), picture))
     }
 }
@@ -682,7 +672,7 @@ impl RenderOnce for TileRow {
         let wash = motion::color(
             motion::channel(&id, WASH),
             match (self.selected, hovered || focused) {
-                (true, _) => style::white(style::SELECTED, cx),
+                (true, _) => style::selected(cx),
                 (false, true) => style::white(style::HOVER, cx),
                 (false, false) => style::white(0., cx),
             },
@@ -816,9 +806,10 @@ impl RenderOnce for TileRow {
                 };
                 row.child(div().flex_shrink_0().child(dots))
             })
-            .when(self.cursor || crate::focus::visible(focused, cx), |row| {
-                row.child(crate::focus::ring(style::radius_lg(), cx))
-            });
+            .when(
+                (self.cursor && crate::focus::keyboard(cx)) || crate::focus::visible(focused, cx),
+                |row| row.child(crate::focus::ring(style::radius_lg(), cx)),
+            );
         row.with_context_menu(menus::pictured(self.menu.map(menus::menu_for), picture))
     }
 }
