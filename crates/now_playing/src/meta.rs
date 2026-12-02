@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use store::{
     Chrome, FavoritesModel, Pictured, PlayerModel, PlaylistsModel, QueueModel, Route, SourcesModel,
-    Target, actions,
+    Target,
 };
 
 use crate::NowPlaying;
@@ -199,12 +199,13 @@ impl NowPlaying {
         block.with_context_menu(menus::pictured(target.map(menus::menu_for), picture))
     }
 
-    /// The bar's heart, don't-recommend and dots, at the bar's scale and as the preferences keep them.
+    /// The bar's heart at the bar's scale and as the preferences keep it; the rest lives in its overflow.
     pub(crate) fn bar_marks(&self, cx: &App) -> TrackMarks {
         let track = self.track(cx);
         let scale = self.scale(cx);
         let marks = self
-            .marks("meta", self.menu_fits(), track.as_ref(), cx)
+            .marks("meta", false, track.as_ref(), cx)
+            .dont_recommend(false)
             .size(style::chrome().round_button * scale, MARK_GLYPH * scale)
             .gap(px(16.) * scale);
         // The heart is the preferences' to keep on the bar; the sheet always has it.
@@ -280,19 +281,6 @@ impl NowPlaying {
             .on_dont_recommend(move |_, cx| {
                 if let Some(key) = dislike.clone() {
                     store::actions::dont_recommend(key, cx);
-                }
-            })
-    }
-
-    /// Share, for the surfaces that keep it in reach.
-    pub(crate) fn share_mark(&self, id: &'static str, cx: &App) -> TrackMarks {
-        let key = self.track(cx).map(|track| track.key);
-        TrackMarks::new(id)
-            .share(true)
-            .disabled(key.is_none())
-            .on_share(move |_, cx| {
-                if let Some(key) = key.clone() {
-                    actions::share_track(key, cx);
                 }
             })
     }

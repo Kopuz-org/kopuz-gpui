@@ -16,7 +16,7 @@ use gpui_kit::{
     rems,
 };
 use store::layout::SheetTab;
-use store::{Chrome, ConfigModel, SidePanel, SourcesModel, actions};
+use store::{Chrome, ConfigModel, FavoritesModel, SidePanel, SourcesModel, actions};
 
 use crate::{BarRows, NowPlaying};
 
@@ -42,17 +42,16 @@ const EDGE: Pixels = px(16.);
 /// The gap between an inline bar's five columns, before scaling.
 const INLINE_GAP: Pixels = px(12.);
 
-const LEVEL_NEEDS: Pixels = px(1200.);
-const SHARE_NEEDS: Pixels = px(1080.);
-const MINI_NEEDS: Pixels = px(980.);
+/// The width from which the transport takes its wide share.
+const WIDE_FROM: Pixels = px(1200.);
+/// The gap between the buttons at the bar's right end, before scaling.
+const UTILITY_GAP: Pixels = px(8.);
 const WIDE_TRANSPORT: f32 = 0.4;
-const TIGHT_TRANSPORT: f32 = 0.32;
+const TIGHT_TRANSPORT: f32 = 0.28;
 
 /// The utilities that may fold into the overflow, in the order they give way.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct Folds {
-    share: bool,
-    mini: bool,
     lyrics: bool,
     queue: bool,
     level: bool,
@@ -71,8 +70,6 @@ struct Plan {
     /// What the transport column takes, which is the rest of what the title has to live on.
     transport: Pixels,
     shown: Folds,
-    /// The dots beside the title; what it offers is on the block's own right-click either way.
-    menu: bool,
 }
 
 /// What the bar is asked to hold besides its fixed parts.
@@ -81,9 +78,11 @@ struct Wanted {
     inline: bool,
     /// Whether the bar may grow a second row; the sheet's own bar has a fixed height and may not.
     stacks: bool,
+    /// Whether the dots are drawn even when nothing folded: the main bar always carries the track's menu.
+    overflow: bool,
     /// The buttons that never fold: the sheet, and devices, plugins and the mute glyph when present.
     fixed: usize,
-    /// The heart, don't-recommend and dots an inline bar keeps beside its utilities.
+    /// The heart an inline bar keeps beside its utilities.
     marks: usize,
     /// Which utilities are asked for at all; `level` is the slider beside the mute glyph.
     folds: Folds,
@@ -104,78 +103,55 @@ fn plan(width: Pixels, scale: f32, button: Pixels, wanted: Wanted) -> Plan {
 /// `plan`, and the room the utilities have left once all that could fold has; negative when they still overflow.
 fn fit(width: Pixels, scale: f32, button: Pixels, wanted: Wanted) -> (Plan, Pixels) {
     let s = scale;
-    let (pad, gap) = (EDGE * s, EDGE * s);
+    let (pad, gap, tool_gap) = (EDGE * s, EDGE * s, UTILITY_GAP * s);
     let ruler = width / s;
-    let share = match ruler >= LEVEL_NEEDS {
+    let share = match ruler >= WIDE_FROM {
         true => WIDE_TRANSPORT,
         false => TIGHT_TRANSPORT,
     };
     let transport = (width * share).clamp(TRANSPORT_MIN * s, TRANSPORT_WIDTH * s);
     let stacked = wanted.stacks && ruler < STACK_BELOW;
 
-    let side = |menu: bool| match (stacked, wanted.inline) {
+    let side = match (stacked, wanted.inline) {
         (true, _) => width - pad * 2. - gap - INLINE_TRACK_MIN * s,
         (false, false) => (width - pad * 2. - gap * 2. - transport) / 2.,
         (false, true) => {
-            let marks = wanted.marks.saturating_sub(usize::from(!menu));
             width
                 - pad * 2.
                 - TRANSPORT_MIN * s
                 - INLINE_GAP * s * 4.
                 - px(2.)
-                - span(marks, button, gap)
+                - span(wanted.marks, button, gap)
                 - INLINE_TRACK_MIN * s
         }
     };
-    let used = |shown: &Folds, menu: bool| {
-        let optional = [shown.share, shown.mini, shown.lyrics, shown.queue]
-            .into_iter()
-            .filter(|on| *on)
-            .count();
-        let folded = !menu
-            || [
-                (wanted.folds.share, shown.share),
-                (wanted.folds.mini, shown.mini),
-                (wanted.folds.lyrics, shown.lyrics),
-                (wanted.folds.queue, shown.queue),
-            ]
-            .into_iter()
-            .any(|(asked, drawn)| asked && !drawn);
+    let used = |shown: &Folds| {
+        let panels = usize::from(shown.lyrics) + usize::from(shown.queue);
+        let folded = (wanted.folds.lyrics && !shown.lyrics) || (wanted.folds.queue && !shown.queue);
         let slider = match shown.level {
-            true => LEVEL_SLIDER * s + LEVEL_GAP * s,
+            true => (LEVEL_SLIDER + LEVEL_GAP) * s,
             false => px(0.),
         };
-        span(wanted.fixed + optional + usize::from(folded), button, gap) + slider
+        span(
+            wanted.fixed + panels + usize::from(wanted.overflow || folded),
+            button,
+            tool_gap,
+        ) + slider
     };
 
-    // The old widths stay as ceilings, so a wide bar keeps the set it always had.
-    let mut shown = Folds {
-        level: wanted.folds.level && ruler >= LEVEL_NEEDS,
-        share: wanted.folds.share && ruler >= SHARE_NEEDS,
-        mini: wanted.folds.mini && ruler >= MINI_NEEDS,
-        lyrics: wanted.folds.lyrics,
-        queue: wanted.folds.queue,
-    };
-    let mut menu = ruler >= MINI_NEEDS;
-    // A wide one-row bar keeps the set it always had, however its room measures.
-    let settled = !stacked && ruler >= LEVEL_NEEDS;
-    for step in 0..6 {
-        if settled || used(&shown, menu) <= side(menu) {
+    let mut shown = wanted.folds;
+    for step in 0..3 {
+        if used(&shown) <= side {
             break;
         }
         match step {
-            0 => shown.level = false,
-            1 => shown.share = false,
-            2 => shown.mini = false,
-            // Only an inline bar keeps the dots in its own row, so only there does dropping them make room.
-            3 if wanted.inline => menu = false,
-            3 => {}
-            4 => shown.lyrics = false,
+            0 => shown.lyrics = false,
+            1 => shown.level = false,
             _ => shown.queue = false,
         }
     }
 
-    let slack = side(menu) - used(&shown, menu);
+    let slack = side - used(&shown);
     let rows = match (stacked, wanted.stacks && wanted.inline && slack < px(0.)) {
         (true, _) => Rows::Two,
         (false, true) => Rows::SeekBelow,
@@ -185,7 +161,6 @@ fn fit(width: Pixels, scale: f32, button: Pixels, wanted: Wanted) -> (Plan, Pixe
         rows,
         transport,
         shown,
-        menu,
     };
     (plan, slack)
 }
@@ -229,7 +204,6 @@ impl NowPlaying {
         self.bar_room = room.get(cx).unwrap_or(window.viewport_size().width - pad);
         let wanted = self.bar_wanted(inline, cx);
         let plan = plan(self.bar_room, scale, skin.round_button * scale, wanted);
-        self.bar_menu = plan.menu;
         if self.presentation == crate::Presentation::Bar {
             let rows = BarRows {
                 two: plan.rows == Rows::Two,
@@ -329,18 +303,13 @@ impl NowPlaying {
             .as_ref()
             .is_some_and(|(quick, _)| quick.read(cx).any());
         let devices = crate::devices::device_source(cx).is_some();
-        let dislike = SourcesModel::global(cx)
-            .read(cx)
-            .capabilities()
-            .dont_recommend;
         Wanted {
             inline,
             stacks: self.presentation == crate::Presentation::Bar,
+            overflow: self.presentation == crate::Presentation::Bar,
             fixed: 1 + usize::from(plugins) + usize::from(devices) + usize::from(prefs.volume),
-            marks: usize::from(prefs.favorite) + usize::from(dislike) + 1,
+            marks: usize::from(prefs.favorite),
             folds: Folds {
-                share: true,
-                mini: cfg!(not(target_os = "android")),
                 lyrics: prefs.lyrics,
                 queue: prefs.queue,
                 level: prefs.volume,
@@ -457,11 +426,8 @@ impl NowPlaying {
                     (false, BarLayout::Inline) => row.flex_shrink_0(),
                 },
             )
-            .gap(rems(scale))
+            .gap(rems(0.5 * scale))
             .justify_end()
-            .when(wanted.folds.level, |row| {
-                row.child(self.volume_control(plan.shown.level, cx))
-            })
             .when(wanted.folds.queue && plan.shown.queue, |row| {
                 row.child(
                     utility("bar-queue", icons::LIST, scale)
@@ -491,19 +457,8 @@ impl NowPlaying {
                     .filter(|quick| quick.read(cx).any()),
             )
             .children(self.devices_button(accent, cx))
-            .when(plan.shown.share, |row| {
-                row.child(
-                    self.share_mark("bar-share", cx)
-                        .size(style::chrome().round_button * scale, UTILITY_GLYPH * scale),
-                )
-            })
-            // The mini player is a second window, and Android has only the one.
-            .when(plan.shown.mini && cfg!(not(target_os = "android")), |row| {
-                row.child(
-                    utility("bar-mini", icons::COLLAPSE, scale)
-                        .tooltip(t("mini_player"))
-                        .on_click(|_, _, cx| crate::open_mini(cx)),
-                )
+            .when(wanted.folds.level, |row| {
+                row.child(self.volume_control(plan.shown.level, cx))
             })
             .children(self.overflow(plan, wanted, scale, cx))
             .child(
@@ -517,7 +472,7 @@ impl NowPlaying {
 }
 
 impl NowPlaying {
-    /// One menu holding what the bar's narrow width dropped: the panels, share, the mini player and the track's own menu.
+    /// One menu holding the panels the bar's width dropped, then Don't recommend, share, the mini player and the track's menu.
     fn overflow(
         &self,
         plan: Plan,
@@ -525,14 +480,11 @@ impl NowPlaying {
         scale: f32,
         cx: &mut Context<Self>,
     ) -> Option<MenuButton> {
-        let share = wanted.folds.share && !plan.shown.share;
-        let mini = wanted.folds.mini && !plan.shown.mini;
-        let queue = wanted.folds.queue && !plan.shown.queue;
-        let lyrics = wanted.folds.lyrics && !plan.shown.lyrics;
-        let menu = !plan.menu;
-        if !(share || mini || queue || lyrics || menu) {
-            return None;
-        }
+        let Overflow {
+            queue,
+            lyrics,
+            track: menu,
+        } = overflow_for(plan, wanted)?;
         let track = self.track(cx)?;
         let key = track.key.clone();
         let target = crate::meta::track_target(&track);
@@ -541,6 +493,13 @@ impl NowPlaying {
             true => t_with("more_actions_for", &[("name", track.title.clone().into())]),
             false => t("more_options"),
         };
+        // Don't recommend and the heart undo each other, so only an unlit heart offers it.
+        let dislike = menu
+            && SourcesModel::global(cx)
+                .read(cx)
+                .capabilities()
+                .dont_recommend
+            && !FavoritesModel::global(cx).read(cx).is_favorite(&key);
         let menu_items: Menu = Rc::new(
             move |popup: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
                 let mut popup = popup;
@@ -571,28 +530,32 @@ impl NowPlaying {
                     );
                     any = true;
                 }
-                if share {
+                if menu {
+                    if any {
+                        popup = popup.separator();
+                    }
+                    if dislike {
+                        let key = key.clone();
+                        popup = popup.item(
+                            menu_item(t("dont_recommend"), Some(icons::THUMBS_DOWN))
+                                .on_click(move |_, _, cx| actions::dont_recommend(key.clone(), cx))
+                                .build(cx),
+                        );
+                    }
                     let key = key.clone();
                     popup = popup.item(
                         menu_item(t("share"), Some(icons::SHARE))
                             .on_click(move |_, _, cx| actions::share_track(key.clone(), cx))
                             .build(cx),
                     );
-                    any = true;
-                }
-                if mini && cfg!(not(target_os = "android")) {
-                    popup = popup.item(
-                        menu_item(t("mini_player"), Some(icons::COLLAPSE))
-                            .on_click(|_, _, cx| crate::open_mini(cx))
-                            .build(cx),
-                    );
-                    any = true;
-                }
-                if menu {
-                    if any {
-                        popup = popup.separator();
+                    if cfg!(not(target_os = "android")) {
+                        popup = popup.item(
+                            menu_item(t("mini_player"), Some(icons::COLLAPSE))
+                                .on_click(|_, _, cx| crate::open_mini(cx))
+                                .build(cx),
+                        );
                     }
-                    popup = menus::build(target.clone(), popup, window, cx);
+                    popup = menus::build(target.clone(), popup.separator(), window, cx);
                 }
                 popup
             },
@@ -607,11 +570,24 @@ impl NowPlaying {
                 }),
         )
     }
+}
 
-    /// Whether the title's own dots button still fits, as the last plan of the bar's width settled it.
-    pub(crate) fn menu_fits(&self) -> bool {
-        self.bar_menu
-    }
+/// What the bar's dots hold: the panels that folded, and the track's own actions on the main bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Overflow {
+    queue: bool,
+    lyrics: bool,
+    track: bool,
+}
+
+/// The dots' contents for `plan`, or nothing when the bar has no use for them.
+fn overflow_for(plan: Plan, wanted: Wanted) -> Option<Overflow> {
+    let overflow = Overflow {
+        queue: wanted.folds.queue && !plan.shown.queue,
+        lyrics: wanted.folds.lyrics && !plan.shown.lyrics,
+        track: wanted.overflow,
+    };
+    (overflow.queue || overflow.lyrics || overflow.track).then_some(overflow)
 }
 
 /// The shape every button at the right end of the bar takes.
@@ -667,20 +643,23 @@ mod tests {
 
     const BUTTON: Pixels = px(36.);
 
-    fn wanted(inline: bool, fixed: usize, level: bool) -> Wanted {
+    fn wanted(inline: bool, extra: usize) -> Wanted {
         Wanted {
             inline,
             stacks: true,
-            fixed,
-            marks: 3,
+            overflow: true,
+            fixed: 2 + extra,
+            marks: 1,
             folds: Folds {
-                share: true,
-                mini: true,
                 lyrics: true,
                 queue: true,
-                level,
+                level: true,
             },
         }
+    }
+
+    fn whole(plan: Plan) -> bool {
+        plan.shown.level && plan.shown.lyrics && plan.shown.queue
     }
 
     #[test]
@@ -700,84 +679,68 @@ mod tests {
 
     #[test]
     fn a_wide_window_keeps_the_whole_bar() {
-        let (plan, slack) = fit(px(1500.), 1., BUTTON, wanted(false, 2, true));
+        let (plan, slack) = fit(px(1500.), 1., BUTTON, wanted(false, 0));
         assert_eq!(plan.rows, Rows::One);
-        assert!(plan.shown.level && plan.shown.share && plan.shown.mini && plan.menu);
-        assert!(plan.shown.lyrics && plan.shown.queue && slack >= px(0.));
+        assert!(whole(plan) && slack >= px(0.));
         assert_eq!(plan.transport, px(600.));
     }
 
     #[test]
     fn a_wide_window_keeps_today_s_set_at_1400() {
-        let plan = plan(px(1400.), 1., BUTTON, wanted(false, 2, true));
+        let plan = plan(px(1400.), 1., BUTTON, wanted(false, 0));
         assert_eq!(plan.rows, Rows::One);
-        assert!(plan.shown.level && plan.shown.share && plan.shown.mini && plan.menu);
+        assert!(whole(plan));
         assert_eq!(plan.transport, px(560.));
     }
 
     #[test]
     fn the_sheets_own_bar_never_grows_a_second_row() {
-        let mut ask = wanted(true, 6, true);
+        let mut ask = wanted(true, 4);
         ask.stacks = false;
         assert_eq!(plan(px(600.), 1., BUTTON, ask).rows, Rows::One);
     }
 
     #[test]
-    fn the_level_is_the_first_thing_the_title_takes_back() {
-        let plan = plan(px(1100.), 1., BUTTON, wanted(false, 2, true));
-        assert!(!plan.shown.level);
-        assert!(plan.shown.share && plan.shown.mini && plan.menu);
-        assert_eq!(plan.transport, px(1100. * TIGHT_TRANSPORT));
-    }
-
-    #[test]
-    fn a_narrow_window_keeps_only_what_the_bar_cannot_do_without() {
-        let plan = plan(px(924.), 1., BUTTON, wanted(false, 2, true));
-        assert_eq!(plan.rows, Rows::One);
-        assert!(!plan.shown.level && !plan.shown.share && !plan.shown.mini && !plan.menu);
-    }
-
-    #[test]
     fn the_utilities_fold_before_they_overlap_the_transport() {
-        let (plan, slack) = fit(px(1000.), 1., BUTTON, wanted(false, 3, true));
+        let (plan, slack) = fit(px(1000.), 1., BUTTON, wanted(false, 1));
         assert_eq!(plan.rows, Rows::One);
-        assert!(!plan.shown.mini && slack >= px(0.));
+        assert!(!plan.shown.lyrics && slack >= px(0.));
     }
 
     #[test]
     fn a_window_under_the_stacking_width_draws_two_rows() {
-        let (plan, slack) = fit(px(720.), 1., BUTTON, wanted(false, 3, true));
+        let (plan, slack) = fit(px(720.), 1., BUTTON, wanted(false, 1));
         assert_eq!(plan.rows, Rows::Two);
         assert!(slack >= px(0.));
-        let (inline, slack) = fit(px(720.), 1., BUTTON, wanted(true, 3, true));
+        let (inline, slack) = fit(px(720.), 1., BUTTON, wanted(true, 1));
         assert_eq!(inline.rows, Rows::Two);
         assert!(slack >= px(0.));
     }
 
     #[test]
     fn an_inline_bar_keeps_its_title_or_moves_the_seek_under_it() {
-        let (plan, slack) = fit(px(900.), 1., BUTTON, wanted(true, 3, true));
+        let (plan, slack) = fit(px(900.), 1., BUTTON, wanted(true, 1));
         assert_ne!(plan.rows, Rows::Two);
         assert!(plan.rows == Rows::SeekBelow || slack >= px(0.));
     }
 
     #[test]
     fn an_inline_bar_that_cannot_fit_moves_the_seek_under_it() {
-        let (plan, slack) = fit(px(830.), 1., BUTTON, wanted(true, 6, true));
+        let (plan, slack) = fit(px(830.), 1., BUTTON, wanted(true, 6));
         assert!(slack < px(0.));
         assert_eq!(plan.rows, Rows::SeekBelow);
     }
 
     #[test]
     fn the_transport_never_gets_squeezed_below_its_own_width() {
-        let plan = plan(px(696.), 1., BUTTON, wanted(false, 3, true));
+        let plan = plan(px(696.), 1., BUTTON, wanted(false, 1));
         assert!(plan.transport >= TRANSPORT_MIN);
     }
 
     #[test]
     fn the_transport_never_takes_more_of_a_narrow_window_than_a_wide_one() {
-        let narrow = plan(px(924.), 1., BUTTON, wanted(false, 2, true));
-        let wide = plan(px(1400.), 1., BUTTON, wanted(false, 2, true));
+        let narrow = plan(px(924.), 1., BUTTON, wanted(false, 0));
+        let wide = plan(px(1400.), 1., BUTTON, wanted(false, 0));
         assert!(narrow.transport < wide.transport);
     }
 
@@ -786,7 +749,7 @@ mod tests {
         let large = store::layout::PlayerSize::Large.scale();
         for scale in [1., large] {
             for width in [400., 696., 820., 1000., 1400., 2400.] {
-                let plan = plan(px(width), scale, BUTTON * scale, wanted(false, 3, true));
+                let plan = plan(px(width), scale, BUTTON * scale, wanted(false, 1));
                 assert!(plan.transport <= TRANSPORT_WIDTH * scale);
             }
         }
@@ -795,7 +758,81 @@ mod tests {
     #[test]
     fn a_larger_bar_gives_up_its_extras_before_crowding_the_title() {
         let large = store::layout::PlayerSize::Large.scale();
-        let plan = plan(px(1200.), large, BUTTON * large, wanted(false, 2, true));
-        assert!(!plan.shown.level && !plan.shown.share && !plan.shown.mini && !plan.menu);
+        let plan = plan(px(1200.), large, BUTTON * large, wanted(false, 0));
+        assert!(plan.shown.level && plan.shown.queue && !plan.shown.lyrics);
+    }
+
+    #[test]
+    fn volume_shows_at_900_with_lyrics_in_the_overflow() {
+        let (plan, slack) = fit(px(900.), 1., BUTTON, wanted(false, 0));
+        assert!(plan.shown.level && plan.shown.queue && !plan.shown.lyrics);
+        assert_eq!(plan.rows, Rows::One);
+        assert!((f32::from(slack) - 20.).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_whole_set_fits_on_a_1014_monitor() {
+        let (plan, slack) = fit(px(1014.), 1., BUTTON, wanted(false, 0));
+        assert!(whole(plan) && slack >= px(0.));
+        assert_eq!(plan.transport, px(1014. * TIGHT_TRANSPORT));
+    }
+
+    #[test]
+    fn the_whole_set_fits_at_1080_and_1440() {
+        for width in [1080., 1440.] {
+            let (plan, slack) = fit(px(width), 1., BUTTON, wanted(false, 0));
+            assert!(whole(plan) && slack >= px(0.));
+        }
+    }
+
+    #[test]
+    fn plugins_and_devices_fall_back_to_the_mute_glyph_at_1014() {
+        let (plan, slack) = fit(px(1014.), 1., BUTTON, wanted(false, 2));
+        assert!(!plan.shown.level && plan.shown.queue && !plan.shown.lyrics);
+        assert!(slack >= px(0.));
+    }
+
+    #[test]
+    fn a_stacked_720_bar_keeps_volume_with_plugins_and_devices() {
+        let plan = plan(px(720.), 1., BUTTON, wanted(false, 2));
+        assert!(plan.rows == Rows::Two && whole(plan));
+    }
+
+    #[test]
+    fn the_bar_s_overflow_always_carries_the_track() {
+        let ask = wanted(false, 0);
+        let plan = plan(px(1440.), 1., BUTTON, ask);
+        assert_eq!(
+            overflow_for(plan, ask),
+            Some(Overflow {
+                queue: false,
+                lyrics: false,
+                track: true,
+            })
+        );
+    }
+
+    #[test]
+    fn the_sheet_bar_has_no_overflow_when_nothing_folds() {
+        let mut ask = wanted(false, 0);
+        ask.overflow = false;
+        ask.stacks = false;
+        assert_eq!(overflow_for(plan(px(1440.), 1., BUTTON, ask), ask), None);
+    }
+
+    #[test]
+    fn the_sheet_bar_overflow_holds_only_folded_panels() {
+        let mut ask = wanted(false, 0);
+        ask.overflow = false;
+        ask.stacks = false;
+        let held = overflow_for(plan(px(700.), 1., BUTTON, ask), ask);
+        assert!(matches!(
+            held,
+            Some(Overflow {
+                track: false,
+                lyrics: true,
+                ..
+            })
+        ));
     }
 }

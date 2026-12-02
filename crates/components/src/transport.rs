@@ -4,12 +4,12 @@ use std::rc::Rc;
 
 use api::LoopMode;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled as _, Window, div, px, relative,
+    App, ClickEvent, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Styled as _, Window, div, px, relative,
 };
 
 use crate::cover_overlay::PlayState;
@@ -587,83 +587,87 @@ impl TransportOverflow {
     }
 }
 
-impl RenderOnce for TransportOverflow {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let menu: Menu = Rc::new(|menu, window, cx| {
-            let timer = store::SleepTimer::global(cx).read(cx);
-            let armed = timer.armed();
-            let title = match timer.remaining() {
-                Some(left) => t_with(
-                    "sleep_timer_left",
-                    &[("minutes", left.as_secs().div_ceil(60).into())],
-                ),
-                None if armed == Some(SleepAfter::EndOfTrack) => t("sleep_timer_end_of_track"),
-                None => t("sleep_timer"),
-            };
-            menu.label(t("playback_extras"))
-                .submenu_with_icon(
-                    Some(icons::icon(TIMER)),
-                    title,
-                    window,
-                    cx,
-                    move |menu, _, cx| {
-                        let armed = store::SleepTimer::global(cx).read(cx).armed();
-                        let choice = |label: SharedString, after: Option<SleepAfter>| {
-                            PopupMenuItem::new(label).checked(armed == after).on_click(
-                                move |_, _, cx| {
-                                    store::SleepTimer::global(cx)
-                                        .update(cx, |timer, cx| timer.set(after, cx));
-                                },
-                            )
-                        };
-                        SLEEP_MINUTES
-                            .iter()
-                            .fold(
-                                menu.item(choice(t("sleep_timer_off"), None)),
-                                |menu, minutes| {
-                                    menu.item(choice(
-                                        t_with(
-                                            "sleep_timer_minutes",
-                                            &[("count", (*minutes).into())],
-                                        ),
-                                        Some(SleepAfter::Minutes(*minutes)),
-                                    ))
-                                },
-                            )
-                            .item(choice(
-                                t("sleep_timer_end_of_track"),
-                                Some(SleepAfter::EndOfTrack),
+/// The sleep timer, the other display and the playback speed, as one labelled group of a menu.
+pub fn playback_extras(
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let timer = store::SleepTimer::global(cx).read(cx);
+    let armed = timer.armed();
+    let title = match timer.remaining() {
+        Some(left) => t_with(
+            "sleep_timer_left",
+            &[("minutes", left.as_secs().div_ceil(60).into())],
+        ),
+        None if armed == Some(SleepAfter::EndOfTrack) => t("sleep_timer_end_of_track"),
+        None => t("sleep_timer"),
+    };
+    menu.label(t("playback_extras"))
+        .submenu_with_icon(
+            Some(icons::icon(TIMER)),
+            title,
+            window,
+            cx,
+            move |menu, _, cx| {
+                let armed = store::SleepTimer::global(cx).read(cx).armed();
+                let choice = |label: SharedString, after: Option<SleepAfter>| {
+                    PopupMenuItem::new(label)
+                        .checked(armed == after)
+                        .on_click(move |_, _, cx| {
+                            store::SleepTimer::global(cx)
+                                .update(cx, |timer, cx| timer.set(after, cx));
+                        })
+                };
+                SLEEP_MINUTES
+                    .iter()
+                    .fold(
+                        menu.item(choice(t("sleep_timer_off"), None)),
+                        |menu, minutes| {
+                            menu.item(choice(
+                                t_with("sleep_timer_minutes", &[("count", (*minutes).into())]),
+                                Some(SleepAfter::Minutes(*minutes)),
                             ))
-                    },
-                )
-                .when(cx.displays().len() > 1, |menu| {
+                        },
+                    )
+                    .item(choice(
+                        t("sleep_timer_end_of_track"),
+                        Some(SleepAfter::EndOfTrack),
+                    ))
+            },
+        )
+        .when(cx.displays().len() > 1, |menu| {
+            menu.item(
+                PopupMenuItem::new(t("player_on_other_display"))
+                    .icon(icons::icon(icons::EXPAND))
+                    .on_click(|_, _, cx| store::toggle_stage(cx)),
+            )
+        })
+        .submenu_with_icon(
+            Some(icons::icon(GAUGE)),
+            speed_label(store::PlayerModel::global(cx).read(cx).speed()),
+            window,
+            cx,
+            |menu, _, cx| {
+                let now = store::PlayerModel::global(cx).read(cx).speed();
+                SPEEDS.iter().fold(menu, |menu, speed| {
+                    let speed = *speed;
                     menu.item(
-                        PopupMenuItem::new(t("player_on_other_display"))
-                            .icon(icons::icon(icons::EXPAND))
-                            .on_click(|_, _, cx| store::toggle_stage(cx)),
+                        PopupMenuItem::new(speed_value(speed))
+                            .checked((now - speed).abs() < 0.01)
+                            .on_click(move |_, _, cx| {
+                                store::PlayerModel::global(cx)
+                                    .update(cx, |player, cx| player.set_speed(speed, cx));
+                            }),
                     )
                 })
-                .submenu_with_icon(
-                    Some(icons::icon(GAUGE)),
-                    speed_label(store::PlayerModel::global(cx).read(cx).speed()),
-                    window,
-                    cx,
-                    |menu, _, cx| {
-                        let now = store::PlayerModel::global(cx).read(cx).speed();
-                        SPEEDS.iter().fold(menu, |menu, speed| {
-                            let speed = *speed;
-                            menu.item(
-                                PopupMenuItem::new(speed_value(speed))
-                                    .checked((now - speed).abs() < 0.01)
-                                    .on_click(move |_, _, cx| {
-                                        store::PlayerModel::global(cx)
-                                            .update(cx, |player, cx| player.set_speed(speed, cx));
-                                    }),
-                            )
-                        })
-                    },
-                )
-        });
+            },
+        )
+}
+
+impl RenderOnce for TransportOverflow {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let menu: Menu = Rc::new(playback_extras);
         MenuButton::new(self.id, menu).variant(MenuVariant::Icon {
             size: self.size,
             glyph: self.glyph,

@@ -4,10 +4,12 @@
 #[path = "sheet_tests.rs"]
 mod tests;
 
+use std::rc::Rc;
+
 use components::format::{t, t_with};
 use components::{
-    Cover, IconButton, IconTone, MetaLayout, NowPlayingMeta, Picture, TransportMetrics,
-    TransportOverflow, WithContextMenu as _, icons, menus, motion, style,
+    Cover, IconButton, IconTone, Menu, MenuButton, MenuVariant, MetaLayout, NowPlayingMeta,
+    Picture, TransportMetrics, WithContextMenu as _, icons, menus, motion, style,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{ActiveTheme as _, FocusTrapElement as _, h_flex, v_flex};
@@ -375,18 +377,7 @@ impl NowPlaying {
                         .items_center()
                         .gap_4()
                         .children(self.seek.clone())
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_4()
-                                .child(div().w(ACTION).flex_shrink_0())
-                                .child(self.transport(TransportMetrics::HERO, true, cx))
-                                .child(TransportOverflow::new(
-                                    "transport-overflow",
-                                    ACTION,
-                                    ACTION_GLYPH,
-                                )),
-                        )
+                        .child(self.transport(TransportMetrics::HERO, true, cx))
                         .child(self.volume_control(true, cx)),
                 )
             })
@@ -413,7 +404,7 @@ impl NowPlaying {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let marks = self
-            .marks("sheet", true, Some(track), cx)
+            .marks("sheet", false, Some(track), cx)
             .size(ACTION, ACTION_GLYPH)
             .tone(IconTone::Soft)
             .share(true)
@@ -450,7 +441,14 @@ impl NowPlaying {
                     _ => meta("sheet", track).into_any_element(),
                 }
             })
-            .child(div().pt_2().child(marks))
+            .child(
+                h_flex()
+                    .pt_2()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(marks)
+                    .child(sheet_menu(track)),
+            )
             .when_some(stats(track, cx), |block, stats| {
                 block.child(
                     div()
@@ -666,6 +664,25 @@ fn set_collapsed(collapsed: bool, cx: &mut App) {
     store::LayoutModel::edit(cx, move |layout| {
         layout.ui.fullscreen_tabs_collapsed = collapsed
     });
+}
+
+/// The sheet's one dots menu: the track's own actions, then the playback extras.
+fn sheet_menu(track: &api::TrackInfo) -> MenuButton {
+    let target = track_target(track);
+    let menu: Menu = Rc::new(move |popup, window, cx| {
+        let popup = menus::build(target.clone(), popup, window, cx).separator();
+        components::transport::playback_extras(popup, window, cx)
+    });
+    MenuButton::new("sheet-menu", menu)
+        .label(t_with(
+            "more_actions_for",
+            &[("name", track.title.clone().into())],
+        ))
+        .variant(MenuVariant::Icon {
+            size: ACTION,
+            glyph: ACTION_GLYPH,
+            tone: IconTone::Soft,
+        })
 }
 
 /// A link out of the sheet folds it away first, so the page it opens is not hidden behind it.

@@ -1,9 +1,11 @@
 //! The queue: what has been played, what is playing, and what is next, in one list.
 
+use std::rc::Rc;
+
 use components::format::{duration, t};
 use components::{
-    Axis, EmptyState, Heading, Link, QueueRow, ReorderDropZones, Roving, SectionHeading, Step,
-    Tone, TrackDrag, dialogs, focus, icons, style,
+    Axis, EmptyState, Heading, Link, PlayingFromLink, QueueRow, ReorderDropZones, Roving,
+    SectionHeading, Step, Tone, TrackDrag, dialogs, focus, icons, style,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
@@ -448,52 +450,80 @@ impl QueueView {
             None => place,
         });
 
-        h_flex()
+        let origin = crate::meta::playing_from(cx).filter(|_| !radio);
+        let from = origin.is_some();
+
+        v_flex()
             .w_full()
             .flex_shrink_0()
-            .items_center()
             .gap_1()
             .px_2()
             .pt_1()
             .pb_2()
-            .map(|bar| match radio {
-                true => bar.child(div().flex_1()),
-                false => bar.child(
-                    Link::new("queue-summary")
-                        .label(label)
-                        .tone(Tone::Quiet)
-                        .tooltip(Some(t("jump_to_current_song")))
-                        .on_click(cx.listener(|this, _, _, cx| this.rearm(cx)))
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(style::text_11()),
-                ),
-            })
-            .child(
-                tool("queue-shuffle-upcoming", icons::SHUFFLE, cx)
-                    .tooltip(t("shuffle_upcoming"))
-                    .disabled(upcoming < 2)
-                    .on_click(cx.listener(|this, _, _, cx| this.shuffle_upcoming(cx))),
-            )
-            .child(
-                tool("queue-clear-upcoming", CLEAR, cx)
-                    .tooltip(t("clear_upcoming"))
-                    .disabled(upcoming == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_upcoming(cx))),
-            )
-            .when(can_mix, |bar| {
+            .when(!radio, |bar| {
                 bar.child(
-                    tool("queue-mix", icons::RADIO, cx)
-                        .tooltip(t("mix_from_queue"))
-                        .disabled(empty)
-                        .on_click(|_, _, cx| store::actions::start_queue_mix(cx)),
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .children(origin.map(|(name, route)| {
+                            div().flex_1().min_w_0().child(
+                                PlayingFromLink::new("queue-playing-from", name, route)
+                                    .hero(true)
+                                    .on_before_navigate(Some(Rc::new(crate::sheet::close_sheet))),
+                            )
+                        }))
+                        .child(
+                            Link::new("queue-summary")
+                                .label(label)
+                                .tone(Tone::Quiet)
+                                .tooltip(Some(t("jump_to_current_song")))
+                                .on_click(cx.listener(|this, _, _, cx| this.rearm(cx)))
+                                .map(|link| match from {
+                                    true => link.flex_shrink_0(),
+                                    false => link.flex_1().min_w_0(),
+                                })
+                                .text_size(style::text_11()),
+                        ),
                 )
             })
             .child(
-                tool("queue-save", SAVE, cx)
-                    .tooltip(t("save_queue_as_playlist"))
-                    .disabled(empty)
-                    .on_click(cx.listener(|this, _, window, cx| this.save_as_playlist(window, cx))),
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        action("queue-shuffle-upcoming", icons::SHUFFLE, t("shuffle"), cx)
+                            .tooltip(t("shuffle_upcoming"))
+                            .disabled(upcoming < 2)
+                            .on_click(cx.listener(|this, _, _, cx| this.shuffle_upcoming(cx))),
+                    )
+                    .child(
+                        action("queue-save", SAVE, t("save"), cx)
+                            .tooltip(t("save_queue_as_playlist"))
+                            .disabled(empty)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.save_as_playlist(window, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        action("queue-clear-upcoming", CLEAR, t("clear"), cx)
+                            .tooltip(t("clear_upcoming"))
+                            .disabled(upcoming == 0)
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_upcoming(cx))),
+                    )
+                    .child(div().flex_1())
+                    .when(can_mix, |bar| {
+                        bar.child(
+                            tool("queue-mix", icons::RADIO, cx)
+                                .tooltip(t("mix_from_queue"))
+                                .disabled(empty)
+                                .on_click(|_, _, cx| store::actions::start_queue_mix(cx)),
+                        )
+                    }),
             )
     }
 }
@@ -567,6 +597,14 @@ fn heading(id: &'static str, heading: SectionHeading) -> Stateful<Div> {
         .px_2()
         .pb_2()
         .child(heading.heading(Heading::Caption))
+}
+
+fn action(id: &'static str, glyph: &'static str, label: SharedString, cx: &App) -> Button {
+    Button::new(id)
+        .custom(style::quiet_button(style::slate_500(cx), cx))
+        .xsmall()
+        .icon(icons::icon(glyph))
+        .label(label)
 }
 
 fn tool(id: &'static str, glyph: &'static str, cx: &App) -> Button {
