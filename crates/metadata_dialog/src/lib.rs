@@ -24,8 +24,8 @@ use store::{Link, Notice, Notices};
 const COVER_SIZE: Pixels = px(96.);
 const BODY_HEIGHT: Pixels = px(360.);
 const BODY_SHARE: f32 = 1. / 3.;
-/// What the body holds besides its scroller, past the footer `body_room` already leaves out: the cover and its gap, and the edit row.
-const IN_BODY: Pixels = px(116.);
+/// What the body holds besides its scroller: the cover, the two gaps and a touch-height edit row.
+const IN_BODY: Pixels = px(176.);
 const LOADING_HEIGHT: Pixels = px(160.);
 
 mod batch;
@@ -522,17 +522,20 @@ impl Render for MetadataDialog {
             )
             .when(self.editable && !editing, |body| {
                 body.child(
-                    h_flex().justify_end().child(
-                        Button::new("metadata-edit")
-                            .outline()
-                            .icon(icons::icon(icons::EDIT))
-                            .label(t("edit"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.editing = true;
-                                this.title.update(cx, |state, cx| state.focus(window, cx));
-                                cx.notify();
-                            })),
-                    ),
+                    h_flex()
+                        .justify_end()
+                        .child(components::phone::touch_height(
+                            Button::new("metadata-edit")
+                                .outline()
+                                .icon(icons::icon(icons::EDIT))
+                                .label(t("edit"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.editing = true;
+                                    this.title.update(cx, |state, cx| state.focus(window, cx));
+                                    cx.notify();
+                                })),
+                            cx,
+                        )),
                 )
             })
             .when(editing, |body| {
@@ -540,7 +543,7 @@ impl Render for MetadataDialog {
                     h_flex()
                         .justify_end()
                         .gap_2()
-                        .child(
+                        .child(components::phone::touch_height(
                             Button::new("metadata-cancel")
                                 .ghost()
                                 .label(t("cancel"))
@@ -548,15 +551,17 @@ impl Render for MetadataDialog {
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.cancel(window, cx)),
                                 ),
-                        )
-                        .child(
+                            cx,
+                        ))
+                        .child(components::phone::touch_height(
                             Button::new("metadata-save")
                                 .primary()
                                 .label(if self.saving { t("saving") } else { t("save") })
                                 .loading(self.saving)
                                 .disabled(self.saving || blocked || !self.dirty(cx))
                                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                        ),
+                            cx,
+                        )),
                 )
             })
             .into_any_element()
@@ -603,6 +608,11 @@ mod tests {
             track_number: "3".into(),
             disc_number: "1".into(),
         }
+    }
+
+    #[test]
+    fn the_body_leaves_room_for_a_touch_row() {
+        assert!(IN_BODY >= COVER_SIZE + px(16.) * 2. + components::phone::TOUCH_TARGET);
     }
 
     #[test]

@@ -154,7 +154,7 @@ impl NowPlaying {
         let bar_at_top = config.ui.player_bar_position == config::PlayerBarPosition::Top;
         let collapsed = store::layout(cx).ui.fullscreen_tabs_collapsed;
         let extent = self.root.map_or(window.viewport_size(), |root| root.size);
-        let stacked = extent.height > extent.width * 1.2;
+        let stacked = is_stacked(extent);
 
         let stage = self.stage(&swap, window, cx);
         let panel =
@@ -296,6 +296,8 @@ impl NowPlaying {
         let hero = store::layout(cx).sheet.cover;
         let stage_size = self.stage.map(|bounds| bounds.size);
         let side = hero_side(px(hero.side()), stage_size, hero.max_height());
+        let extent = self.root.map_or(window.viewport_size(), |root| root.size);
+        let stacked = is_stacked(extent);
         let version = crate::video::current_version(cx);
         let video = self.video();
         let open = self.detached || Chrome::global(cx).read(cx).is_sheet_open();
@@ -332,7 +334,6 @@ impl NowPlaying {
                 // The hero cover is drawn by the flying layer; this only says where it lands.
                 div()
                     .id("sheet-hero-slot")
-                    .flex_shrink_0()
                     .max_h(relative(hero.max_height()))
                     .max_w(relative(HERO_WIDTH))
                     .map(|slot| match video {
@@ -341,9 +342,17 @@ impl NowPlaying {
                                 (stage.width - STAGE_PAD * 2.) * HERO_WIDTH
                             });
                             let width = (side * VIDEO_ASPECT).min(room);
-                            slot.w(width).h(width / VIDEO_ASPECT).child(video)
+                            slot.flex_shrink_0()
+                                .w(width)
+                                .h(width / VIDEO_ASPECT)
+                                .child(video)
                         }
-                        None => slot.size(side),
+                        None => match slot_box(side, stacked) {
+                            SlotBox::Fixed(side) => slot.flex_shrink_0().size(side),
+                            SlotBox::Fill { width, max } => {
+                                slot.w(width).max_h(max).flex_1().min_h_0()
+                            }
+                        },
                     })
                     .on_prepaint(move |bounds, _, cx| {
                         owner
@@ -588,6 +597,28 @@ fn hero_side(preset: Pixels, stage: Option<Size<Pixels>>, max_height: f32) -> Pi
         .min(inner.width * HERO_WIDTH)
         .min(inner.height * max_height)
         .max(px(0.))
+}
+
+/// How the hero slot is sized: a fixed square beside the panel, or, stacked, as much of `side` as the rest leaves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SlotBox {
+    Fixed(Pixels),
+    Fill { width: Pixels, max: Pixels },
+}
+
+fn slot_box(side: Pixels, stacked: bool) -> SlotBox {
+    match stacked {
+        true => SlotBox::Fill {
+            width: side,
+            max: side,
+        },
+        false => SlotBox::Fixed(side),
+    }
+}
+
+/// Whether the sheet is tall and narrow enough to put the panel under the stage.
+fn is_stacked(extent: Size<Pixels>) -> bool {
+    extent.height > extent.width * 1.2
 }
 
 /// Brings the folded side panel back, from the edge it folded into.

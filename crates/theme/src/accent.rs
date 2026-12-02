@@ -59,19 +59,19 @@ pub fn accent_from(
     cx: &mut App,
 ) -> Option<Hsla> {
     let vibrant = swatches(artwork, window, cx)?.vibrant;
-    Some(worn(vibrant, cx.theme().background))
+    worn(vibrant, cx.theme().background)
 }
 
-/// A swatch as chrome wears it: colourful enough to read at three pixels, and never below AA.
-fn worn(color: Hsla, background: Hsla) -> Hsla {
-    let saturated = match color.s >= WORN_GREY {
-        true => Hsla {
-            s: color.s.max(WORN_SATURATION),
-            ..color
-        },
-        false => color,
+/// A swatch as chrome wears it, or `None` for a grey cover, which keeps the theme's own accent.
+fn worn(color: Hsla, background: Hsla) -> Option<Hsla> {
+    if color.s < WORN_GREY {
+        return None;
+    }
+    let saturated = Hsla {
+        s: color.s.max(WORN_SATURATION),
+        ..color
     };
-    crate::readable_on(saturated, background)
+    Some(crate::readable_on(saturated, background))
 }
 
 /// The accent `surface` should be wearing: the playing cover's, or `None` to stay on the theme's.
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn a_muted_swatch_is_worn_louder_than_it_was_extracted() {
         let background = hsla(0., 0., 0., 1.);
-        let accent = worn(measured(), background);
+        let accent = worn(measured(), background).expect("a coloured swatch is worn");
         assert!(accent.s >= WORN_SATURATION, "{} is still muted", accent.s);
         assert!(crate::contrast(accent, background) >= crate::AA);
     }
@@ -151,13 +151,20 @@ mod tests {
     #[test]
     fn a_grey_cover_is_not_given_colour_it_does_not_have() {
         let grey = hsla(0., 0.04, 0.5, 1.);
-        assert_eq!(worn(grey, hsla(0., 0., 0., 1.)).s, grey.s);
+        assert_eq!(worn(grey, hsla(0., 0., 0., 1.)), None);
+    }
+
+    #[test]
+    fn a_cover_just_above_grey_still_lends_its_colour() {
+        let faint = hsla(0.6, WORN_GREY, 0.5, 1.);
+        assert!(worn(faint, hsla(0., 0., 0., 1.)).is_some());
     }
 
     #[test]
     fn a_light_theme_darkens_the_accent_rather_than_brightening_it() {
         let pale = hsla(210. / 360., 0.386, 0.75, 1.);
-        assert!(worn(pale, hsla(0., 0., 1., 1.)).l < pale.l);
+        let accent = worn(pale, hsla(0., 0., 1., 1.)).expect("a coloured swatch is worn");
+        assert!(accent.l < pale.l);
     }
 
     #[test]

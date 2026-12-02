@@ -78,10 +78,12 @@ fn split(cx: &App) -> (Vec<&'static str>, Vec<&'static str>) {
 fn current(cx: &App) -> (Option<&'static str>, bool) {
     let artists_remote =
         SourcesModel::global(cx).read(cx).capabilities().artists == api::ArtistPresentation::Remote;
-    let route = Navigator::global(cx).read(cx).current();
+    let (tabs, rest) = split(cx);
+    let shown: Vec<&'static str> = tabs.into_iter().chain(rest).collect();
+    let navigator = Navigator::global(cx).read(cx);
     (
-        route.destination_of(artists_remote),
-        matches!(route, Route::Settings { .. }),
+        navigator.lit(artists_remote, &shown),
+        matches!(navigator.current(), Route::Settings { .. }),
     )
 }
 

@@ -311,7 +311,11 @@ impl QueueView {
     }
 
     /// Arrows walk the rows, Enter plays one, Alt+arrows move it, Delete takes it out.
-    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        if !self.roving.is_focused(window) {
+            cx.propagate();
+            return;
+        }
         let slot = self.roving.cursor();
         let held = match self.lines.get(slot) {
             Some(Line::Track(index)) => Some(*index),
@@ -518,9 +522,9 @@ impl Render for QueueView {
                     .group(div().id("queue-list-group"), "QueueList")
                     .flex_1()
                     .min_h_0()
-                    .on_key_down(
-                        cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)),
-                    )
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        this.key(event, window, cx)
+                    }))
                     .child(
                         uniform_list(
                             "queue-list",

@@ -647,6 +647,7 @@ pub struct SettingRow {
     saved: bool,
     control: Option<Control>,
     key: Option<SharedString>,
+    config: Option<SharedString>,
 }
 
 impl SettingRow {
@@ -654,6 +655,7 @@ impl SettingRow {
         Self {
             title: title.into(),
             key: None,
+            config: None,
             description: None,
             locked: false,
             lock_cause: None,
@@ -701,7 +703,7 @@ impl SettingRow {
 
     /// Tie the row to a config key: locked, citing the layer, when one pins it; ticked once its write lands.
     pub fn bind(mut self, key: &str, cx: &App) -> Self {
-        self.key = Some(SharedString::from(key.to_string()));
+        self.config = Some(SharedString::from(key.to_string()));
         let (cause, saved) = cx
             .try_global::<Binding>()
             .map_or((None, false), |binding| (binding.0)(key, cx));
@@ -710,7 +712,7 @@ impl SettingRow {
         self.saved(saved)
     }
 
-    /// The id its hover, lock and measure state hang on, for rows that share a title; `bind` sets it too.
+    /// The id its hover, lock and measure state hang on, when title and binding are not unique enough.
     pub fn key(mut self, key: impl Into<SharedString>) -> Self {
         self.key = Some(key.into());
         self
@@ -738,10 +740,23 @@ impl SettingRow {
     }
 }
 
+/// One stable id per row: an explicit key, else the binding and title together, else the title.
+fn state_id(
+    key: Option<&SharedString>,
+    config: Option<&SharedString>,
+    title: &SharedString,
+) -> SharedString {
+    match (key, config) {
+        (Some(key), _) => key.clone(),
+        (None, Some(config)) => format!("{config}::{title}").into(),
+        (None, None) => title.clone(),
+    }
+}
+
 impl RenderOnce for SettingRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let compact = phone::is_compact(cx);
-        let id = self.key.clone().unwrap_or_else(|| self.title.clone());
+        let id = state_id(self.key.as_ref(), self.config.as_ref(), &self.title);
         let (over, hovered) = motion::hovered(scoped("row-hover", &id), window, cx);
         let marked = highlighted(cx).is_some_and(|held| held == self.title);
         let lift = if over { style::RAISED } else { 0. };
@@ -1077,7 +1092,22 @@ impl RenderOnce for Toggle {
 
 #[cfg(test)]
 mod tests {
-    use super::nearest;
+    use gpui_kit::SharedString;
+
+    use super::{nearest, state_id};
+
+    #[test]
+    fn rows_bound_to_one_key_keep_their_own_state() {
+        let config = SharedString::from("replay_gain");
+        let mode = state_id(None, Some(&config), &"Mode".into());
+        let preamp = state_id(None, Some(&config), &"Preamp".into());
+        assert_ne!(mode, preamp);
+        let explicit = SharedString::from("mine");
+        assert_eq!(
+            state_id(Some(&explicit), Some(&config), &"Mode".into()),
+            explicit
+        );
+    }
 
     #[test]
     fn a_saved_value_lights_the_step_it_is_closest_to() {

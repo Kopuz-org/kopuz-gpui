@@ -8,8 +8,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, px, rems, svg,
+    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled, Window, div, px, rems, svg,
 };
 
 use crate::format::t;
@@ -232,6 +232,11 @@ impl ParentElement for StepFrame {
     }
 }
 
+/// Where a step's header starts: a steady share of the window, so short and tall steps line up.
+fn optical_top(viewport: Pixels) -> Pixels {
+    (viewport * 0.08).clamp(px(48.), px(112.))
+}
+
 impl RenderOnce for StepFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let quiet = style::bare_button(style::slate_400(cx), cx);
@@ -245,11 +250,11 @@ impl RenderOnce for StepFrame {
         v_flex()
             .w_full()
             .min_h_full()
-            .justify_center()
+            .pt(optical_top(window.viewport_size().height))
+            .pb_12()
             .max_w(column_width())
             .mx_auto()
             .px_8()
-            .py_12()
             .gap_6()
             .child(
                 v_flex()
@@ -461,5 +466,19 @@ impl RenderOnce for ChoiceCard {
             Some(handle) => focus::tab_stop(card, &handle),
             None => card,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::px;
+
+    use super::optical_top;
+
+    #[test]
+    fn the_header_sits_at_the_same_place_on_every_step() {
+        assert_eq!(optical_top(px(600.)), px(48.));
+        assert_eq!(optical_top(px(900.)), px(72.));
+        assert_eq!(optical_top(px(1440.)), px(112.));
     }
 }

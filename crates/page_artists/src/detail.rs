@@ -136,7 +136,7 @@ impl ArtistDetail {
             cx.observe(&list, |this, list, cx| {
                 let list = list.read(cx);
                 let (collapsed, stacked) = (
-                    components::phone::collapsed(list.scrolled()),
+                    components::phone::folds(this.collapsed, list.scrolled()),
                     list.stacked(),
                 );
                 if (collapsed, stacked) != (this.collapsed, this.stacked) {

@@ -116,7 +116,7 @@ impl FolderPicker {
         }
         let name = self.name.read(cx).value().trim().to_string();
         if name.is_empty() {
-            self.error = Some(t("playlist_name_required"));
+            self.error = Some(t("folder_name_required"));
             cx.notify();
             return;
         }

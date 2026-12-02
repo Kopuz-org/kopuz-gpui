@@ -496,8 +496,7 @@ impl Render for TopBar {
             == api::ArtistPresentation::Remote;
         let current = Navigator::global(cx)
             .read(cx)
-            .current()
-            .destination_of(artists_remote);
+            .lit(artists_remote, &self.destinations);
         if skin::arrangement().nav == Nav::Sections {
             return self.sidebar(window, cx);
         }
@@ -610,7 +609,17 @@ impl TopBar {
             .capabilities()
             .artists
             == api::ArtistPresentation::Remote;
-        let lit = skin::entry_of(Navigator::global(cx).read(cx).current(), artists_remote);
+        let navigator = Navigator::global(cx).read(cx);
+        let shown: Vec<&'static str> = skin::SECTIONS
+            .iter()
+            .flat_map(|section| section.entries.iter().copied())
+            .chain(skin::TOOLS.iter().copied())
+            .collect();
+        let lit = sidebar_entry(
+            navigator.current(),
+            navigator.lit(artists_remote, &shown),
+            artists_remote,
+        );
         let over_art = theme::ambient(cx).is_some() || {
             let config = ConfigModel::global(cx);
             let background = &config.read(cx).config().background;
@@ -787,6 +796,15 @@ fn entry_strip(id: &'static str, entries: Vec<&'static str>, lit: &'static str) 
         })
 }
 
+/// The sidebar entry a route lights: a detail opened from the library keeps its own facet, one opened elsewhere lights that.
+fn sidebar_entry(route: &Route, lit: Option<&'static str>, artists_remote: bool) -> &'static str {
+    match lit.filter(|_| route.is_detail()) {
+        Some("library") => skin::entry_of(route, false),
+        Some(origin) => origin,
+        None => skin::entry_of(route, artists_remote),
+    }
+}
+
 /// The bar's own icon buttons: no fill of their own, a wash under the pointer.
 fn chrome_button(id: &'static str, glyph: &'static str, cx: &App) -> Button {
     Button::new(id)
@@ -837,5 +855,45 @@ mod tests {
         assert!(without > COMPACT_BELOW);
         assert_eq!(with, without + SOURCE_SLOT);
         assert!(compact_below([3, 10, 5, 5, 20], true) > with);
+    }
+
+    #[test]
+    fn a_detail_opened_from_the_library_lights_its_facet() {
+        assert_eq!(
+            sidebar_entry(&Route::Album("x".into()), Some("library"), false),
+            "albums"
+        );
+        assert_eq!(
+            sidebar_entry(&Route::Artist("a".into()), Some("library"), true),
+            "artists"
+        );
+    }
+
+    #[test]
+    fn a_detail_opened_elsewhere_lights_where_it_came_from() {
+        assert_eq!(
+            sidebar_entry(&Route::Artist("a".into()), Some("discover"), false),
+            "discover"
+        );
+    }
+
+    #[test]
+    fn a_top_page_keeps_its_own_entry() {
+        assert_eq!(
+            sidebar_entry(
+                &Route::LibraryView("f=albums".into()),
+                Some("library"),
+                false
+            ),
+            "albums"
+        );
+    }
+
+    #[test]
+    fn a_detail_without_an_origin_falls_back_to_its_own() {
+        assert_eq!(
+            sidebar_entry(&Route::Playlist("p".into()), None, false),
+            "playlists"
+        );
     }
 }

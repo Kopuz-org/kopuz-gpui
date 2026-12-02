@@ -39,6 +39,8 @@ const BAND_SHORT: [&str; 10] = [
 const READOUTS_BELOW: Pixels = px(480.);
 /// Narrower than this the ten bands sit in two rows of five.
 const SPLIT_BELOW: Pixels = px(360.);
+/// Narrower than this the preamp's label sits over its slider, which then takes the panel's whole width.
+const PREAMP_STACK_BELOW: Pixels = px(560.);
 
 pub struct Equalizer {
     preamp: Entity<SliderState>,
@@ -156,6 +158,10 @@ impl Render for Equalizer {
         let unmeasured = |at: Pixels| compact || viewport < at;
         let quiet = room.below_or(READOUTS_BELOW, unmeasured(READOUTS_BELOW), cx);
         let split = room.below_or(SPLIT_BELOW, unmeasured(SPLIT_BELOW), cx);
+        let preamp_room =
+            components::measure::width(("eq-preamp-width", cx.entity_id()), window, cx);
+        let preamp_stacked =
+            preamp_room.below_or(PREAMP_STACK_BELOW, unmeasured(PREAMP_STACK_BELOW), cx);
         let columns: Vec<Div> = self
             .bands
             .iter()
@@ -254,14 +260,21 @@ impl Render for Equalizer {
                     )
                     .child(
                         panel(cx)
+                            .relative()
                             .flex_1()
                             .min_w(rems(16.))
                             .when(!enabled, |preamp| preamp.opacity(DIMMED))
                             .when(compact, |preamp| preamp.flex_none().w_full())
+                            .when(preamp_stacked, |preamp| preamp.flex_col().items_stretch())
                             .gap_3()
+                            .child(preamp_room.probe())
                             .child(
                                 v_flex()
                                     .min_w_0()
+                                    .map(|label| match preamp_stacked {
+                                        true => label.w_full(),
+                                        false => label.flex_shrink_0().max_w(rems(14.)),
+                                    })
                                     .child(div().text_xs().text_color(muted).child(t("eq_preamp")))
                                     .child(
                                         div()
@@ -398,4 +411,14 @@ fn preset_label(preset: EqPreset) -> SharedString {
         EqPreset::Loudness => "eq_preset_loudness",
         EqPreset::Custom => "eq_preset_custom",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preamp_stack_threshold_sits_above_the_floor() {
+        assert!(PREAMP_STACK_BELOW > px(16. * 16.));
+    }
 }

@@ -424,8 +424,15 @@ pub fn collapsed(scrolled: Pixels) -> bool {
     scrolled > COLLAPSE
 }
 
-/// A detail page's header once its rows scroll: a small cover, the title and play, so the rows get the
-/// screen; scrolling back to the top unfolds the full header.
+/// Whether a header stays folded: it folds past `COLLAPSE` and unfolds only back at the top, so a short list cannot bounce it.
+pub fn folds(was: bool, scrolled: Pixels) -> bool {
+    match was {
+        true => scrolled > px(1.),
+        false => scrolled > COLLAPSE,
+    }
+}
+
+/// A detail page's header once its rows scroll: a small cover, the title and play, so the rows get the screen.
 pub fn slim_header(
     id: impl Into<SharedString>,
     title: SharedString,
@@ -581,6 +588,18 @@ mod tests {
             .swipe(),
             None
         );
+    }
+
+    #[test]
+    fn a_header_folds_only_past_the_threshold() {
+        assert!(!folds(false, px(24.)));
+        assert!(folds(false, px(25.)));
+    }
+
+    #[test]
+    fn a_folded_header_holds_until_the_top() {
+        assert!(folds(true, px(10.)));
+        assert!(!folds(true, px(0.)));
     }
 
     #[gpui_kit::test]

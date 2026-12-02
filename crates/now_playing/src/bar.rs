@@ -283,7 +283,7 @@ impl NowPlaying {
                 .child(
                     v_flex()
                         .w_full()
-                        .h(base)
+                        .h(top_row(base, scale))
                         .flex_shrink_0()
                         .items_center()
                         .justify_center()
@@ -627,10 +627,21 @@ pub fn utility_metrics(cx: &App) -> (Pixels, Pixels) {
     (style::chrome().round_button * scale, UTILITY_GLYPH * scale)
 }
 
+/// A stacked bar's top row: the compact transport, its gap and the seek under it.
+const TWO_TOP: Pixels = px(72.);
+
+/// The stacked bar's top row, never shorter than the skin's own bar.
+fn top_row(base: Pixels, scale: f32) -> Pixels {
+    base.max(TWO_TOP * scale)
+}
+
 /// What a stacked bar's second row and a seek moved under the bar add to its one-row height.
 fn rows_extra(two: bool, seek_below: bool, scale: f32, cx: &App) -> Pixels {
     let second = match two {
-        true => crate::meta::cover_size(scale, cx) + px(16.) * scale,
+        true => {
+            let base = style::chrome().player_height * scale;
+            top_row(base, scale) - base + crate::meta::cover_size(scale, cx) + px(16.) * scale
+        }
         false => px(0.),
     };
     let seek = match seek_below {
@@ -670,6 +681,21 @@ mod tests {
                 level,
             },
         }
+    }
+
+    #[test]
+    fn a_short_skin_s_top_row_holds_transport_and_seek() {
+        assert_eq!(top_row(px(64.), 1.), px(72.));
+    }
+
+    #[test]
+    fn a_tall_skin_keeps_its_own_height() {
+        assert_eq!(top_row(px(96.), 1.), px(96.));
+    }
+
+    #[test]
+    fn the_top_row_scales() {
+        assert_eq!(top_row(px(64.), 1.25), px(90.));
     }
 
     #[test]

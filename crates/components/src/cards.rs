@@ -379,48 +379,6 @@ impl RenderOnce for Tile {
         .trailing(trailing)
         .corner(self.corner.filter(|_| hovered || focused));
 
-        let lines = v_flex()
-            .w(self.size)
-            .when(!framed, |lines| lines.px_1().gap_1())
-            .when(self.round, |lines| lines.items_center())
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .when(self.round, |line| line.justify_center())
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("{id}-title")))
-                            .min_w_0()
-                            .truncate()
-                            .tooltip(tip(self.title.clone()))
-                            .when(self.round, |line| line.text_center())
-                            .map(|line| match framed {
-                                true => line.font_weight(FontWeight::MEDIUM),
-                                false => line.font_weight(FontWeight::BOLD),
-                            })
-                            .text_color(title_ink)
-                            .child(self.title),
-                    )
-                    .when(self.explicit, |line| {
-                        line.child(ExplicitBadge::new(motion::channel(&id, EXPLICIT)))
-                    }),
-            )
-            .when_some(self.subtitle, |lines, subtitle| {
-                lines.child(
-                    div()
-                        .id(SharedString::from(format!("{id}-subtitle")))
-                        .w_full()
-                        .truncate()
-                        .tooltip(tip(subtitle.clone()))
-                        .text_sm()
-                        .when(!framed, |line| line.font_weight(FontWeight::SEMIBOLD))
-                        .when(self.round, |line| line.text_center())
-                        .text_color(style::ink(style::TEXT_MUTED, cx))
-                        .child(subtitle),
-                )
-            });
-
         let dots = self.menu.clone().filter(|_| framed).map(|target| {
             let dots = MenuButton::new(id.clone(), menus::menu_for(target)).label(more.clone());
             let dots = match touch {
@@ -433,8 +391,70 @@ impl RenderOnce for Tile {
                     .variant(MenuVariant::Scrim)
                     .reveal(hovered || focused || self.cursor),
             };
-            div().absolute().bottom_3().right_3().child(dots)
+            dots.into_any_element()
         });
+        // The dots share the last text line, so they never sit over the subtitle.
+        let (title_dots, subtitle_dots) = match self.subtitle.is_some() {
+            true => (None, dots),
+            false => (dots, None),
+        };
+        let title_line = h_flex()
+            .gap_1p5()
+            .when(self.round, |line| line.justify_center())
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-title")))
+                    .min_w_0()
+                    .truncate()
+                    .tooltip(tip(self.title.clone()))
+                    .when(self.round, |line| line.text_center())
+                    .map(|line| match framed {
+                        true => line.font_weight(FontWeight::MEDIUM),
+                        false => line.font_weight(FontWeight::BOLD),
+                    })
+                    .text_color(title_ink)
+                    .child(self.title),
+            )
+            .when(self.explicit, |line| {
+                line.child(ExplicitBadge::new(motion::channel(&id, EXPLICIT)))
+            });
+        let title_line = match title_dots {
+            Some(dots) => h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .child(title_line.flex_1().min_w_0())
+                .child(dots)
+                .into_any_element(),
+            None => title_line.w_full().into_any_element(),
+        };
+        let subtitle_line = self.subtitle.map(|subtitle| {
+            let line = div()
+                .id(SharedString::from(format!("{id}-subtitle")))
+                .truncate()
+                .tooltip(tip(subtitle.clone()))
+                .text_sm()
+                .when(!framed, |line| line.font_weight(FontWeight::SEMIBOLD))
+                .when(self.round, |line| line.text_center())
+                .text_color(style::ink(style::TEXT_MUTED, cx))
+                .child(subtitle);
+            match subtitle_dots {
+                Some(dots) => h_flex()
+                    .w_full()
+                    .gap_1()
+                    .items_center()
+                    .child(line.flex_1().min_w_0())
+                    .child(dots)
+                    .into_any_element(),
+                None => line.w_full().into_any_element(),
+            }
+        });
+        let lines = v_flex()
+            .w(self.size)
+            .when(!framed, |lines| lines.px_1().gap_1())
+            .when(self.round, |lines| lines.items_center())
+            .child(title_line)
+            .children(subtitle_line);
 
         let root = v_flex().id(motion::channel(&id, ROOT));
         let root = match self.tab_stop {
@@ -467,7 +487,6 @@ impl RenderOnce for Tile {
             })
             .child(cover)
             .child(lines)
-            .children(dots)
             .when(self.selected, |tile| {
                 let inset = if framed { px(24.) } else { px(8.) };
                 let tile = tile.child(

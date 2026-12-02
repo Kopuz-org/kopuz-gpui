@@ -30,10 +30,12 @@ pub(crate) const HEIGHT: RangeInclusive<u32> = 220..=800;
 pub(crate) const HEIGHT_STEP: u32 = 40;
 /// The tallest a phone draws the hero.
 const PHONE_HEIGHT: u32 = 280;
-/// Below this height the hero tightens its padding and drops the artist line.
-const SHORT: u32 = 300;
 /// The hero's album title on a phone, where `text-5xl` would fit one word.
 const PHONE_TITLE: Pixels = px(28.);
+/// What the hero's body holds besides its title, in rems: the kicker and its gap, the title's gap, and Play.
+const FIXED_REMS: f32 = 1.75 + 1. + 2.75;
+/// The artist line and its gap, in rems.
+const ARTIST_REMS: f32 = 1.75 + 2.;
 
 /// `w-11 h-11`: the heart and the dots beside Start listening.
 const SIDE_BUTTON: Pixels = px(44.);
@@ -126,12 +128,36 @@ pub(crate) fn hero(hero: Hero<'_>, window: &mut Window, cx: &mut App) -> AnyElem
                 )),
         )
         .child(room.probe())
-        .child(body(tile, hero.keys, menu.clone(), height, fit, cx))
+        .child(body(
+            tile,
+            hero.keys,
+            menu.clone(),
+            height,
+            fit,
+            window.rem_size(),
+            cx,
+        ))
         .children(hero.editing.then(|| grip(height, window, cx)))
         .when(ringed, |frame| {
             frame.child(focus::ring(style::radius_xl(), cx))
         })
         .with_context_menu(menus::pictured(Some(menu), picture))
+}
+
+/// Title lines and whether the artist line shows, the most of both that `inner` holds.
+fn fit_lines(inner: Pixels, line: Pixels, rem: Pixels, artist: bool) -> (usize, bool) {
+    let need = |lines: f32, with_artist: bool| {
+        let artist = match with_artist {
+            true => rem * ARTIST_REMS,
+            false => px(0.),
+        };
+        rem * FIXED_REMS + line * lines + artist
+    };
+    match () {
+        _ if need(2., artist) <= inner => (2, artist),
+        _ if need(1., artist) <= inner => (1, artist),
+        _ => (1, false),
+    }
 }
 
 fn body(
@@ -140,10 +166,25 @@ fn body(
     menu: components::Menu,
     height: u32,
     fit: Fit,
+    rem: Pixels,
     cx: &mut App,
 ) -> AnyElement {
     let compact = components::phone::is_compact(cx);
-    let short = height < SHORT;
+    let pad = match compact {
+        true => components::phone::PAGE_PAD + px(4.),
+        false => rem * 2.,
+    };
+    let line = match (compact, fit.narrow) {
+        (true, _) => PHONE_TITLE * 1.25,
+        (false, true) => rem * 1.875 * 1.25,
+        (false, false) => rem * 3. * 1.25,
+    };
+    let (lines, artist) = fit_lines(
+        px(height as f32) - pad * 2.,
+        line,
+        rem,
+        !tile.subtitle.is_empty(),
+    );
     let favorites = FavoritesModel::global(cx).read(cx);
     let favorite = !keys.is_empty() && keys.iter().all(|key| favorites.is_favorite(key));
     let heart: Vec<String> = keys
@@ -155,15 +196,14 @@ fn body(
         Play::Album(id) => Some(id.clone()),
         _ => None,
     };
-    let muted = style::white(style::TEXT_MUTED, cx);
+    let muted = style::ink(style::TEXT_MUTED, cx);
     v_flex()
         .absolute()
         .inset_0()
         .justify_center()
-        .map(|body| match (compact, short) {
-            (true, _) => body.p(components::phone::PAGE_PAD + px(4.)),
-            (false, true) => body.p_8(),
-            (false, false) => body.p_12(),
+        .map(|body| match compact {
+            true => body.p(pad),
+            false => body.px_12().py(pad),
         })
         .child(
             div()
@@ -179,7 +219,8 @@ fn body(
                 .flex_shrink_0()
                 .mb_4()
                 .max_w_full()
-                .line_clamp(if short { 1 } else { 2 })
+                .line_clamp(lines)
+                .text_ellipsis()
                 .tooltip(tip(tile.title.clone()))
                 .map(|title| match (compact, fit.narrow) {
                     (true, _) => title.text_size(PHONE_TITLE),
@@ -191,7 +232,7 @@ fn body(
                 .text_color(cx.theme().foreground)
                 .child(tile.title.clone()),
         )
-        .when(!tile.subtitle.is_empty() && !short, |body| {
+        .when(artist, |body| {
             body.child(
                 div()
                     .flex_shrink_0()
@@ -337,4 +378,29 @@ fn grip(height: u32, window: &mut Window, cx: &mut App) -> AnyElement {
             LayoutModel::edit(cx, |layout| layout.ui.hero_height = height);
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_hero_keeps_one_full_line_and_the_artist() {
+        assert_eq!(fit_lines(px(236.), px(60.), px(16.), true), (1, true));
+    }
+
+    #[test]
+    fn a_taller_hero_wraps_the_title() {
+        assert_eq!(fit_lines(px(296.), px(60.), px(16.), true), (2, true));
+    }
+
+    #[test]
+    fn a_narrow_hero_fits_two_lines_at_the_default() {
+        assert_eq!(fit_lines(px(236.), px(37.5), px(16.), true), (2, true));
+    }
+
+    #[test]
+    fn the_shortest_hero_drops_the_artist_before_the_title() {
+        assert_eq!(fit_lines(px(156.), px(60.), px(16.), true), (1, false));
+    }
 }

@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, RenderOnce, SharedString,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled, Window, div, px, rems,
 };
 
@@ -199,6 +199,7 @@ impl TabStrip {
         };
         let select = self.select.clone();
         let compact = phone::is_compact(cx);
+        let name = tab.label.clone().or_else(|| tab.tooltip.clone());
         // The tab carries no padding of its own: an absolute probe measures against the content box.
         let frame: Div = div().flex().relative().flex_none().bg(wash).text_color(ink);
         frame
@@ -206,6 +207,9 @@ impl TabStrip {
                 Arc::new(self.id.into()),
                 tab.key.clone(),
             ))
+            .role(Role::Tab)
+            .aria_selected(active)
+            .when_some(name, |frame, name| frame.aria_label(name))
             .cursor_pointer()
             .map(|frame| match (self.bar, vertical) {
                 (Bar::Pill, true) => frame.rounded(radius).w_full().py_2(),

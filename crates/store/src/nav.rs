@@ -178,6 +178,40 @@ impl Route {
         })
     }
 
+    /// A page below a destination, which lights whichever destination it was opened from.
+    pub fn is_detail(&self) -> bool {
+        matches!(
+            self,
+            Route::Album(_)
+                | Route::Artist(_)
+                | Route::Playlist(_)
+                | Route::PlaylistFolder(_)
+                | Route::DiscoverPlaylist { .. }
+                | Route::DiscoverArtist(_)
+                | Route::CatalogPage { .. }
+                | Route::Genre(_)
+        )
+    }
+
+    /// The destination to light among those the bar `shown`s: where a detail came `from`, else its own, else the one holding it.
+    pub fn lit(
+        &self,
+        from: Option<&'static str>,
+        artists_remote: bool,
+        shown: &[&str],
+    ) -> Option<&'static str> {
+        let visible = |name: &&'static str| shown.contains(name);
+        if self.is_detail()
+            && let Some(from) = from.filter(visible)
+        {
+            return Some(from);
+        }
+        let own = self.destination_of(artists_remote)?;
+        Some(own)
+            .filter(visible)
+            .or_else(|| parent_destination(own).filter(visible))
+    }
+
     /// The parameterless routes, under the names `KOPUZ_ROUTE` accepts.
     pub fn from_name(name: &str) -> Option<Route> {
         Some(match name {
@@ -203,6 +237,22 @@ impl Route {
     }
 }
 
+/// Where a destination the bar does not show is lit instead.
+pub fn parent_destination(name: &str) -> Option<&'static str> {
+    match name {
+        "playlists" | "favorites" => Some("library"),
+        _ => None,
+    }
+}
+
+/// The destination a detail opened from `current` remembers: a detail passes on its own, a top page names itself.
+fn origin_of(current: &Route, from: Option<&'static str>) -> Option<&'static str> {
+    match current.is_detail() {
+        true => from,
+        false => current.destination_of(false),
+    }
+}
+
 /// The settings category a route names, if any.
 fn section_of(route: &Route) -> Option<&SharedString> {
     match route {
@@ -221,8 +271,9 @@ fn ask_section(route: &Route, cx: &mut App) {
 /// Where the app is, and how it got there.
 pub struct Navigator {
     current: Route,
-    back: Vec<Route>,
-    forward: Vec<Route>,
+    from: Option<&'static str>,
+    back: Vec<(Route, Option<&'static str>)>,
+    forward: Vec<(Route, Option<&'static str>)>,
     intent: Option<&'static str>,
 }
 
@@ -240,6 +291,7 @@ impl Navigator {
             .unwrap_or(Route::Home);
         Self {
             current: asked.clone().redirect(),
+            from: None,
             back: Vec::new(),
             forward: Vec::new(),
             intent: asked.intent(),
@@ -248,6 +300,11 @@ impl Navigator {
 
     pub fn current(&self) -> &Route {
         &self.current
+    }
+
+    /// The destination the bar lights for where the app is; `shown` is what the bar draws.
+    pub fn lit(&self, artists_remote: bool, shown: &[&str]) -> Option<&'static str> {
+        self.current.lit(self.from, artists_remote, shown)
     }
 
     /// What the route that redirected here was after, for the page that has to stand in for it.
@@ -281,7 +338,14 @@ impl Navigator {
             return;
         }
         self.intent = intent;
-        self.back.push(std::mem::replace(&mut self.current, route));
+        let from = route
+            .is_detail()
+            .then(|| origin_of(&self.current, self.from))
+            .flatten();
+        self.back.push((
+            std::mem::replace(&mut self.current, route),
+            std::mem::replace(&mut self.from, from),
+        ));
         self.forward.clear();
         crate::notify(cx);
         ask_section(&self.current, cx);
@@ -293,14 +357,19 @@ impl Navigator {
         if route == self.current {
             return;
         }
+        if !route.is_detail() {
+            self.from = None;
+        }
         self.current = route;
         crate::notify(cx);
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(route) = self.back.pop() {
-            self.forward
-                .push(std::mem::replace(&mut self.current, route));
+        if let Some((route, from)) = self.back.pop() {
+            self.forward.push((
+                std::mem::replace(&mut self.current, route),
+                std::mem::replace(&mut self.from, from),
+            ));
             self.intent = None;
             crate::notify(cx);
             ask_section(&self.current, cx);
@@ -308,8 +377,11 @@ impl Navigator {
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
-        if let Some(route) = self.forward.pop() {
-            self.back.push(std::mem::replace(&mut self.current, route));
+        if let Some((route, from)) = self.forward.pop() {
+            self.back.push((
+                std::mem::replace(&mut self.current, route),
+                std::mem::replace(&mut self.from, from),
+            ));
             self.intent = None;
             crate::notify(cx);
             ask_section(&self.current, cx);
@@ -336,7 +408,54 @@ impl Navigator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::DESTINATIONS;
+    use crate::layout::{DESTINATIONS, PRIMARY};
+
+    #[test]
+    fn a_hidden_destination_lights_the_one_holding_it() {
+        assert_eq!(
+            Route::Playlist("x".into()).lit(None, false, PRIMARY),
+            Some("library")
+        );
+    }
+
+    #[test]
+    fn a_detail_keeps_the_tab_it_was_opened_from() {
+        let artist = Route::Artist("a".into());
+        assert_eq!(artist.lit(Some("library"), true, PRIMARY), Some("library"));
+        assert_eq!(
+            artist.lit(Some("discover"), false, PRIMARY),
+            Some("discover")
+        );
+    }
+
+    #[test]
+    fn a_hidden_origin_falls_back_to_the_detail_s_own() {
+        assert_eq!(
+            Route::Album("x".into()).lit(Some("playlists"), false, PRIMARY),
+            Some("library")
+        );
+    }
+
+    #[test]
+    fn a_top_page_never_borrows_an_origin() {
+        assert_eq!(
+            Route::Radio.lit(Some("library"), false, PRIMARY),
+            Some("radio")
+        );
+    }
+
+    #[test]
+    fn a_drill_down_chain_keeps_the_first_origin() {
+        assert_eq!(
+            origin_of(&Route::LibraryView("f=artists".into()), None),
+            Some("library")
+        );
+        assert_eq!(
+            origin_of(&Route::Artist("a".into()), Some("discover")),
+            Some("discover")
+        );
+        assert_eq!(origin_of(&Route::Settings { section: None }, None), None);
+    }
 
     #[test]
     fn a_route_that_is_no_longer_a_place_lands_somewhere() {

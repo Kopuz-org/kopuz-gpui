@@ -9,8 +9,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled, Subscription, Window, div, px, rems,
+    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, div, point, px, rems,
 };
 use settings_appearance::AppearanceSettings;
 use settings_interface::InterfaceSettings;
@@ -32,6 +32,15 @@ const TABLET_COLUMNS: u16 = 5;
 const PHONE_IDLE: f32 = 0.70;
 /// Narrower than this the CD rail gives way to the top rail: its 15rem plus a 560px panel.
 const DISC_MIN: Pixels = px(800.);
+
+/// Where a mostly vertical wheel moves a strip that overflows sideways, or `None` to leave it to the page.
+fn sideways(offset_x: Pixels, max_x: Pixels, delta: Point<Pixels>) -> Option<Pixels> {
+    if max_x <= px(0.) || delta.y.abs() <= delta.x.abs() {
+        return None;
+    }
+    let next = (offset_x + delta.y).clamp(-max_x, px(0.));
+    (next != offset_x).then_some(next)
+}
 
 /// Which panel the rail is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +128,7 @@ impl Category {
 pub struct Settings {
     category: Category,
     scroll: gpui_kit::ScrollHandle,
+    fan_scroll: gpui_kit::ScrollHandle,
     search: Entity<InputState>,
     searching: bool,
     appearance: Entity<AppearanceSettings>,
@@ -158,6 +168,7 @@ impl Settings {
         let mut settings = Self {
             category,
             scroll: gpui_kit::ScrollHandle::new(),
+            fan_scroll: gpui_kit::ScrollHandle::new(),
             search,
             searching: false,
             appearance: cx.new(|cx| AppearanceSettings::new(window, cx)),
@@ -273,8 +284,7 @@ impl Settings {
             }))
     }
 
-    /// The category fan, as its top-bar branch. A mostly sideways scroll stops at the strip, or the page
-    /// would read it as a vertical one.
+    /// The category fan, as its top-bar branch; a vertical wheel slides it sideways and a sideways one stops here.
     fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let room = components::measure::width("settings-fan-room", window, cx);
         let natural = components::measure::width("settings-fan-natural", window, cx);
@@ -291,11 +301,21 @@ impl Settings {
             .flex_none()
             .mb_4()
             .overflow_x_scroll()
+            .track_scroll(&self.fan_scroll)
             .restrict_scroll_to_axis()
-            .on_scroll_wheel(|event, window, cx| {
-                let delta = event.delta.pixel_delta(window.line_height());
-                if delta.x.abs() > delta.y.abs() {
-                    cx.stop_propagation();
+            .on_scroll_wheel({
+                let scroll = self.fan_scroll.clone();
+                move |event, window, cx| {
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    if delta.x.abs() > delta.y.abs() {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if let Some(x) = sideways(scroll.offset().x, scroll.max_offset().x, delta) {
+                        scroll.set_offset(point(x, scroll.offset().y));
+                        window.refresh();
+                        cx.stop_propagation();
+                    }
                 }
             })
             .border_b_1()
@@ -527,7 +547,8 @@ fn lock_notices(locks: &[api::SettingLock]) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::lock_notices;
+    use super::{lock_notices, sideways};
+    use gpui_kit::{point, px};
 
     fn lock(by: api::LockSource) -> api::SettingLock {
         api::SettingLock {
@@ -549,5 +570,28 @@ mod tests {
             lock_notices(&[env.clone(), dropin, env]),
             vec!["settings_dropin_notice", "settings_env_notice"]
         );
+    }
+
+    #[test]
+    fn a_vertical_wheel_slides_an_overflowing_strip() {
+        let moved = sideways(px(0.), px(100.), point(px(0.), px(-30.)));
+        assert_eq!(moved, Some(px(-30.)));
+    }
+
+    #[test]
+    fn a_strip_at_its_end_leaves_the_wheel_to_the_page() {
+        let moved = sideways(px(-100.), px(100.), point(px(0.), px(-30.)));
+        assert_eq!(moved, None);
+    }
+
+    #[test]
+    fn a_strip_that_fits_never_takes_the_wheel() {
+        assert_eq!(sideways(px(0.), px(0.), point(px(0.), px(-30.))), None);
+    }
+
+    #[test]
+    fn a_sideways_wheel_is_not_remapped() {
+        let moved = sideways(px(0.), px(100.), point(px(-40.), px(-10.)));
+        assert_eq!(moved, None);
     }
 }

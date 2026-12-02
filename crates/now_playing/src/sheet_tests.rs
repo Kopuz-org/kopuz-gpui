@@ -72,6 +72,28 @@ fn a_stage_smaller_than_its_padding_leaves_no_negative_hero() {
     assert_eq!(hero_side(px(420.), stage, 0.5), px(0.));
 }
 
+#[test]
+fn a_side_by_side_slot_is_a_fixed_square() {
+    assert_eq!(slot_box(px(540.), false), SlotBox::Fixed(px(540.)));
+}
+
+#[test]
+fn a_stacked_slot_only_fills_what_is_left() {
+    assert_eq!(
+        slot_box(px(540.), true),
+        SlotBox::Fill {
+            width: px(540.),
+            max: px(540.)
+        }
+    );
+}
+
+#[test]
+fn a_tall_narrow_extent_stacks() {
+    assert!(is_stacked(size(px(720.), px(1440.))));
+    assert!(!is_stacked(size(px(1440.), px(900.))));
+}
+
 #[gpui_kit::test]
 fn fullscreen_blocks_background_input_and_restores_focus(cx: &mut gpui_kit::TestAppContext) {
     cx.update(gpui_kit::base::init);
