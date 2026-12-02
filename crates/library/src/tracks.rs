@@ -115,20 +115,22 @@ impl Library {
             true => self.lines.len(),
             false => self.total(),
         };
-        let height = style::density_row(self.density);
-        let height = match components::phone::is_compact(cx) && height < components::phone::ROW {
-            true => components::phone::ROW,
-            false => height,
-        };
         let sticky = grouped.then(|| self.sticky_group()).flatten();
         let room = components::measure::width(("library-table-width", cx.entity_id()), window, cx);
         let available = room.get(cx);
+        let visible = table::visible(&self.columns);
         let layout = table::fit(
-            &table::visible(&self.columns),
+            &visible,
             available.unwrap_or(gpui_kit::px(f32::MAX)),
             window.rem_size(),
         );
-        let stacked = available.is_some_and(|width| width < table::STACK_BELOW);
+        let stacked =
+            available.is_some_and(|width| table::should_stack(&visible, width, window.rem_size()));
+        let height = table_row_height(
+            style::density_row(self.density),
+            stacked,
+            components::phone::is_compact(cx),
+        );
         v_flex()
             .relative()
             .size_full()
@@ -290,6 +292,18 @@ impl Library {
             .selected(selected)
             .picking(self.selection.is_active())
             .cursor(self.selection.cursor() == Some(index))
+            .on_play({
+                let page = cx.weak_entity();
+                move |window, cx| {
+                    page.update(cx, |this, cx| {
+                        window.focus(&this.focus, cx);
+                        this.selection.set_cursor(Some(index));
+                        this.play_from(index, cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
             .drag(TrackDrag {
                 keys: drag_keys,
                 label: drag_label,
@@ -324,9 +338,11 @@ impl Library {
                         }
                     } else if this.selection.is_active() {
                         this.selection.toggle(&key, index);
-                    } else {
+                    } else if components::phone::is_touch(cx) || event.click_count() >= 2 {
                         this.selection.set_cursor(Some(index));
                         this.play_from(index, cx);
+                    } else {
+                        this.selection.set_cursor(Some(index));
                     }
                     cx.notify();
                 }
@@ -498,5 +514,45 @@ fn non_empty(value: &str) -> String {
     match value.trim().is_empty() {
         true => t("library_group_unknown").to_string(),
         false => value.trim().to_string(),
+    }
+}
+
+/// One listing row: the density's height, a phone's touch row at the least, and the media row once rows go two-line.
+fn table_row_height(density: Pixels, stacked: bool, compact: bool) -> Pixels {
+    let base = match compact {
+        true => density.max(components::phone::ROW),
+        false => density,
+    };
+    match stacked {
+        true => base.max(style::media_row()),
+        false => base,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::px;
+
+    use super::*;
+
+    #[test]
+    fn a_stacked_row_is_never_shorter_than_the_media_row() {
+        assert_eq!(
+            table_row_height(px(32.), true, false),
+            style::media_row().max(px(32.))
+        );
+    }
+
+    #[test]
+    fn a_phone_row_keeps_its_touch_height() {
+        assert_eq!(
+            table_row_height(px(32.), false, true),
+            components::phone::ROW
+        );
+    }
+
+    #[test]
+    fn a_one_line_desktop_row_keeps_its_density() {
+        assert_eq!(table_row_height(px(44.), false, false), px(44.));
     }
 }

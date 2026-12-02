@@ -1,7 +1,6 @@
 //! Toasts: which notices interrupt, how long they stay, and what a batch says when it ends.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use api::NoticeLevel;
 use components::format::{t, t_with};
@@ -15,9 +14,6 @@ use gpui_kit::{
 };
 use store::layout::TrackToast;
 use store::{BatchFinished, DownloadsModel, Notice, Notices, PlayerModel, Retracted, Undo};
-
-/// How long an undo stays offered.
-const UNDO: Duration = Duration::from_secs(6);
 
 /// The type the toast ids are scoped by, so a message replaces its own earlier toast.
 struct Toast;
@@ -121,7 +117,7 @@ impl Toasts {
         }
     }
 
-    /// An undoable step: the same toast, with a button, and gone again six seconds later.
+    /// An undoable step: the same toast, with a button, gone again once its undo lapses.
     fn offer_undo(
         &mut self,
         toast: Notification,
@@ -130,6 +126,7 @@ impl Toasts {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let lasts = undo.lasts();
         let key = ElementId::from(id.clone());
         let toast = toast.action(move |_, _, cx| {
             let undo = undo.clone();
@@ -150,7 +147,7 @@ impl Toasts {
         let key = ElementId::from(id.clone());
         let held = id.clone();
         let expiry = cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(UNDO).await;
+            cx.background_executor().timer(lasts).await;
             cx.update(|window, cx| window.remove_notification1::<Toast>(key.clone(), cx))
                 .ok();
             this.update(cx, |this, _| this._undos.remove(&held)).ok();

@@ -2,14 +2,18 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use api::ApiError;
-use api::{KopuzApi, QueueContext, QueueMode, SetQueueRequest};
+use api::{KopuzApi, NoticeLevel, QueueContext, QueueEdit, QueueMode, SetQueueRequest};
 use gpui_kit::App;
 use link::Link;
 
-use crate::notices::Notices;
+use crate::notices::{Notice, Notices, Undo};
 use crate::player::PlayerModel;
+
+/// How long a replaced queue stays offered back.
+pub const QUEUE_UNDO: Duration = Duration::from_secs(8);
 
 /// Run a daemon call, toasting its failure; the answer is dropped.
 pub fn run<T, Fut>(cx: &mut App, f: impl FnOnce(Arc<dyn KopuzApi>) -> Fut)
@@ -30,9 +34,35 @@ fn set_queue(request: SetQueueRequest, cx: &mut App) {
     run(cx, move |api| async move { api.set_queue(request).await });
 }
 
+/// Replace the queue, offering the one it threw away back when there was one.
+fn replace_queue(request: SetQueueRequest, cx: &mut App) {
+    let offered = !crate::QueueModel::global(cx).read(cx).is_empty();
+    let call = Link::global(cx).call(move |api| async move { api.set_queue(request).await });
+    cx.spawn(async move |cx| match call.await {
+        Ok(_) if offered => cx.update(offer_replaced_queue),
+        Ok(_) => {}
+        Err(error) => cx.update(|cx| Notices::failed(&error, cx)),
+    })
+    .detach();
+}
+
+/// The "Queue replaced · Undo" toast; Undo asks the daemon for the queue it holds.
+pub fn offer_replaced_queue(cx: &mut App) {
+    let undo = Undo::new(i18n::t("undo"), |cx| {
+        run(cx, |api| async move {
+            api.queue_edit(QueueEdit::UndoReplace).await
+        })
+    })
+    .lasting(QUEUE_UNDO);
+    Notices::push(
+        Notice::new(NoticeLevel::Info, i18n::t("queue_replaced")).with_undo(undo),
+        cx,
+    );
+}
+
 /// Replace the queue with `keys` and start at `start`.
 pub fn play_tracks(keys: Vec<String>, start: Option<u32>, cx: &mut App) {
-    set_queue(
+    replace_queue(
         SetQueueRequest {
             mode: QueueMode::Replace,
             context: QueueContext::Tracks { keys },
@@ -111,7 +141,7 @@ pub fn play_next(keys: Vec<String>, cx: &mut App) {
 
 /// Play something the daemon materializes itself: an album, an artist, a playlist, a station.
 pub fn play_context(context: QueueContext, start: Option<u32>, cx: &mut App) {
-    set_queue(
+    replace_queue(
         SetQueueRequest {
             mode: QueueMode::Replace,
             context,
@@ -188,6 +218,7 @@ pub fn start_sonic_path(from: String, to: String, cx: &mut App) {
 }
 
 fn start_radio(context: QueueContext, cx: &mut App) {
+    let offered = !crate::QueueModel::global(cx).read(cx).is_empty();
     let call = Link::global(cx).call(move |api| async move {
         api.set_queue(SetQueueRequest {
             mode: QueueMode::Replace,
@@ -198,10 +229,14 @@ fn start_radio(context: QueueContext, cx: &mut App) {
         .await
     });
     cx.spawn(async move |cx| match call.await {
-        Ok(ack) if ack.basis == Some(api::MixBasis::Metadata) => {
-            cx.update(|cx| Notices::info(i18n::t("radio_metadata_basis"), cx));
-        }
-        Ok(_) => {}
+        Ok(ack) => cx.update(|cx| {
+            if ack.basis == Some(api::MixBasis::Metadata) {
+                Notices::info(i18n::t("radio_metadata_basis"), cx);
+            }
+            if offered {
+                offer_replaced_queue(cx);
+            }
+        }),
         Err(_) => cx.update(|cx| Notices::error(i18n::t("radio_failed"), cx)),
     })
     .detach();

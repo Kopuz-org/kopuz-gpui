@@ -79,6 +79,7 @@ pub struct TrackRow {
     click: Option<OnRowClick>,
     pick: Option<OnPick>,
     long_press: Option<OnLongPress>,
+    play: Option<lead::OnPlay>,
     menu: Option<RowMenu>,
 }
 
@@ -119,6 +120,7 @@ impl TrackRow {
             click: None,
             pick: None,
             long_press: None,
+            play: None,
             menu: None,
         }
     }
@@ -224,6 +226,12 @@ impl TrackRow {
     /// What holding the row down does, which is how a touch or a mouse hold starts a selection.
     pub fn on_long_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.long_press = Some(Rc::new(press));
+        self
+    }
+
+    /// What the hover ▷ does; without it the row has no play button of its own.
+    pub fn on_play(mut self, play: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.play = Some(Rc::new(play));
         self
     }
 
@@ -404,14 +412,14 @@ impl RenderOnce for TrackRow {
 
         let compact = phone::is_compact(cx);
         if compact || self.stacked {
-            let subtitle: SharedString = match self.album.is_empty() {
+            let mut subtitle: SharedString = match self.album.is_empty() {
                 true => self.artist.clone(),
                 false => format!("{} · {}", self.artist, self.album).into(),
             };
-            let subtitle_ink = match compact {
-                true => style::white(style::TEXT_DIM, cx),
-                false => style::slate_500(cx),
-            };
+            if !compact && !self.length.is_empty() {
+                subtitle = format!("{subtitle} · {}", self.length).into();
+            }
+            let subtitle_ink = style::slate_500(cx);
             let row = TwoLine {
                 slot,
                 row,
@@ -424,10 +432,9 @@ impl RenderOnce for TrackRow {
                 picking: self.picking,
                 selected: self.selected,
                 pick: self.pick,
-                lead: self.lead,
                 playing: self.playing,
                 lead_ink,
-                length: self.length.clone(),
+                play: self.play.clone().filter(|_| !touch),
                 menu: self.menu.clone(),
                 zones,
                 compact,
@@ -446,7 +453,14 @@ impl RenderOnce for TrackRow {
                             .checked(self.selected)
                             .on_click(move |checked, window, cx| pick(checked, window, cx)),
                     ),
-                    _ => cell.children(lead::lead(ROW_GROUP, self.playing, self.lead, lead_ink)),
+                    _ => cell.children(lead::lead_or_play(
+                        ("track-lead-play", slot),
+                        ROW_GROUP,
+                        self.playing,
+                        self.lead,
+                        lead_ink,
+                        self.play.clone().filter(|_| !touch),
+                    )),
                 }),
         );
 
@@ -553,13 +567,49 @@ struct TwoLine {
     picking: bool,
     selected: bool,
     pick: Option<OnPick>,
-    lead: Option<SharedString>,
     playing: bool,
     lead_ink: Hsla,
-    length: SharedString,
+    play: Option<lead::OnPlay>,
     menu: Option<RowMenu>,
     zones: Option<ReorderDropZones>,
     compact: bool,
+}
+
+/// The play glyph over a desktop two-line row's cover: the playing mark always, the ▷ on hover.
+fn cover_lead(
+    slot: usize,
+    playing: bool,
+    play: Option<lead::OnPlay>,
+    ink: Hsla,
+    cx: &App,
+) -> Option<Div> {
+    if !playing && play.is_none() {
+        return None;
+    }
+    let scrim = style::black(0.5, cx);
+    let overlay = div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::thumb_radius());
+    let ink = match playing {
+        true => ink,
+        false => style::white(style::TEXT_STRONG, cx),
+    };
+    let overlay = match playing {
+        true => overlay.bg(scrim),
+        false => overlay.group_hover(ROW_GROUP, move |overlay| overlay.bg(scrim)),
+    };
+    Some(overlay.children(lead::lead_or_play(
+        ("track-cover-play", slot),
+        ROW_GROUP,
+        playing,
+        None,
+        ink,
+        play,
+    )))
 }
 
 impl TwoLine {
@@ -567,7 +617,7 @@ impl TwoLine {
         let (slot, compact) = (self.slot, self.compact);
         let row = match compact {
             true => self.row.min_h(phone::ROW),
-            false => self.row,
+            false => self.row.gap_3(),
         };
         let row = match (compact, self.picking, self.pick) {
             (true, true, Some(pick)) => row.child(
@@ -577,27 +627,43 @@ impl TwoLine {
                         .on_click(move |checked, window, cx| pick(checked, window, cx)),
                 ),
             ),
-            (false, picking, pick) => row.child(
-                columns::fixed(columns::index())
-                    .justify_center()
-                    .map(|cell| match (picking, pick) {
-                        (true, Some(pick)) => cell.child(
-                            Checkbox::new(("track-pick", slot))
-                                .checked(self.selected)
-                                .on_click(move |checked, window, cx| pick(checked, window, cx)),
-                        ),
-                        _ => cell.children(lead::lead(
-                            ROW_GROUP,
-                            self.playing,
-                            self.lead,
-                            self.lead_ink,
-                        )),
-                    }),
+            (false, true, Some(pick)) => row.child(
+                columns::fixed(px(24.)).justify_center().child(
+                    Checkbox::new(("track-pick", slot))
+                        .checked(self.selected)
+                        .on_click(move |checked, window, cx| pick(checked, window, cx)),
+                ),
             ),
             _ => row,
         };
+        let has_cover = self.cover.is_some();
+        let cover = self.cover.map(|cover| match compact {
+            true => cover,
+            false => cover.mr_0().children(cover_lead(
+                slot,
+                self.playing,
+                self.play.clone(),
+                self.lead_ink,
+                cx,
+            )),
+        });
         let row = row
-            .children(self.cover)
+            .when(!compact && !has_cover, |row| {
+                row.child(
+                    columns::fixed(px(20.))
+                        .relative()
+                        .justify_center()
+                        .children(lead::lead_or_play(
+                            ("track-lead-play", slot),
+                            ROW_GROUP,
+                            self.playing,
+                            None,
+                            self.lead_ink,
+                            self.play.clone(),
+                        )),
+                )
+            })
+            .children(cover)
             .child(
                 div()
                     .flex()
@@ -638,15 +704,7 @@ impl TwoLine {
                             .text_color(self.subtitle_ink)
                             .child(self.subtitle),
                     ),
-            )
-            .when(!compact, |row| {
-                row.child(
-                    dim(columns::fixed(px(56.)), cx)
-                        .justify_end()
-                        .font_family(phone::mono_family(cx))
-                        .child(self.length),
-                )
-            });
+            );
         let width = match compact {
             true => phone::TOUCH_TARGET,
             false => columns::MENU,

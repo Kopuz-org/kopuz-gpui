@@ -190,6 +190,12 @@ pub fn needed(columns: &[Shown], rem: Pixels) -> Pixels {
     px(floors) + index() + MENU + px(16.) + gaps
 }
 
+/// Whether a table of `layout` should draw two-line rows: too narrow outright, or so tight that `fit` sheds the artist.
+pub fn should_stack(layout: &Layout, available: Pixels, rem: Pixels) -> bool {
+    let has_artist = |columns: &[Shown]| columns.iter().any(|shown| shown.spec.id == "artist");
+    available < STACK_BELOW || (has_artist(layout) && !has_artist(&fit(layout, available, rem)))
+}
+
 /// `layout` cut to `available`: saved widths dropped when they overflow, then optional columns shed.
 pub fn fit(layout: &Layout, available: Pixels, rem: Pixels) -> Layout {
     let mut columns: Vec<Shown> = layout.to_vec();
@@ -355,6 +361,28 @@ mod tests {
             .collect();
         let fitted = fit(&layout, px(4000.), px(16.));
         assert_eq!(fitted.as_ref(), layout.as_ref());
+    }
+
+    #[test]
+    fn below_the_floor_a_table_always_stacks() {
+        assert!(should_stack(&standard(true), STACK_BELOW - px(1.), px(16.)));
+    }
+
+    #[test]
+    fn a_table_stacks_as_soon_as_it_would_lose_the_artist() {
+        let edge = needed(&standard(false), px(16.)).max(STACK_BELOW);
+        assert!(!should_stack(&standard(false), edge, px(16.)));
+        assert!(should_stack(&standard(false), edge - px(1.), px(16.)));
+    }
+
+    #[test]
+    fn a_table_without_an_artist_column_stacks_only_on_width() {
+        let layout: Layout = SPECS
+            .iter()
+            .filter(|spec| matches!(spec.id, "title" | "duration"))
+            .map(|spec| Shown { spec, width: None })
+            .collect();
+        assert!(!should_stack(&layout, px(600.), px(16.)));
     }
 
     #[test]

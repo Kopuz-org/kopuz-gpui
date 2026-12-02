@@ -14,6 +14,7 @@ use gpui_kit::{
 use store::{RowEdit, RowScope, Target};
 
 use crate::columns::{self, Layout};
+use crate::focus;
 use crate::format::t;
 use crate::menus;
 use crate::reorder::{MoveRowDown, MoveRowUp, ReorderDropZones};
@@ -66,6 +67,15 @@ impl Default for TrackListOptions {
 }
 
 pub use store::TrackActions;
+
+/// A two-line row is never shorter than the media row, whatever the density.
+pub fn row_height(stacked: bool, window: &Window) -> Pixels {
+    let base = style::to_px(style::row_height(), window);
+    match stacked {
+        true => base.max(style::media_row()),
+        false => base,
+    }
+}
 
 /// What the page has to answer for; the list owns selection and the cursor, nothing else.
 #[derive(Debug, Clone)]
@@ -559,8 +569,9 @@ impl TrackList {
 
     /// Whether the list is too narrow for columns and draws two-line rows instead.
     pub fn stacked(&self) -> bool {
-        self.available
-            .is_some_and(|width| width < columns::STACK_BELOW)
+        self.available.is_some_and(|width| {
+            columns::should_stack(&columns::standard(self.options.show_album), width, self.rem)
+        })
     }
 
     fn row(
@@ -584,6 +595,7 @@ impl TrackList {
             };
             SharedString::from(number.to_string())
         });
+        let height = row_height(self.stacked(), window);
         let target = self.row_target(index);
         // A row inside a selection drags the selection; the queue is where it lands.
         let keys: Vec<String> = match selected {
@@ -598,7 +610,7 @@ impl TrackList {
         );
         TrackRow::new(track, index)
             .columns(columns.clone())
-            .height(style::row_height())
+            .height(height)
             .lead(lead)
             .cover(self.options.show_cover && self.row_images)
             .playing(playing)
@@ -615,21 +627,19 @@ impl TrackList {
             .when(self.row_actions.reorder, |row| {
                 let (list, id) = (self.me.clone(), cx.entity_id());
                 row.drop_zones(
-                    ReorderDropZones::new(
-                        ("track-row-drop", index),
-                        style::to_px(style::row_height(), window),
-                        index,
-                    )
-                    .on_drop::<TrackDrag>(move |drag, at, _, cx| {
-                        let Some((origin, from)) = drag.origin else {
-                            return;
-                        };
-                        let to = if at > from { at - 1 } else { at };
-                        if origin == id && to != from {
-                            list.update(cx, |_, cx| cx.emit(TrackListEvent::Reorder { from, to }))
+                    ReorderDropZones::new(("track-row-drop", index), height, index)
+                        .on_drop::<TrackDrag>(move |drag, at, _, cx| {
+                            let Some((origin, from)) = drag.origin else {
+                                return;
+                            };
+                            let to = if at > from { at - 1 } else { at };
+                            if origin == id && to != from {
+                                list.update(cx, |_, cx| {
+                                    cx.emit(TrackListEvent::Reorder { from, to })
+                                })
                                 .ok();
-                        }
-                    }),
+                            }
+                        }),
                 )
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -644,10 +654,19 @@ impl TrackList {
                     this.select_through(index, cx);
                 } else if this.selection.is_active() {
                     this.toggle_selected(index, cx);
-                } else {
+                } else if crate::phone::is_touch(cx) || event.click_count() >= 2 {
                     cx.emit(TrackListEvent::Play(index));
+                } else {
+                    cx.notify();
                 }
             }))
+            .on_play({
+                let list = self.me.clone();
+                move |_, cx| {
+                    list.update(cx, |_, cx| cx.emit(TrackListEvent::Play(index)))
+                        .ok();
+                }
+            })
             .on_pick(cx.listener(move |this, _: &bool, _, cx| this.toggle_selected(index, cx)))
             .when(self.options.selectable, |row| {
                 let list = self.me.clone();
@@ -672,12 +691,13 @@ impl Render for TrackList {
             self.rem = rem;
             cx.notify();
         }
-        v_flex()
+        let root = v_flex()
             .relative()
             .size_full()
             .child(measured.probe())
             // Without a handle here no list took arrows, Enter, select-all or Escape.
-            .track_focus(&self.focus)
+            .track_focus(&self.focus);
+        focus::space_plays(root, &self.focus)
             .key_context("TrackList")
             .on_action(cx.listener(|this, _: &CursorDown, _, cx| this.move_cursor(1, cx)))
             .on_action(cx.listener(|this, _: &CursorUp, _, cx| this.move_cursor(-1, cx)))
