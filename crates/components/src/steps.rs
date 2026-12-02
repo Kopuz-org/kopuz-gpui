@@ -3,16 +3,17 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, px, rems, svg,
+    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled, Window, div, px, rems, svg,
 };
 
 use crate::format::t;
-use crate::{SectionHeading, focus, icons, logo, motion, style};
+use crate::{SectionHeading, focus, icons, logo, measure, motion, style};
 
 /// Lucide paths this flow needs that `icons` has no name for yet.
 const ARROW_LEFT: &str = "icons/arrow-left.svg";
@@ -59,56 +60,75 @@ impl RenderOnce for Stepper {
             window,
             cx,
         );
+        let rail = measure::width("stepper-rail", window, cx);
+        let threshold = style::to_px(rems(36.), window);
+        let narrow = rail.below_or(threshold, window.viewport_size().width < threshold, cx);
         // The counter sits under the line, so a long rail keeps the whole width for its labels.
         v_flex()
+            .relative()
             .w_full()
             .gap_3()
-            .child(h_flex().w_full().justify_between().items_center().children(
-                self.labels.into_iter().enumerate().map(|(index, label)| {
-                    let (done, here) = (index < current, index == current);
-                    let color = if here {
-                        cx.theme().primary
-                    } else if done {
-                        style::white(style::TEXT_SECONDARY, cx)
-                    } else {
-                        style::white(style::TEXT_DIM, cx)
-                    };
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size_5()
-                                .rounded_full()
-                                .bg(if here {
-                                    style::accent(BADGE_BG, cx)
-                                } else {
-                                    style::white(style::RAISED, cx)
-                                })
-                                .text_size(style::text_10())
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(color)
-                                .child(match done {
-                                    true => icons::icon(icons::CHECK)
-                                        .size(px(10.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .when(!narrow, |rail| rail.flex_wrap().gap_y_2())
+                    .children(self.labels.into_iter().enumerate().map(|(index, label)| {
+                        let (done, here) = (index < current, index == current);
+                        let color = if here {
+                            theme::readable(cx.theme().primary, cx)
+                        } else if done {
+                            style::ink(style::TEXT_SECONDARY, cx)
+                        } else {
+                            style::slate_500(cx)
+                        };
+                        let named = !narrow || here;
+                        let tip = label.clone();
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id(motion::row_id("stepper-badge", index))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size_6()
+                                    .rounded_full()
+                                    .bg(if here {
+                                        style::accent(BADGE_BG, cx)
+                                    } else {
+                                        style::white(style::RAISED, cx)
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(color)
+                                    .when(!named, |badge| {
+                                        badge.tooltip(move |window, cx| {
+                                            Tooltip::new(tip.clone()).build(window, cx)
+                                        })
+                                    })
+                                    .child(match done {
+                                        true => icons::icon(icons::CHECK)
+                                            .size(px(12.))
+                                            .text_color(color)
+                                            .into_any_element(),
+                                        false => SharedString::from((index + 1).to_string())
+                                            .into_any_element(),
+                                    }),
+                            )
+                            .when(named, |step| {
+                                step.child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(color)
-                                        .into_any_element(),
-                                    false => SharedString::from((index + 1).to_string())
-                                        .into_any_element(),
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(color)
-                                .child(label),
-                        )
-                }),
-            ))
+                                        .child(label),
+                                )
+                            })
+                    })),
+            )
             .child(
                 div()
                     .w_full()
@@ -127,13 +147,14 @@ impl RenderOnce for Stepper {
                 h_flex().w_full().justify_end().child(
                     div()
                         .text_xs()
-                        .text_color(style::white(style::TEXT_MUTED, cx))
+                        .text_color(style::ink(style::TEXT_MUTED, cx))
                         .child(crate::format::t_with(
                             "onboarding_step",
                             &[("current", (current + 1).into()), ("total", count.into())],
                         )),
                 ),
             )
+            .child(rail.probe())
     }
 }
 
@@ -211,6 +232,11 @@ impl ParentElement for StepFrame {
     }
 }
 
+/// Where a step's header starts: a steady share of the window, so short and tall steps line up.
+fn optical_top(viewport: Pixels) -> Pixels {
+    (viewport * 0.08).clamp(px(48.), px(112.))
+}
+
 impl RenderOnce for StepFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let quiet = style::bare_button(style::slate_400(cx), cx);
@@ -223,10 +249,12 @@ impl RenderOnce for StepFrame {
         );
         v_flex()
             .w_full()
+            .min_h_full()
+            .pt(optical_top(window.viewport_size().height))
+            .pb_12()
             .max_w(column_width())
             .mx_auto()
             .px_8()
-            .py_12()
             .gap_6()
             .child(
                 v_flex()
@@ -241,12 +269,12 @@ impl RenderOnce for StepFrame {
                             .data(logo::BOLD_SVG.as_bytes()),
                     )
                     .child(SectionHeading::new(self.title))
-                    .child(
+                    .children((!self.subtitle.is_empty()).then(|| {
                         div()
                             .text_sm()
                             .text_color(style::slate_400(cx))
-                            .child(self.subtitle),
-                    ),
+                            .child(self.subtitle)
+                    })),
             )
             .children(self.stepper)
             .child(
@@ -266,31 +294,40 @@ impl RenderOnce for StepFrame {
                     .items_center()
                     .justify_between()
                     .child(div().children(back.map(|back| {
-                        Button::new("step-back")
-                            .custom(quiet)
-                            .small()
-                            .icon(icons::icon(ARROW_LEFT))
-                            .label(t("first_run_back"))
-                            .on_click(move |event, window, cx| back(event, window, cx))
+                        crate::phone::touch_height(
+                            Button::new("step-back")
+                                .custom(quiet)
+                                .small()
+                                .icon(icons::icon(ARROW_LEFT))
+                                .label(t("first_run_back"))
+                                .on_click(move |event, window, cx| back(event, window, cx)),
+                            cx,
+                        )
                     })))
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
                             .children(skip.map(|skip| {
-                                Button::new("step-skip")
-                                    .custom(quiet)
-                                    .small()
-                                    .label(t("first_run_skip"))
-                                    .on_click(move |event, window, cx| skip(event, window, cx))
+                                crate::phone::touch_height(
+                                    Button::new("step-skip")
+                                        .custom(quiet)
+                                        .small()
+                                        .label(t("first_run_skip"))
+                                        .on_click(move |event, window, cx| skip(event, window, cx)),
+                                    cx,
+                                )
                             }))
                             .children(next.map(|(label, busy, next)| {
-                                Button::new("step-next")
-                                    .primary()
-                                    .label(label)
-                                    .loading(busy)
-                                    .disabled(busy)
-                                    .on_click(move |event, window, cx| next(event, window, cx))
+                                crate::phone::touch_height(
+                                    Button::new("step-next")
+                                        .primary()
+                                        .label(label)
+                                        .loading(busy)
+                                        .disabled(busy)
+                                        .on_click(move |event, window, cx| next(event, window, cx)),
+                                    cx,
+                                )
                             })),
                     ),
             )
@@ -383,12 +420,9 @@ impl RenderOnce for ChoiceCard {
             .focus_visible(move |style| style.border_color(ring))
             .bg(surface)
             .on_hover(motion::track(state))
-            .on_click({
-                let activate = activate.clone();
-                move |_, window, cx| {
-                    if let Some(activate) = &activate {
-                        activate(window, cx);
-                    }
+            .on_click(move |_, window, cx| {
+                if let Some(activate) = &activate {
+                    activate(window, cx);
                 }
             })
             .child(
@@ -429,12 +463,22 @@ impl RenderOnce for ChoiceCard {
                     .text_color(style::white(style::TEXT_DIM, cx)),
             );
         match self.focus {
-            Some(handle) => focus::stop(card, &handle, move |window, cx| {
-                if let Some(activate) = &activate {
-                    activate(window, cx);
-                }
-            }),
+            Some(handle) => focus::tab_stop(card, &handle),
             None => card,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::px;
+
+    use super::optical_top;
+
+    #[test]
+    fn the_header_sits_at_the_same_place_on_every_step() {
+        assert_eq!(optical_top(px(600.)), px(48.));
+        assert_eq!(optical_top(px(900.)), px(72.));
+        assert_eq!(optical_top(px(1440.)), px(112.));
     }
 }

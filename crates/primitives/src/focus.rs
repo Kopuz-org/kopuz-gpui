@@ -4,9 +4,11 @@ use gpui_kit::base::FocusableExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{
-    AnyElement, App, Div, Entity, FocusHandle, Global, InteractiveElement as _, IntoElement,
+    AnyElement, App, Div, Entity, FocusHandle, Global, InteractiveElement, IntoElement,
     KeyDownEvent, Rems, SharedString, Stateful, Styled as _, Window, div,
 };
+
+gpui_kit::actions!(kopuz, [Escape]);
 
 /// How the arrows walk a group: one row, one column, or a grid that many columns wide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub struct Roving {
     axis: Axis,
     cursor: usize,
     len: usize,
+    space: bool,
 }
 
 impl Roving {
@@ -39,7 +42,13 @@ impl Roving {
             axis,
             cursor: 0,
             len: 0,
+            space: false,
         }
+    }
+
+    /// A radio group in a form: Space picks, as a radio button's should; every other group leaves Space to playback.
+    pub fn activates_on_space(&mut self, on: bool) {
+        self.space = on;
     }
 
     /// How many things the group holds now; the cursor is clamped to them.
@@ -84,10 +93,14 @@ impl Roving {
 
     /// The group frame: one tab stop for the whole strip, plus the context its arrows are bound in.
     pub fn group(&self, element: Stateful<Div>, context: &'static str) -> Stateful<Div> {
-        element
+        let framed = element
             .track_focus(&self.focus)
             .key_context(context)
-            .tab_index(0)
+            .tab_index(0);
+        match self.space {
+            true => framed,
+            false => space_plays(framed, &self.focus),
+        }
     }
 
     /// Move the cursor for `event` and say what happened; `Ignored` means let the key through.
@@ -97,6 +110,7 @@ impl Roving {
             self.cursor,
             self.len,
             event.keystroke.key.as_str(),
+            self.space,
         );
         if let Step::Moved(cursor) = step {
             self.cursor = cursor;
@@ -106,7 +120,7 @@ impl Roving {
 }
 
 /// Where one keystroke takes a cursor; the whole of the arrow walk, with nothing to render.
-fn step(axis: Axis, cursor: usize, len: usize, key: &str) -> Step {
+fn step(axis: Axis, cursor: usize, len: usize, key: &str, space: bool) -> Step {
     if len == 0 {
         return Step::Ignored;
     }
@@ -116,7 +130,8 @@ fn step(axis: Axis, cursor: usize, len: usize, key: &str) -> Step {
         _ => 1,
     };
     let moved = match (axis, key) {
-        (_, "enter") | (_, "space") => return Step::Activate(cursor),
+        (_, "enter") => return Step::Activate(cursor),
+        (_, "space") if space => return Step::Activate(cursor),
         (_, "home") => 0,
         (_, "end") => last,
         (Axis::Row, "left") | (Axis::Column, "up") | (Axis::Grid(_), "left") => {
@@ -174,9 +189,24 @@ pub fn ring(radius: Rems, cx: &App) -> AnyElement {
         .absolute()
         .inset_0()
         .rounded(radius)
-        .border_1()
+        .border_2()
         .border_color(cx.theme().ring)
         .into_any_element()
+}
+
+/// Whether a `focused` element should wear its ring: only while the keyboard is driving focus.
+pub fn visible(focused: bool, cx: &App) -> bool {
+    focused && keyboard(cx)
+}
+
+/// The one way a `RenderOnce` component holds a roving group, kept across frames by `key`.
+pub fn roving(
+    key: impl Into<SharedString>,
+    axis: Axis,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Roving> {
+    window.use_keyed_state(key.into(), cx, |_, cx| Roving::new(axis, cx))
 }
 
 /// A handle that is a tab stop: `track_focus` keeps the handle's own flags, never the div's.
@@ -190,20 +220,46 @@ pub fn handle(key: impl Into<SharedString>, window: &mut Window, cx: &mut App) -
     held.read(cx).clone()
 }
 
-/// One tab stop that is not part of a group: a card, a tile, or the bar's search field.
+/// A tab stop whose own `on_click` is its action: GPUI clicks the focused element on Enter and Space.
+pub fn tab_stop(element: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
+    element.track_focus(focus).tab_index(0)
+}
+
+/// A tab stop with no click of its own: Enter and Space run `open`, and only while it holds focus itself.
 pub fn stop(
     element: Stateful<Div>,
     focus: &FocusHandle,
     open: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    element
-        .track_focus(focus)
-        .tab_index(0)
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                open(window, cx);
-            }
-        })
+    let held = focus.clone();
+    tab_stop(element, focus).on_key_down(move |event: &KeyDownEvent, window, cx| {
+        let stroke = &event.keystroke;
+        let pressed =
+            matches!(stroke.key.as_str(), "enter" | "space") && !stroke.modifiers.modified();
+        if !pressed || !held.is_focused(window) {
+            return;
+        }
+        open(window, cx);
+        cx.stop_propagation();
+    })
+}
+
+/// Whether `event` is a bare Space aimed at `held` itself, not at something nested inside it.
+fn space_hits(held: &FocusHandle, event: &KeyDownEvent, window: &Window) -> bool {
+    let stroke = &event.keystroke;
+    stroke.key == "space" && !stroke.modifiers.modified() && held.is_focused(window)
+}
+
+/// Space on `focus` itself plays and pauses: a group, list, slider or page, whose own members take Enter.
+pub fn space_plays<E: InteractiveElement>(element: E, focus: &FocusHandle) -> E {
+    let held = focus.clone();
+    element.on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if !space_hits(&held, event, window) {
+            return;
+        }
+        store::PlayerModel::global(cx).update(cx, |player, cx| player.toggle(cx));
+        cx.stop_propagation();
+    })
 }
 
 /// A hover-only affordance rests here rather than vanishing: `Div::paint` drops a popup it hides.
@@ -220,10 +276,18 @@ pub fn reveal(shown: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, InputEvent as _, KeyUpEvent, Keystroke, ParentElement as _,
+        Render, StatefulInteractiveElement as _, TestAppContext, px,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     /// Walk a cursor the way `Roving` does, without a window to hold a focus handle.
     fn walk(axis: Axis, cursor: &mut usize, len: usize, key: &str) -> Step {
-        let step = step(axis, *cursor, len, key);
+        let step = step(axis, *cursor, len, key, false);
         if let Step::Moved(moved) = step {
             *cursor = moved;
         }
@@ -262,5 +326,144 @@ mod tests {
         let mut at = 0;
         assert_eq!(walk(Axis::Row, &mut at, 0, "right"), Step::Ignored);
         assert_eq!(walk(Axis::Row, &mut at, 0, "enter"), Step::Ignored);
+    }
+
+    #[test]
+    fn space_is_not_an_activation_key_by_default() {
+        assert_eq!(step(Axis::Column, 1, 3, "space", false), Step::Ignored);
+    }
+
+    #[test]
+    fn a_radio_group_activates_on_space() {
+        assert_eq!(step(Axis::Column, 1, 3, "space", true), Step::Activate(1));
+    }
+
+    struct Fixture {
+        outer: FocusHandle,
+        inner: FocusHandle,
+        opens: Rc<Cell<usize>>,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (opens, clicks) = (self.opens.clone(), self.clicks.clone());
+            let child = div()
+                .id("inner")
+                .size(px(40.))
+                .track_focus(&self.inner)
+                .tab_index(0)
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1));
+            stop(
+                div().id("outer").size(px(100.)),
+                &self.outer,
+                move |_, _| opens.set(opens.get() + 1),
+            )
+            .child(child)
+        }
+    }
+
+    fn press(key: &str, window: &mut Window, cx: &mut App) {
+        let stroke = Keystroke::parse(key).expect("the key parses");
+        window.dispatch_keystroke(stroke.clone(), cx);
+        window.dispatch_event(KeyUpEvent { keystroke: stroke }.to_platform_input(), cx);
+    }
+
+    fn press_enter(window: &mut Window, cx: &mut App) {
+        press("enter", window, cx);
+    }
+
+    struct GroupFixture {
+        group: FocusHandle,
+        child: FocusHandle,
+        spaces: Rc<Cell<usize>>,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for GroupFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (spaces, clicks) = (self.spaces.clone(), self.clicks.clone());
+            let held = self.group.clone();
+            let child = div()
+                .id("child")
+                .size(px(40.))
+                .track_focus(&self.child)
+                .tab_index(0)
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1));
+            div()
+                .id("group")
+                .size(px(100.))
+                .track_focus(&self.group)
+                .on_key_down(move |event: &KeyDownEvent, window, _| {
+                    if space_hits(&held, event, window) {
+                        spaces.set(spaces.get() + 1);
+                    }
+                })
+                .child(child)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn space_on_a_group_plays_only_while_the_group_itself_is_focused(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (group, child) = cx.update(|cx| (stop_handle(cx), stop_handle(cx)));
+        let (spaces, clicks) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let view = cx.add_window({
+            let (group, child) = (group.clone(), child.clone());
+            let (spaces, clicks) = (spaces.clone(), clicks.clone());
+            move |window, cx| {
+                let fixture = cx.new(|_| GroupFixture {
+                    group,
+                    child,
+                    spaces,
+                    clicks,
+                });
+                Root::new(fixture, window, cx)
+            }
+        });
+        cx.update_window(view.into(), |_, window, cx| {
+            window.render_frame(cx);
+            child.focus(window, cx);
+            window.render_frame(cx);
+            press("space", window, cx);
+            assert_eq!((spaces.get(), clicks.get()), (0, 1));
+            group.focus(window, cx);
+            window.render_frame(cx);
+            press("space", window, cx);
+            assert_eq!((spaces.get(), clicks.get()), (1, 1));
+        })
+        .expect("the window is open");
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_nested_control_clicks_it_and_does_not_open_the_stop(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (outer, inner) = cx.update(|cx| (stop_handle(cx), stop_handle(cx)));
+        let (opens, clicks) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let view = cx.add_window({
+            let (outer, inner) = (outer.clone(), inner.clone());
+            let (opens, clicks) = (opens.clone(), clicks.clone());
+            move |window, cx| {
+                let fixture = cx.new(|_| Fixture {
+                    outer,
+                    inner,
+                    opens,
+                    clicks,
+                });
+                Root::new(fixture, window, cx)
+            }
+        });
+        cx.update_window(view.into(), |_, window, cx| {
+            window.render_frame(cx);
+            inner.focus(window, cx);
+            window.render_frame(cx);
+            press_enter(window, cx);
+            assert_eq!((opens.get(), clicks.get()), (0, 1));
+            outer.focus(window, cx);
+            window.render_frame(cx);
+            press_enter(window, cx);
+            assert_eq!(opens.get(), 1);
+        })
+        .expect("the window is open");
     }
 }

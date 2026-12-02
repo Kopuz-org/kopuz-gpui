@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -25,6 +26,7 @@ use crate::style;
 const CELL: u64 = 0;
 const HOVER: u64 = 1;
 const INK: u64 = 2;
+const TIP: u64 = 3;
 // The header's own channels, keyed off its id.
 const SELECT_ALL: u64 = 0;
 
@@ -197,12 +199,22 @@ impl RenderOnce for TrackHeader {
             ));
         }
         let header = header.child(columns::fixed(columns::MENU));
-        match self.menu {
-            Some(menu) => header
-                .context_menu(move |popup, window, cx| menu(popup, window, cx))
-                .into_any_element(),
-            None => header.into_any_element(),
+        let (menu, reorder, shown) = (self.menu, self.reorder, self.columns);
+        if menu.is_none() && reorder.is_none() {
+            return header.into_any_element();
         }
+        header
+            .context_menu(move |popup, window, cx| {
+                let popup = match &menu {
+                    Some(menu) => menu(popup, window, cx),
+                    None => popup,
+                };
+                match &reorder {
+                    Some(on_move) => columns::move_menu_shown(&shown, on_move.clone(), popup),
+                    None => popup,
+                }
+            })
+            .into_any_element()
     }
 }
 
@@ -219,7 +231,8 @@ fn heading(
     let active = sort.and_then(|sort| sort.active.filter(|(id, _)| *id == spec.id));
     let (hovered, pointer) = motion::hovered(key(spec, HOVER), window, cx);
     let focus = crate::focus::handle(format!("track-header-{}", spec.id), window, cx);
-    let lit = active.is_some() || hovered || focus.is_focused(window);
+    let ringed = sortable && crate::focus::visible(focus.is_focused(window), cx);
+    let lit = active.is_some() || (sortable && hovered) || ringed;
     let ink = motion::color(
         key(spec, INK),
         match lit {
@@ -237,7 +250,11 @@ fn heading(
     };
     let label = t(spec.label_key);
     let shown_label = match spec.id {
-        "duration" => icons::icon(icons::CLOCK).xsmall().into_any_element(),
+        "duration" => div()
+            .id(key(spec, TIP))
+            .tooltip(move |window, cx| Tooltip::new(t("duration")).build(window, cx))
+            .child(icons::icon(icons::CLOCK).xsmall())
+            .into_any_element(),
         _ => div().child(label.clone()).into_any_element(),
     };
     let on_sort = sort.filter(|_| sortable).map(|sort| sort.on_sort.clone());
@@ -245,6 +262,7 @@ fn heading(
         .id(key(spec, CELL))
         .relative()
         .when(spec.align_end, |cell| cell.justify_end())
+        .when(spec.id == "duration", |cell| cell.aria_label(t("duration")))
         .text_color(ink)
         .on_hover(motion::track(pointer))
         .when_some(on_sort, |cell, on_sort| {
@@ -275,6 +293,9 @@ fn heading(
             })
         })
         .child(shown_label)
+        .when(ringed, |cell| {
+            cell.child(crate::focus::ring(style::radius_lg(), cx))
+        })
         .when_some(glyph.filter(|_| sortable), |cell, glyph| {
             cell.child(
                 div()

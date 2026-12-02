@@ -17,15 +17,16 @@ use std::rc::Rc;
 use api::{
     AlbumPage, AlbumQuery, ArtistPage, Page, StatsView, Table, TrackFilter, TrackPage, TrackSort,
 };
+use components::dialogs::{self, ConfirmKind};
 use components::format::t;
-use components::{EmptyState, PageHeader, TitleSize, icons, style};
+use components::{EmptyState, PageHeader, TitleSize, focus, icons, skin, style};
 use config::{AlbumSortField, ListenNowStyle, SortCriterion, SortDirection};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight, Global,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div,
 };
@@ -42,7 +43,7 @@ use data::{RECENT_TRACKS_WINDOW, RECENTLY_ADDED_WINDOW, Shelf};
 pub struct CatalogViews {
     pub chips: AnyView,
     pub feed: AnyView,
-    /// Whether For you wears the feed's opening line, or the feed keeps it.
+    /// Whether Home claims the feed's opening line; the feed draws it as its own heading's strapline when not.
     pub strapline_to_host: HandStrapline,
 }
 
@@ -72,27 +73,12 @@ pub(crate) struct Shared {
     offline: bool,
     catalog: bool,
     settled: bool,
-    // The feed's opening line, which For you wears instead.
-    pub(crate) strapline: Option<SharedString>,
 }
 
 impl Shared {
     fn read(home: &Home, cx: &App) -> Self {
         let sources = SourcesModel::global(cx).read(cx);
-        let strapline = sources
-            .has_catalog()
-            .then(|| {
-                let first = sources
-                    .capabilities()
-                    .pages
-                    .first()
-                    .map(|page| page.id.clone());
-                store::CatalogCache::strapline(&first.unwrap_or_default(), cx)
-            })
-            .flatten()
-            .map(SharedString::from);
         Self {
-            strapline,
             resume: resume::Resume::read(home.playing, cx),
             now: cards::Now::read(home.playing, cx),
             for_you: for_you::Status::read(cx),
@@ -128,6 +114,8 @@ pub struct Home {
     hero_album: Option<String>,
     // Customize home: every shelf in its place, hidden ones too, with its controls over it.
     editing: bool,
+    // Held while arranging, so Escape reaches the page.
+    focus: FocusHandle,
     artists: Entity<Query<ArtistPage>>,
     recents: Entity<Query<TrackPage>>,
     // A ranking needs both the counts and the tracks they name.
@@ -140,8 +128,8 @@ pub struct Home {
     page: ScrollHandle,
     // The catalog section, and the source and page it was built for.
     catalog: Option<(String, CatalogViews)>,
-    // The feed the strapline was last handed over for, and whether it was.
-    handed: Option<(gpui_kit::EntityId, bool)>,
+    // The feed Home last claimed the opening line of.
+    handed: Option<gpui_kit::EntityId>,
     seed: u64,
     // The For you row's fade over its placeholder, kept here so a revisit finds it already in.
     for_you: components::motion::Fade,
@@ -284,6 +272,7 @@ impl Home {
             hero_tracks,
             hero_album: None,
             editing: false,
+            focus: cx.focus_handle(),
             artists,
             recents,
             stats,
@@ -477,13 +466,12 @@ impl Render for Home {
             true => self.catalog(window, cx),
             false => None,
         };
-        if let Some(views) = &catalog {
-            let handed = (views.feed.entity_id(), asks);
-            if self.handed != Some(handed) {
-                self.handed = Some(handed);
-                let hand = views.strapline_to_host.clone();
-                cx.defer(move |cx| hand(asks, cx));
-            }
+        if let Some(views) = &catalog
+            && self.handed != Some(views.feed.entity_id())
+        {
+            self.handed = Some(views.feed.entity_id());
+            let hand = views.strapline_to_host.clone();
+            cx.defer(move |cx| hand(false, cx));
         }
         let layout = store::layout(cx);
         let (hero_height, listed) = (
@@ -537,7 +525,7 @@ impl Render for Home {
                             ),
                         ),
                         _ if shelf.name == "listen_now" && listed => {
-                            shelf::rows(shelf, &shared.now, cx)
+                            shelf::rows(shelf, &shared.now, window, cx)
                         }
                         _ => shelf::shelf(shelf, &handle, &shared.now, cards::tile_size(cx)),
                     })
@@ -595,26 +583,40 @@ impl Render for Home {
             true => state.flex(),
             false => state,
         };
-        v_flex()
-            .id("home")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.page)
-            .map(|page| match compact {
-                true => page
-                    .px(components::phone::PAGE_PAD)
-                    .pt(components::phone::PAGE_PAD)
-                    .pb_16()
-                    .gap_6(),
-                false => page.p_8().pb_32().gap_12(),
-            })
-            .child(heading)
-            .children(banner)
-            .children(rows)
-            .when(bare && offline, |page| {
-                page.child(fit(EmptyState::offline()))
-            })
-            .children(empty.map(fit))
+        focus::space_plays(
+            v_flex()
+                .id("home")
+                .key_context("Home")
+                .track_focus(&self.focus),
+            &self.focus,
+        )
+        .on_action(
+            cx.listener(|this, _: &focus::Escape, _, cx| match this.editing {
+                true => {
+                    this.editing = false;
+                    cx.notify();
+                }
+                false => cx.propagate(),
+            }),
+        )
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&self.page)
+        .map(|page| match compact {
+            true => page
+                .px(components::phone::PAGE_PAD)
+                .pt(components::phone::PAGE_PAD)
+                .pb_16()
+                .gap_6(),
+            false => page.p(skin::arrangement().pages.padding).pb_32().gap_12(),
+        })
+        .child(heading)
+        .children(banner)
+        .children(rows)
+        .when(bare && offline, |page| {
+            page.child(fit(EmptyState::offline()))
+        })
+        .children(empty.map(fit))
     }
 }
 
@@ -628,8 +630,9 @@ impl Home {
         let actions = match self.editing {
             false => h_flex().child(
                 pill("home-customize", icons::SETTINGS, "customize_home", cx).on_click(
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         this.editing = true;
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 ),
@@ -638,11 +641,20 @@ impl Home {
                 .gap_2()
                 .child(
                     pill("home-reset", icons::REFRESH, "reset_home", cx).on_click(
-                        move |_, _, cx| {
-                            LayoutModel::edit(cx, |layout| match catalog {
-                                true => layout.catalog_home = Default::default(),
-                                false => layout.home = Default::default(),
-                            })
+                        move |_, window, cx| {
+                            dialogs::confirm(
+                                ConfirmKind::Reset,
+                                t("customize_home"),
+                                t("reset_home_confirm"),
+                                move |_, cx| {
+                                    LayoutModel::edit(cx, |layout| match catalog {
+                                        true => layout.catalog_home = Default::default(),
+                                        false => layout.home = Default::default(),
+                                    })
+                                },
+                                window,
+                                cx,
+                            )
                         },
                     ),
                 )
@@ -712,6 +724,28 @@ impl Home {
                     })
                 })
         });
+        let height = |id: &'static str, glyph: &'static str, tip: &'static str, delta: i64| {
+            Button::new(id)
+                .small()
+                .custom(style::quiet_button(style::slate_400(cx), cx))
+                .label(glyph)
+                .tooltip(t(tip))
+                .on_click(move |_, _, cx| {
+                    LayoutModel::edit(cx, |layout| {
+                        let range = hero::HEIGHT;
+                        let next = i64::from(layout.ui.hero_height) + delta;
+                        layout.ui.hero_height =
+                            next.clamp(i64::from(*range.start()), i64::from(*range.end())) as u32;
+                    })
+                })
+        };
+        let hero_size = (name == "hero").then(|| {
+            let step = i64::from(hero::HEIGHT_STEP);
+            h_flex()
+                .gap_1()
+                .child(height("home-hero-shorter", "−", "hero_shorter", -step))
+                .child(height("home-hero-taller", "+", "hero_taller", step))
+        });
         h_flex()
             .w_full()
             .justify_between()
@@ -738,6 +772,7 @@ impl Home {
                     .gap_1()
                     .items_center()
                     .children(listen_now)
+                    .children(hero_size)
                     .child(step(-1, icons::CHEVRON_UP, "move_up", !row.first))
                     .child(step(1, icons::CHEVRON_DOWN, "move_down", !row.last))
                     .child(visibility),

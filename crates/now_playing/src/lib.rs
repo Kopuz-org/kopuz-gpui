@@ -69,6 +69,15 @@ fn cover_slot(cx: &App) -> Option<Bounds<Pixels>> {
     cx.try_global::<CoverSlot>().and_then(|slot| slot.0)
 }
 
+/// How many rows the main bar is drawn in, for `bar_height`.
+#[derive(Default, Clone, Copy, PartialEq)]
+pub(crate) struct BarRows {
+    pub two: bool,
+    pub seek_below: bool,
+}
+
+impl Global for BarRows {}
+
 /// The player, in whichever size it was built for. Every part is written once and drawn by each.
 pub struct NowPlaying {
     presentation: Presentation,
@@ -92,6 +101,16 @@ pub struct NowPlaying {
     /// Where the sheet and its hero cover landed last frame, so the cover can travel into it.
     root: Option<Bounds<Pixels>>,
     hero: Option<Bounds<Pixels>>,
+    /// The bar's measured width this frame, which every fit below answers to.
+    bar_room: Pixels,
+    /// Where the sheet's stage landed last frame, so the hero can be sized square inside it.
+    stage: Option<Bounds<Pixels>>,
+    /// The phone player's artwork area as last laid out.
+    phone_room: Option<Bounds<Pixels>>,
+    /// The height the phone player's title block took last frame.
+    phone_title: Pixels,
+    /// Whether the pan now running began in the system's back-gesture strip.
+    pan_from_edge: bool,
     /// The track this surface last drew, and the one still fading out under it.
     swap: swap::TrackSwap,
     /// The sheet's own fade, so it can fold away before the shell takes it down.
@@ -105,6 +124,9 @@ pub struct NowPlaying {
     devices_error: Option<gpui_kit::SharedString>,
     devices_open: bool,
     devices: Vec<api::ExternalDevice>,
+    devices_loading: bool,
+    /// The device just picked (None is this app), marked until the refreshed list lands.
+    selecting: Option<Option<String>>,
     /// The cut asked for and the track it was asked on, shown pressed until the swap lands.
     requested_version: Option<(String, api::TrackVersion)>,
     video: Option<(Entity<video::MusicVideo>, Subscription)>,
@@ -239,6 +261,11 @@ impl NowPlaying {
             panel_width: store::layout(cx).interface.queue_width.map(gpui_kit::px),
             root: None,
             hero: None,
+            bar_room: Pixels::ZERO,
+            stage: None,
+            phone_room: None,
+            phone_title: Pixels::ZERO,
+            pan_from_edge: false,
             sheet_fade: components::motion::Fade::hidden(),
             detached: false,
             plugin_tab: None,
@@ -253,6 +280,8 @@ impl NowPlaying {
             devices_error: None,
             devices_open: false,
             devices: Vec::new(),
+            devices_loading: false,
+            selecting: None,
             requested_version: None,
             video: None,
             queue: holds_tabs.then(|| cx.new(|cx| QueueView::new(window, cx))),

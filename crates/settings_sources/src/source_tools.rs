@@ -231,7 +231,7 @@ impl Render for ConnectionTest {
                 h_flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(
+                    .child(components::phone::touch_height(
                         Button::new(SharedString::from(format!("test-{id}")))
                             .custom(style::soft_button(cx.theme().foreground, cx))
                             .xsmall()
@@ -241,9 +241,10 @@ impl Render for ConnectionTest {
                             })
                             .disabled(self.running)
                             .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
-                    )
+                        cx,
+                    ))
                     .when_some(checks.clone(), |row, checks| {
-                        row.child(
+                        row.child(components::phone::touch_height(
                             Button::new(SharedString::from(format!("test-copy-{id}")))
                                 .ghost()
                                 .xsmall()
@@ -254,7 +255,8 @@ impl Render for ConnectionTest {
                                     )));
                                     Notices::info(t("connection_report_copied"), cx);
                                 }),
-                        )
+                            cx,
+                        ))
                     }),
             )
             .when_some(checks, |column, checks| {
@@ -388,7 +390,15 @@ impl CloudStorage {
                         break;
                     }
                     Err(error) => {
-                        cx.update(|cx| Notices::error(error.to_string(), cx));
+                        cx.update(|cx| {
+                            Notices::error(
+                                t_with(
+                                    "music_upload_read_failed",
+                                    &[("error", error.to_string().into())],
+                                ),
+                                cx,
+                            )
+                        });
                         break;
                     }
                 };
@@ -450,7 +460,7 @@ impl Render for CloudStorage {
             .child(usage)
             .when(self.uploads, |column| {
                 column.child(
-                    h_flex().child(
+                    h_flex().child(components::phone::touch_height(
                         Button::new(SharedString::from(format!("upload-{}", self.source_id)))
                             .custom(style::soft_button(cx.theme().foreground, cx))
                             .small()
@@ -458,7 +468,8 @@ impl Render for CloudStorage {
                             .label(t("upload_music"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.pick(cx))),
-                    ),
+                        cx,
+                    )),
                 )
             })
             .when_some(self.uploading.clone(), |column, name| {

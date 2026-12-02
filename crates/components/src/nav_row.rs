@@ -229,7 +229,7 @@ impl RenderOnce for NavListRow {
                     div()
                         .truncate()
                         .text_xs()
-                        .text_color(style::white(style::TEXT_SUBTLE, cx))
+                        .text_color(style::slate_500(cx))
                         .child(subtitle)
                 });
                 row.child(
@@ -243,8 +243,8 @@ impl RenderOnce for NavListRow {
             .children(self.detail.filter(|_| !collapsed).map(|detail| {
                 div()
                     .flex_shrink_0()
-                    .text_size(style::text_10())
-                    .text_color(style::white(style::TEXT_SUBTLE, cx))
+                    .text_xs()
+                    .text_color(style::slate_400(cx))
                     .child(detail)
             }))
             .when(self.focused, |row| {

@@ -2,13 +2,12 @@
 
 use api::{AvailableUpdate, UpdateStatus};
 use components::format::{t, t_with};
-use components::{Chip, ChipTone, icons, motion, style};
-use gpui_kit::component::tooltip::Tooltip;
+use components::{Chip, ChipTone, DismissButton, icons, style};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div, px,
+    Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use store::UpdateModel;
 
@@ -69,19 +68,8 @@ impl UpdateBanner {
         update: &AvailableUpdate,
         message: SharedString,
         action: SharedString,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let focus = components::focus::handle("update-dismiss", window, cx);
-        let focused = focus.is_focused(window);
-        let (over, pointer) = motion::hovered("update-dismiss-hover", window, cx);
-        let dismiss = motion::amount(
-            "update-dismiss-alpha",
-            if over { 1. } else { 0.5 },
-            motion::FAST,
-            window,
-            cx,
-        );
         let url = update.release_url.clone();
         let version = update.version.clone();
         Self::strip(cx)
@@ -107,39 +95,21 @@ impl UpdateBanner {
                     .label(t("view_release"))
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
-            .child(
-                div()
-                    .id("update-dismiss")
-                    .track_focus(&focus)
-                    .tab_index(0)
-                    .flex()
-                    .flex_shrink_0()
-                    .p_1()
-                    .cursor_pointer()
-                    .opacity(if focused { 1. } else { dismiss })
-                    .on_hover(motion::track(pointer))
-                    .tooltip(|window, cx| Tooltip::new(t("close")).build(window, cx))
-                    .child(icons::icon(icons::CLOSE).size(GLYPH))
-                    .on_key_down({
-                        let version = version.clone();
-                        cx.listener(move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                this.dismissed = Some(version.clone());
-                                cx.notify();
-                            }
-                        })
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            .child(DismissButton::new("update-dismiss").on_dismiss({
+                let this = cx.entity();
+                move |_, cx| {
+                    this.update(cx, |this, cx| {
                         this.dismissed = Some(version.clone());
                         cx.notify();
-                    })),
-            )
+                    })
+                }
+            }))
             .into_any_element()
     }
 }
 
 impl Render for UpdateBanner {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Android apps update through their store, not the desktop updater.
         if cfg!(target_os = "android") {
             return div().into_any_element();
@@ -149,11 +119,11 @@ impl Render for UpdateBanner {
             None | Some(UpdateStatus::Current) => div().into_any_element(),
             Some(UpdateStatus::Available(update)) => {
                 let message = t_with("update_banner_message", &version(&update.version));
-                self.offer(&update, message, t("update_install"), window, cx)
+                self.offer(&update, message, t("update_install"), cx)
             }
             Some(UpdateStatus::Failed(update)) => {
                 let message = t_with("update_failed", &version(&update.version));
-                self.offer(&update, message, t("update_retry"), window, cx)
+                self.offer(&update, message, t("update_retry"), cx)
             }
             Some(UpdateStatus::Downloading { version: v, .. }) => Self::strip(cx)
                 .child(icons::icon(icons::DOWNLOAD).size(GLYPH).flex_shrink_0())

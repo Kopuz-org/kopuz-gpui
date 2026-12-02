@@ -6,6 +6,7 @@ pub mod format;
 pub mod hover;
 pub mod icons;
 pub mod marker;
+pub mod measure;
 pub mod motion;
 pub mod scroll;
 pub mod skin;

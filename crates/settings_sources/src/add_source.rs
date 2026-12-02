@@ -833,8 +833,13 @@ impl Render for AddSource {
         let chosen = self
             .service
             .as_ref()
-            .map(Self::service_label)
-            .unwrap_or_else(|| t("choose"));
+            .map(|service| {
+                t_with(
+                    "service",
+                    &[("name", Self::service_label(service).to_string().into())],
+                )
+            })
+            .unwrap_or_else(|| t("choose_service"));
         let saving = self.saving;
         let blocked = self.blocked();
         let embedded = self.embedded;
@@ -869,7 +874,7 @@ impl Render for AddSource {
             .when(named, |form| {
                 form.child(
                     v_flex().w_full().gap_1().child(
-                        LabeledInput::new("", &self.name)
+                        LabeledInput::new(t("source_name"), &self.name)
                             .framed(false)
                             .disabled(saving)
                             .problem(self.name_problem.clone()),

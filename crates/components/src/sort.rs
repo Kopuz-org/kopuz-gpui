@@ -123,9 +123,22 @@ impl<F: Copy + PartialEq + 'static> RenderOnce for SortControl<F> {
         });
         let compact = phone::is_compact(cx);
         let glyph = compact && self.glyph;
-        let tip = match (&deciding, glyph) {
-            (Some(field), true) => SharedString::from(format!("{}: {field}", t("sort_by"))),
+        let direction = self.criteria.first().map(|criterion| criterion.direction);
+        let way = direction.map(|direction| match direction {
+            SortDirection::Asc => t("sort_ascending"),
+            SortDirection::Desc => t("sort_descending"),
+        });
+        let tip = match (&deciding, &way) {
+            (Some(field), Some(way)) => {
+                SharedString::from(format!("{}: {field} · {way}", t("sort_by")))
+            }
+            (Some(field), None) => SharedString::from(format!("{}: {field}", t("sort_by"))),
             _ => t("sort_by"),
+        };
+        let trigger = match (deciding.is_some(), direction) {
+            (true, Some(SortDirection::Asc)) => icons::CHEVRON_UP,
+            (true, Some(SortDirection::Desc)) => icons::CHEVRON_DOWN,
+            _ => icons::SORT,
         };
         let label = match (deciding, compact) {
             (Some(field), true) => field,
@@ -136,11 +149,12 @@ impl<F: Copy + PartialEq + 'static> RenderOnce for SortControl<F> {
             (self.fields, self.criteria, self.clearable, self.write);
         // A Button paints its own hover, so the frame carries the wash and the variant the ink.
         let button = match glyph {
-            true => phone::tool_button(id.clone(), icons::SORT, tip, cx),
+            true => phone::tool_button(id.clone(), trigger, tip, cx),
             false => Button::new(id.clone())
                 .custom(style::bare_button(ink, cx))
-                .icon(icons::icon(icons::SORT))
+                .icon(icons::icon(trigger))
                 .label(label)
+                .tooltip(tip)
                 .map(|button| match compact {
                     true => button.h(phone::TOUCH_TARGET).px_3().text_size(phone::BODY),
                     false => button.h_7().px_3().text_xs(),

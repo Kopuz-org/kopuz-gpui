@@ -6,7 +6,11 @@ use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled};
 use crate::FirstRun;
 
 impl FirstRun {
-    pub(crate) fn services_step(&mut self, _: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn services_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.integrations.update(cx, |integrations, _| {
+            integrations.set_heading("settings_group_services");
+            integrations.set_collapsed(true);
+        });
         v_flex()
             .w_full()
             .child(self.integrations.clone())

@@ -4,27 +4,26 @@ use std::rc::Rc;
 
 use api::ArtworkRef;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    Window, div, linear_color_stop, linear_gradient, px,
 };
 use store::{Pictured, Target};
 
 use crate::format::t;
 use crate::menus::{Picture, WithContextMenu as _};
 use crate::reorder::ReorderDropZones;
-use crate::{icons, lead, menus, motion, phone, style, track_row};
+use crate::{focus, icons, lead, menus, motion, phone, style, track_row};
 
 const WASH: u64 = 1;
 const TITLE: u64 = 2;
 const LEAD: u64 = 3;
 
 const LEAD_WIDTH: Pixels = px(16.);
-const REORDER_BUTTON: Pixels = px(14.);
-const REORDER_GLYPH: Pixels = px(9.);
+const REORDER_GLYPH: Pixels = px(14.);
 const ROW_SUBTITLE: f32 = 0.65;
 const ROW_GROUP: &str = "queue-row";
 
@@ -50,6 +49,7 @@ pub struct QueueRow {
     remove: Option<Press>,
     drag: Option<Wire>,
     zones: Option<ReorderDropZones>,
+    cursor: bool,
 }
 
 impl QueueRow {
@@ -77,7 +77,14 @@ impl QueueRow {
             remove: None,
             drag: None,
             zones: None,
+            cursor: false,
         }
+    }
+
+    /// The keyboard is on this row: it wears the ring and shows its buttons.
+    pub fn cursor(mut self, cursor: bool) -> Self {
+        self.cursor = cursor;
+        self
     }
 
     /// The cover, drawn when the preference asks for row images.
@@ -152,7 +159,8 @@ fn reorder_button(id: (&'static str, usize), glyph: &'static str, cx: &App) -> B
     Button::new(id)
         .custom(style::quiet_button(style::slate_500(cx), cx))
         .with_size(REORDER_GLYPH * (4. / 3.))
-        .size(REORDER_BUTTON)
+        .size(style::chrome().tool_button)
+        .tab_stop(false)
         .icon(icons::icon(glyph))
 }
 
@@ -195,6 +203,7 @@ impl RenderOnce for QueueRow {
         let lit = motion::color(motion::channel(&self.uid, TITLE), lit_target, window, cx);
         let lead = motion::color(motion::channel(&self.uid, LEAD), lead_target, window, cx);
         let jump = self.jump;
+        let cursor = self.cursor;
         let compact = phone::is_compact(cx);
 
         let row = div()
@@ -285,31 +294,52 @@ impl RenderOnce for QueueRow {
                 )
             })
             .when(!compact, |row| {
+                let surface = cx.theme().background;
                 row.child(
-                    v_flex()
-                        .flex_shrink_0()
-                        .pr_1()
-                        .invisible()
-                        .group_hover(ROW_GROUP, |buttons| buttons.visible())
+                    h_flex()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .items_center()
+                        .when(!cursor, |overlay| {
+                            overlay
+                                .invisible()
+                                .group_hover(ROW_GROUP, |overlay| overlay.visible())
+                        })
+                        .child(div().w(px(24.)).h_full().bg(linear_gradient(
+                            90.,
+                            linear_color_stop(surface.opacity(0.), 0.),
+                            linear_color_stop(surface.opacity(0.92), 1.),
+                        )))
                         .child(
-                            reorder_button(("queue-up", index), icons::CHEVRON_UP, cx)
-                                .tooltip(t("move_up"))
-                                .disabled(index == 0)
-                                .on_click(stopped(self.up)),
-                        )
-                        .child(
-                            reorder_button(("queue-down", index), icons::CHEVRON_DOWN, cx)
-                                .tooltip(t("move_down"))
-                                .disabled(self.last)
-                                .on_click(stopped(self.down)),
-                        )
-                        .child(
-                            reorder_button(("queue-remove", index), icons::CLOSE, cx)
-                                .tooltip(t("remove"))
-                                .on_click(stopped(self.remove)),
+                            h_flex()
+                                .h_full()
+                                .items_center()
+                                .pr_1()
+                                .rounded_r(style::radius_lg())
+                                .bg(surface.opacity(0.92))
+                                .child(
+                                    reorder_button(("queue-up", index), icons::CHEVRON_UP, cx)
+                                        .tooltip(t("move_up"))
+                                        .disabled(index == 0)
+                                        .on_click(stopped(self.up)),
+                                )
+                                .child(
+                                    reorder_button(("queue-down", index), icons::CHEVRON_DOWN, cx)
+                                        .tooltip(t("move_down"))
+                                        .disabled(self.last)
+                                        .on_click(stopped(self.down)),
+                                )
+                                .child(
+                                    reorder_button(("queue-remove", index), icons::CLOSE, cx)
+                                        .tooltip(t("remove"))
+                                        .on_click(stopped(self.remove)),
+                                ),
                         ),
                 )
             })
+            .when(cursor, |row| row.child(focus::ring(style::radius_lg(), cx)))
             .children(self.zones);
 
         body.with_context_menu(menus::pictured(self.target.map(menus::menu_for), picture))

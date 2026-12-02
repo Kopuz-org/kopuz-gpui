@@ -32,7 +32,7 @@ pub use switcher::SourceSwitcher;
 /// Below this the tab labels go, leaving the glyphs; longer labels or the source switcher raise it.
 pub const COMPACT_BELOW: Pixels = px(700.);
 /// History, the search field shrunk to its glyph, the activity and settings buttons, and the gaps between.
-const BESIDE_TABS: Pixels = px(220.);
+const BESIDE_TABS: Pixels = px(264.);
 /// The source switcher's slot and its gap, while the cluster shows it.
 const SOURCE_SLOT: Pixels = px(188.);
 /// A labelled tab's glyph, gap and padding, plus the strip's gap.
@@ -40,17 +40,42 @@ const TAB_CHROME: f32 = 52.;
 /// An average `text_sm` glyph, wide enough that a label is never underestimated.
 const LABEL_GLYPH: f32 = 7.5;
 
-/// The window width below which labelled tabs no longer fit beside the rest of the bar.
-fn compact_below(label_chars: impl IntoIterator<Item = usize>, source: bool) -> Pixels {
-    let tabs: f32 = label_chars
+/// The search field below this reads as a sliver, so the bar swaps it for an icon button.
+const SEARCH_PILL_MIN: Pixels = px(180.);
+/// The search field's widest, as `SearchTrigger` caps it.
+const SEARCH_PILL_MAX: Pixels = px(440.);
+/// An icon-only tab's width and its gap, estimated.
+const ICON_TAB: f32 = 44.;
+
+/// The width the labelled tabs take, from each label's length.
+fn labelled_tabs(label_chars: impl IntoIterator<Item = usize>) -> f32 {
+    label_chars
         .into_iter()
         .map(|chars| TAB_CHROME + chars as f32 * LABEL_GLYPH)
-        .sum();
+        .sum()
+}
+
+/// The window width below which labelled tabs no longer fit beside the rest of the bar and a readable search pill.
+fn compact_below(label_chars: impl IntoIterator<Item = usize>, source: bool) -> Pixels {
+    let beside = BESIDE_TABS - SEARCH_FLOOR + SEARCH_PILL_MIN;
     let beside = match source {
-        true => BESIDE_TABS + SOURCE_SLOT,
-        false => BESIDE_TABS,
+        true => beside + SOURCE_SLOT,
+        false => beside,
     };
-    COMPACT_BELOW.max(px(tabs) + beside)
+    COMPACT_BELOW.max(px(labelled_tabs(label_chars)) + beside)
+}
+
+/// What the top strip leaves the search field once the tabs and the cluster have theirs.
+fn search_room(width: Pixels, label_chars: &[usize], compact: bool, source: bool) -> Pixels {
+    let tabs = match compact {
+        true => label_chars.len() as f32 * ICON_TAB,
+        false => labelled_tabs(label_chars.iter().copied()),
+    };
+    let source = match source {
+        true => SOURCE_SLOT,
+        false => px(0.),
+    };
+    width - (BESIDE_TABS - SEARCH_FLOOR) - px(tabs) - source
 }
 const STANDARD_WIDTH: Pixels = px(1400.);
 const WIDE_WIDTH: Pixels = px(1920.);
@@ -62,6 +87,10 @@ const RAIL_TRAFFIC_LIGHTS: Pixels = px(28.);
 const SCRIM: f32 = 0.40;
 const SEARCH_IN_BAR: Pixels = px(360.);
 const SWITCHER_IN_BAR: Pixels = px(168.);
+/// The search field squeezed to its glyph.
+const SEARCH_FLOOR: Pixels = px(36.);
+/// Below this window width the controls bar's source switcher shows its glyph tile only.
+const SWITCHER_FULL_FROM: Pixels = px(900.);
 /// `h-10`: the sectioned sidebar's own room for the window buttons.
 const SIDEBAR_TRAFFIC_LIGHTS: Pixels = px(40.);
 // A section heading's ink and the divider's, as fractions of the sidebar's text colour.
@@ -105,6 +134,9 @@ pub struct TopBar {
     phone_entries: Option<phone::MenuEntries>,
     compact: bool,
     compact_below: Pixels,
+    label_chars: Vec<usize>,
+    source: bool,
+    search_collapsed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -113,8 +145,9 @@ impl TopBar {
         let layout = LayoutModel::global(cx);
         let subscriptions = vec![
             // Derived here rather than in render: the bar redraws on every notify in the app.
-            cx.observe(&layout, |this: &mut Self, _, cx| {
+            cx.observe_in(&layout, window, |this: &mut Self, _, window, cx| {
                 this.reread(cx);
+                this.fit(window);
                 cx.notify();
             }),
             cx.observe(&Navigator::global(cx), |_, _, cx| cx.notify()),
@@ -141,6 +174,9 @@ impl TopBar {
             rail: None,
             compact: false,
             compact_below: COMPACT_BELOW,
+            label_chars: Vec::new(),
+            source: false,
+            search_collapsed: false,
             phone_entries: None,
             _subscriptions: subscriptions,
         };
@@ -156,18 +192,24 @@ impl TopBar {
             .config()
             .ui
             .show_source_toggle;
-        let chars = self
+        self.label_chars = self
             .destinations
             .iter()
-            .map(|name| t(tabs::label(name)).chars().count());
-        self.compact_below = compact_below(chars, source);
+            .map(|name| t(tabs::label(name)).chars().count())
+            .collect();
+        self.source = source;
+        self.compact_below = compact_below(self.label_chars.iter().copied(), source);
     }
 
-    /// Drop or bring back the labels for the window's width; true when that changed.
+    /// Drop or bring back the labels, and the search field's pill, for the window's width; true when either changed.
     fn fit(&mut self, window: &Window) -> bool {
-        let compact = window.viewport_size().width < self.compact_below;
-        let changed = compact != self.compact;
+        let width = window.viewport_size().width;
+        let compact = width < self.compact_below;
+        let collapsed =
+            search_room(width, &self.label_chars, compact, self.source) < SEARCH_PILL_MIN;
+        let changed = compact != self.compact || collapsed != self.search_collapsed;
         self.compact = compact;
+        self.search_collapsed = collapsed;
         changed
     }
 
@@ -225,7 +267,7 @@ impl TopBar {
             && skin::arrangement().nav == Nav::Strip
     }
 
-    fn source_switcher(&self, cx: &App) -> Option<AnyElement> {
+    fn source_switcher(&self, collapsed: bool, cx: &App) -> Option<AnyElement> {
         let shown = ConfigModel::global(cx)
             .read(cx)
             .config()
@@ -235,10 +277,13 @@ impl TopBar {
             let sources = SourcesModel::global(cx).read(cx).sources().to_vec();
             let status = SourcesModel::global(cx).read(cx).active_status();
             div()
-                .w(SWITCHER_IN_BAR)
-                .flex_shrink_1()
-                .min_w_0()
-                .child(SourceSwitcher::new(sources, status).bare(true))
+                .flex_shrink_0()
+                .when(!collapsed, |slot| slot.w(SWITCHER_IN_BAR))
+                .child(
+                    SourceSwitcher::new(sources, status)
+                        .bare(true)
+                        .collapsed(collapsed),
+                )
                 .into_any_element()
         })
     }
@@ -247,7 +292,7 @@ impl TopBar {
         let history = self.history(cx);
         let search = self.search(cx);
         let rail_shown = !store::layout(cx).nav.rail_hidden;
-        let switcher = self.source_switcher(cx);
+        let switcher = self.source_switcher(window.viewport_size().width < SWITCHER_FULL_FROM, cx);
         let side = store::Chrome::global(cx).read(cx).panel().is_some();
         let settings = chrome_button("controls-settings", icons::SETTINGS, cx)
             .tooltip(commands::tooltip("app.settings", t("settings"), cx))
@@ -257,7 +302,6 @@ impl TopBar {
                 .h_full()
                 .flex_1()
                 .flex_basis(px(0.))
-                .min_w_0()
                 .items_center()
                 .gap_1()
         };
@@ -332,9 +376,9 @@ impl TopBar {
             .child(start)
             .child(
                 div()
-                    .w(SEARCH_IN_BAR)
-                    .flex_shrink_1()
-                    .min_w_0()
+                    .flex_1()
+                    .min_w(SEARCH_FLOOR)
+                    .max_w(SEARCH_IN_BAR)
                     .child(search),
             )
             .child(end)
@@ -395,6 +439,14 @@ impl TopBar {
         SearchTrigger::new("nav-search", t("search_placeholder"))
             .on_open(|_, cx| store::Chrome::open_quick_search(cx))
             .shortcut(shortcut)
+            .into_any_element()
+    }
+
+    /// The search field's icon button, for a top strip with no room for the pill.
+    fn search_button(&self, cx: &App) -> AnyElement {
+        chrome_button("nav-search", icons::SEARCH, cx)
+            .tooltip(commands::tooltip("app.palette", t("search"), cx))
+            .on_click(|_, _, cx| store::Chrome::open_quick_search(cx))
             .into_any_element()
     }
 
@@ -490,13 +542,22 @@ impl Render for TopBar {
             == api::ArtistPresentation::Remote;
         let current = Navigator::global(cx)
             .read(cx)
-            .current()
-            .destination_of(artists_remote);
+            .lit(artists_remote, &self.destinations);
         if skin::arrangement().nav == Nav::Sections {
             return self.sidebar(window, cx);
         }
         let strip = self.strip(current, cx);
-        let search = self.search(cx);
+        let search = match (self.position() == NavPosition::Top, self.search_collapsed) {
+            (true, true) => self.search_button(cx),
+            // A mis-estimate clips the drag gap beside the pill instead of slivering it.
+            (true, false) => div()
+                .w_full()
+                .min_w(SEARCH_PILL_MIN)
+                .max_w(SEARCH_PILL_MAX)
+                .child(self.search(cx))
+                .into_any_element(),
+            (false, _) => self.search(cx),
+        };
         let history = self.history(cx);
         let cluster = self.cluster(cx);
 
@@ -598,12 +659,23 @@ impl TopBar {
     /// The sectioned sidebar: the switcher, each section under its heading, then the tools below a rule.
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let history = self.history(cx);
+        let search = self.search(cx);
         let artists_remote = store::SourcesModel::global(cx)
             .read(cx)
             .capabilities()
             .artists
             == api::ArtistPresentation::Remote;
-        let lit = skin::entry_of(Navigator::global(cx).read(cx).current(), artists_remote);
+        let navigator = Navigator::global(cx).read(cx);
+        let shown: Vec<&'static str> = skin::SECTIONS
+            .iter()
+            .flat_map(|section| section.entries.iter().copied())
+            .chain(skin::TOOLS.iter().copied())
+            .collect();
+        let lit = sidebar_entry(
+            navigator.current(),
+            navigator.lit(artists_remote, &shown),
+            artists_remote,
+        );
         let over_art = theme::ambient(cx).is_some() || {
             let config = ConfigModel::global(cx);
             let background = &config.read(cx).config().background;
@@ -665,6 +737,7 @@ impl TopBar {
                     ),
                 )
             })
+            .child(div().w_full().px_2().pb_2().child(search))
             .child(
                 v_flex()
                     .id("nav-sidebar-entries")
@@ -779,6 +852,15 @@ fn entry_strip(id: &'static str, entries: Vec<&'static str>, lit: &'static str) 
         })
 }
 
+/// The sidebar entry a route lights: a detail opened from the library keeps its own facet, one opened elsewhere lights that.
+fn sidebar_entry(route: &Route, lit: Option<&'static str>, artists_remote: bool) -> &'static str {
+    match lit.filter(|_| route.is_detail()) {
+        Some("library") => skin::entry_of(route, false),
+        Some(origin) => origin,
+        None => skin::entry_of(route, artists_remote),
+    }
+}
+
 /// The bar's own icon buttons: no fill of their own, a wash under the pointer.
 fn chrome_button(id: &'static str, glyph: &'static str, cx: &App) -> Button {
     Button::new(id)
@@ -819,6 +901,7 @@ mod tests {
     #[test]
     fn a_short_bar_keeps_its_labels_down_to_the_old_floor() {
         assert_eq!(compact_below([4, 5], false), COMPACT_BELOW);
+        assert_eq!(compact_below([4, 5], true), px(171.5 + 408. + 188.));
     }
 
     #[test]
@@ -827,7 +910,126 @@ mod tests {
         let without = compact_below(labels, false);
         let with = compact_below(labels, true);
         assert!(without > COMPACT_BELOW);
+        assert_eq!(without, px(492.5 + 408.));
         assert_eq!(with, without + SOURCE_SLOT);
         assert!(compact_below([3, 10, 5, 5, 20], true) > with);
+    }
+
+    #[test]
+    fn labels_stay_only_while_a_readable_pill_fits_beside_them() {
+        assert_eq!(compact_below(L5.iter().copied(), true), px(1103.5));
+        assert_eq!(compact_below(L5.iter().copied(), false), px(915.5));
+        for source in [false, true] {
+            let edge = compact_below(L5.iter().copied(), source);
+            assert!(search_room(edge, L5, false, source) >= SEARCH_PILL_MIN);
+        }
+    }
+
+    const L3: &[usize] = &[4, 7, 8];
+    const L5: &[usize] = &[4, 7, 8, 5, 9];
+
+    fn room(width: f32, labels: &[usize], source: bool) -> Pixels {
+        let compact = px(width) < compact_below(labels.iter().copied(), source);
+        search_room(px(width), labels, compact, source)
+    }
+
+    #[test]
+    fn the_search_room_matches_the_viewport_table() {
+        let table: [(f32, &[usize], bool, f32); 20] = [
+            (720., L3, true, 172.),
+            (900., L3, true, 185.5),
+            (1014., L3, true, 299.5),
+            (1080., L3, true, 365.5),
+            (1440., L3, true, 725.5),
+            (720., L3, false, 193.5),
+            (900., L3, false, 373.5),
+            (1014., L3, false, 487.5),
+            (1080., L3, false, 553.5),
+            (1440., L3, false, 913.5),
+            (720., L5, true, 84.),
+            (900., L5, true, 264.),
+            (1014., L5, true, 378.),
+            (1080., L5, true, 444.),
+            (1440., L5, true, 516.5),
+            (720., L5, false, 272.),
+            (900., L5, false, 452.),
+            (1014., L5, false, 278.5),
+            (1080., L5, false, 344.5),
+            (1440., L5, false, 704.5),
+        ];
+        for (width, labels, source, expected) in table {
+            assert_eq!(
+                room(width, labels, source),
+                px(expected),
+                "{width} {source}"
+            );
+        }
+    }
+
+    fn is_compact(width: f32, labels: &[usize], source: bool) -> bool {
+        px(width) < compact_below(labels.iter().copied(), source)
+    }
+
+    #[test]
+    fn five_tabs_go_icon_only_before_the_search_gives_up_its_pill() {
+        for width in [900., 1014., 1080.] {
+            assert!(is_compact(width, L5, true), "{width}");
+            assert!(room(width, L5, true) >= SEARCH_PILL_MIN, "{width}");
+        }
+        assert!(!is_compact(1440., L5, true));
+        assert!(room(1440., L5, true) >= SEARCH_PILL_MIN);
+    }
+
+    #[test]
+    fn only_icon_tabs_that_still_leave_no_pill_collapse_the_search() {
+        assert!(is_compact(720., L5, true));
+        assert!(room(720., L5, true) < SEARCH_PILL_MIN);
+    }
+
+    #[test]
+    fn the_default_bar_keeps_a_readable_pill_from_900() {
+        for width in [900., 1014., 1080., 1440.] {
+            assert!(room(width, L3, true) >= SEARCH_PILL_MIN, "{width}");
+        }
+    }
+
+    #[test]
+    fn a_detail_opened_from_the_library_lights_its_facet() {
+        assert_eq!(
+            sidebar_entry(&Route::Album("x".into()), Some("library"), false),
+            "albums"
+        );
+        assert_eq!(
+            sidebar_entry(&Route::Artist("a".into()), Some("library"), true),
+            "artists"
+        );
+    }
+
+    #[test]
+    fn a_detail_opened_elsewhere_lights_where_it_came_from() {
+        assert_eq!(
+            sidebar_entry(&Route::Artist("a".into()), Some("discover"), false),
+            "discover"
+        );
+    }
+
+    #[test]
+    fn a_top_page_keeps_its_own_entry() {
+        assert_eq!(
+            sidebar_entry(
+                &Route::LibraryView("f=albums".into()),
+                Some("library"),
+                false
+            ),
+            "albums"
+        );
+    }
+
+    #[test]
+    fn a_detail_without_an_origin_falls_back_to_its_own() {
+        assert_eq!(
+            sidebar_entry(&Route::Playlist("p".into()), None, false),
+            "playlists"
+        );
     }
 }

@@ -1,7 +1,6 @@
 //! One catalog page opened whole: its header, its chips, every shelf in its own layout, and the rest paged in on scroll.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use api::{
     CatalogChip, CatalogDetail, CatalogDetailRequest, CatalogHeader, CatalogItem, CatalogItemKind,
@@ -15,10 +14,9 @@ use components::{
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
-    pulsating_between, px,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
 };
 use store::{CatalogCache, Link, SourcesModel};
 
@@ -58,7 +56,7 @@ pub struct CatalogPage {
     paging: Option<Paging>,
     /// The cursor that just failed and where it pointed, kept so the reader can ask for it again.
     stalled: Option<(Paging, String)>,
-    error: Option<SharedString>,
+    error: Option<states::Failure>,
     // Bumped per load; a slow answer for one chip must not land after the user moved to another.
     generation: u64,
     // The shelves' first appearance, kept here so a revisit does not fade them in again.
@@ -170,7 +168,7 @@ impl CatalogPage {
                     }
                     Err(error) => {
                         this.detail = None;
-                        this.error = Some(states::catalog_failure(&error));
+                        this.error = Some(states::Failure::of(&error, cx));
                     }
                 }
                 cx.notify();
@@ -456,9 +454,9 @@ impl CatalogPage {
         if chips.is_empty() {
             return None;
         }
-        let row = chips.iter().enumerate().map(|(at, chip)| {
+        let row = chips.iter().map(|chip| {
             let (picked, page) = (chip.clone(), page.clone());
-            Chip::new(("catalog-chip", at))
+            Chip::new(SharedString::from(format!("catalog-chip-{}", chip.id)))
                 .label(chip.label.clone())
                 .size(ChipSize::Medium)
                 .selected(self.chip_on(chip))
@@ -496,11 +494,8 @@ impl Render for CatalogPage {
             .w_full()
             .gap_8()
             .children(chips)
-            .when_some(self.error.clone(), |page, message| {
-                page.child(EmptyState::failed(
-                    message,
-                    cx.listener(|this, _, _, cx| this.load(cx)),
-                ))
+            .when_some(self.error.clone(), |page, failure| {
+                page.child(failure.state(cx.listener(|this, _, _, cx| this.load(cx))))
             })
             .when(first_load, |page| page.child(placeholder_bands(cx)))
             .when(empty && !self.loading, |page| {
@@ -509,9 +504,18 @@ impl Render for CatalogPage {
             .when(held.is_some(), |page| {
                 page.child(
                     div()
+                        .relative()
                         .w_full()
-                        .opacity(if switching { FADED } else { reveal })
-                        .child(self.shelves.clone()),
+                        .child(
+                            div()
+                                .w_full()
+                                .opacity(if switching { FADED } else { reveal })
+                                .child(self.shelves.clone()),
+                        )
+                        // The shelves held are for the chip left behind, so they take no clicks.
+                        .when(switching, |held| {
+                            held.child(div().absolute().inset_0().occlude())
+                        }),
                 )
             })
             .when(paging_page, |page| {
@@ -534,6 +538,11 @@ impl Render for CatalogPage {
                     .compact(),
                 )
             });
+        // A scrollbar drag, a key or a window tall enough to need no scrolling asks for more too.
+        if !self.loading && self.paging.is_none() && self.stalled.is_none() {
+            let page = cx.entity();
+            cx.defer(move |cx| page.update(cx, |this, cx| this.page_on_scroll(cx)));
+        }
         if self.embedded {
             // The host scrolls; a wheel over the feed is what asks it for more.
             return div()
@@ -627,15 +636,11 @@ pub(crate) fn placeholder_bands(cx: &App) -> AnyElement {
         .w_full()
         .gap_10()
         .children((0..2).map(|band| {
-            div()
-                .child(skeleton::band(6, TILE, false, cx))
-                .with_animation(
-                    SharedString::from(format!("catalog-page-pulse-{band}")),
-                    Animation::new(Duration::from_millis(1100))
-                        .repeat()
-                        .with_easing(pulsating_between(0.4, 1.)),
-                    |band, delta| band.opacity(delta),
-                )
+            motion::pulse(
+                div().child(skeleton::band(6, TILE, false, cx)),
+                SharedString::from(format!("catalog-page-pulse-{band}")),
+                cx,
+            )
         }))
         .into_any_element()
 }

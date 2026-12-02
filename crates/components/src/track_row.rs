@@ -26,6 +26,7 @@ use crate::menu_button::MenuButton;
 use crate::menus::{self, Picture, Spot, WithContextMenu as _};
 use crate::motion;
 use crate::phone;
+use crate::reorder::ReorderDropZones;
 use crate::style;
 use crate::track_list::TrackDrag;
 
@@ -72,10 +73,13 @@ pub struct TrackRow {
     selected: bool,
     picking: bool,
     cursor: bool,
+    stacked: bool,
     drag: Option<TrackDrag>,
+    zones: Option<ReorderDropZones>,
     click: Option<OnRowClick>,
     pick: Option<OnPick>,
     long_press: Option<OnLongPress>,
+    play: Option<lead::OnPlay>,
     menu: Option<RowMenu>,
 }
 
@@ -110,10 +114,13 @@ impl TrackRow {
             selected: false,
             picking: false,
             cursor: false,
+            stacked: false,
             drag: None,
+            zones: None,
             click: None,
             pick: None,
             long_press: None,
+            play: None,
             menu: None,
         }
     }
@@ -185,9 +192,21 @@ impl TrackRow {
         self
     }
 
+    /// Draw the two-line row on a desktop too, for a table with no room for columns.
+    pub fn stacked(mut self, stacked: bool) -> Self {
+        self.stacked = stacked;
+        self
+    }
+
     /// What dragging the row carries, such as the selection it is part of.
     pub fn drag(mut self, drag: TrackDrag) -> Self {
         self.drag = Some(drag);
+        self
+    }
+
+    /// The strips over the row that take a drop and draw where it lands.
+    pub fn drop_zones(mut self, zones: ReorderDropZones) -> Self {
+        self.zones = Some(zones);
         self
     }
 
@@ -207,6 +226,12 @@ impl TrackRow {
     /// What holding the row down does, which is how a touch or a mouse hold starts a selection.
     pub fn on_long_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.long_press = Some(Rc::new(press));
+        self
+    }
+
+    /// What the hover ▷ does; without it the row has no play button of its own.
+    pub fn on_play(mut self, play: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.play = Some(Rc::new(play));
         self
     }
 
@@ -248,8 +273,8 @@ impl RenderOnce for TrackRow {
         let accent = cx.theme().primary;
         let touch = phone::is_touch(cx);
         let wash = match (self.playing, self.selected) {
-            (true, _) => style::accent(style::PLAYING, cx),
-            (false, true) => style::white(style::SELECTED, cx),
+            (_, true) => style::selected(cx),
+            (true, false) => style::accent(style::PLAYING, cx),
             (false, false) => style::white(0., cx),
         };
         let wash = match touch {
@@ -315,9 +340,11 @@ impl RenderOnce for TrackRow {
             .map(|ring| style::white(ring, cx));
         let press = window.use_keyed_state(("track-row-press", slot), cx, |_, _| Press::default());
         let long_press = self.long_press.filter(|_| !self.picking);
+        let zones = self.zones;
         let row = columns::frame()
             .id(("track-row", slot))
             .group(ROW_GROUP)
+            .relative()
             .h(self.height)
             .rounded(style::radius_lg())
             .bg(wash)
@@ -372,7 +399,11 @@ impl RenderOnce for TrackRow {
                 })
             })
             .when(self.cursor, |row| {
-                row.border_1().border_color(cx.theme().ring)
+                let edge = match crate::focus::keyboard(cx) {
+                    true => cx.theme().ring,
+                    false => style::white(0., cx),
+                };
+                row.border_1().border_color(edge)
             })
             .when_some(self.click, |row, click| {
                 row.on_click(move |event, window, cx| {
@@ -383,68 +414,31 @@ impl RenderOnce for TrackRow {
                 })
             });
 
-        if phone::is_compact(cx) {
-            let subtitle: SharedString = match self.album.is_empty() {
-                true => self.artist.clone(),
-                false => format!("{} · {}", self.artist, self.album).into(),
-            };
-            let row = row
-                .min_h(phone::ROW)
-                .when(self.picking, |row| match self.pick {
-                    Some(pick) => row.child(
-                        columns::fixed(phone::TOUCH_TARGET).justify_center().child(
-                            Checkbox::new(("track-pick", slot))
-                                .checked(self.selected)
-                                .on_click(move |checked, window, cx| pick(checked, window, cx)),
-                        ),
-                    ),
-                    None => row,
-                })
-                .children(cover.take())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(phone::ROW_TITLE)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(title_ink)
-                                        .child(self.title.clone()),
-                                )
-                                .when(self.explicit, |line| {
-                                    line.child(ExplicitBadge::new(("track-explicit", slot)))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(phone::BODY)
-                                .text_color(style::white(style::TEXT_DIM, cx))
-                                .child(subtitle),
-                        ),
-                )
-                .child(
-                    columns::fixed(phone::TOUCH_TARGET)
-                        .id(("track-row-menu", slot))
-                        .justify_center()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .when_some(self.menu.clone(), |cell, menu| {
-                            cell.child(MenuButton::new(format!("track-row-dots-{slot}"), menu))
-                        }),
-                );
+        let compact = phone::is_compact(cx);
+        if compact || self.stacked {
+            let subtitle = subtitle(&self.artist, &self.album, &self.length, compact);
+            let subtitle_ink = style::slate_500(cx);
+            let row = TwoLine {
+                slot,
+                row,
+                cover: cover.take(),
+                title: self.title.clone(),
+                subtitle,
+                subtitle_ink,
+                title_ink,
+                explicit: self.explicit,
+                picking: self.picking,
+                selected: self.selected,
+                pick: self.pick,
+                playing: self.playing,
+                lead: self.lead,
+                lead_ink,
+                play: self.play.clone().filter(|_| !touch),
+                menu: self.menu.clone(),
+                zones,
+                compact,
+            }
+            .build(cx);
             return row.with_context_menu(menus::pictured(self.menu, picture));
         }
 
@@ -458,7 +452,14 @@ impl RenderOnce for TrackRow {
                             .checked(self.selected)
                             .on_click(move |checked, window, cx| pick(checked, window, cx)),
                     ),
-                    _ => cell.children(lead::lead(ROW_GROUP, self.playing, self.lead, lead_ink)),
+                    _ => cell.children(lead::lead_or_play(
+                        ("track-lead-play", slot),
+                        ROW_GROUP,
+                        self.playing,
+                        self.lead,
+                        lead_ink,
+                        self.play.clone().filter(|_| !touch),
+                    )),
                 }),
         );
 
@@ -547,7 +548,185 @@ impl RenderOnce for TrackRow {
                     )
                 }),
         );
+        let row = row.children(zones);
         row.with_context_menu(menus::pictured(self.menu, picture))
+    }
+}
+
+/// A row's two-line form: the phone's, and the desktop's when its table has no room for columns.
+struct TwoLine {
+    slot: usize,
+    row: Stateful<Div>,
+    cover: Option<Div>,
+    title: SharedString,
+    subtitle: SharedString,
+    subtitle_ink: Hsla,
+    title_ink: Hsla,
+    explicit: bool,
+    picking: bool,
+    selected: bool,
+    pick: Option<OnPick>,
+    playing: bool,
+    lead: Option<SharedString>,
+    lead_ink: Hsla,
+    play: Option<lead::OnPlay>,
+    menu: Option<RowMenu>,
+    zones: Option<ReorderDropZones>,
+    compact: bool,
+}
+
+/// The play glyph over a desktop two-line row's cover: the playing mark always, the ▷ on hover.
+fn cover_lead(
+    slot: usize,
+    playing: bool,
+    play: Option<lead::OnPlay>,
+    ink: Hsla,
+    cx: &App,
+) -> Option<Div> {
+    if !playing && play.is_none() {
+        return None;
+    }
+    let scrim = style::black(0.5, cx);
+    let overlay = div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::thumb_radius());
+    let ink = match playing {
+        true => ink,
+        false => style::white(style::TEXT_STRONG, cx),
+    };
+    let overlay = match playing {
+        true => overlay.bg(scrim),
+        false => overlay.group_hover(ROW_GROUP, move |overlay| overlay.bg(scrim)),
+    };
+    Some(overlay.children(lead::lead_or_play(
+        ("track-cover-play", slot),
+        ROW_GROUP,
+        playing,
+        None,
+        ink,
+        play,
+    )))
+}
+
+impl TwoLine {
+    fn build(self, cx: &App) -> Stateful<Div> {
+        let (slot, compact) = (self.slot, self.compact);
+        let row = match compact {
+            true => self.row.min_h(phone::ROW),
+            false => self.row.gap_3(),
+        };
+        let row = match (compact, self.picking, self.pick) {
+            (true, true, Some(pick)) => row.child(
+                columns::fixed(phone::TOUCH_TARGET).justify_center().child(
+                    Checkbox::new(("track-pick", slot))
+                        .checked(self.selected)
+                        .on_click(move |checked, window, cx| pick(checked, window, cx)),
+                ),
+            ),
+            (false, true, Some(pick)) => row.child(
+                columns::fixed(px(24.)).justify_center().child(
+                    Checkbox::new(("track-pick", slot))
+                        .checked(self.selected)
+                        .on_click(move |checked, window, cx| pick(checked, window, cx)),
+                ),
+            ),
+            _ => row,
+        };
+        let has_cover = self.cover.is_some();
+        let cover = self.cover.map(|cover| match compact {
+            true => cover,
+            false => cover.mr_0().children(cover_lead(
+                slot,
+                self.playing,
+                self.play.clone(),
+                self.lead_ink,
+                cx,
+            )),
+        });
+        let row = row
+            .when(!compact && !has_cover, |row| {
+                let width = match self.lead.is_some() {
+                    true => columns::index(),
+                    false => px(20.),
+                };
+                row.child(columns::fixed(width).relative().justify_center().children(
+                    lead::lead_or_play(
+                        ("track-lead-play", slot),
+                        ROW_GROUP,
+                        self.playing,
+                        self.lead.clone(),
+                        self.lead_ink,
+                        self.play.clone(),
+                    ),
+                ))
+            })
+            .children(cover)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .map(|title| match compact {
+                                        true => title.text_size(phone::ROW_TITLE),
+                                        false => title.text_sm(),
+                                    })
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(self.title_ink)
+                                    .child(self.title),
+                            )
+                            .when(self.explicit, |line| {
+                                line.child(ExplicitBadge::new(("track-explicit", slot)))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .map(|line| match compact {
+                                true => line.text_size(phone::BODY),
+                                false => line.text_xs(),
+                            })
+                            .text_color(self.subtitle_ink)
+                            .child(self.subtitle),
+                    ),
+            );
+        let width = match compact {
+            true => phone::TOUCH_TARGET,
+            false => columns::MENU,
+        };
+        row.child(
+            columns::fixed(width)
+                .id(("track-row-menu", slot))
+                .map(|cell| match compact {
+                    true => cell.justify_center(),
+                    false => cell.justify_end(),
+                })
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .when_some(self.menu, |cell, menu| {
+                    let dots = MenuButton::new(format!("track-row-dots-{slot}"), menu);
+                    cell.child(match compact {
+                        true => dots,
+                        false => dots.reveal_in_group(ROW_GROUP),
+                    })
+                }),
+        )
+        .children(self.zones)
     }
 }
 
@@ -677,6 +856,17 @@ fn link(
     .into_any_element()
 }
 
+/// A two-line row's second line: the non-empty parts of artist, album and (off compact) length.
+fn subtitle(artist: &str, album: &str, length: &str, compact: bool) -> SharedString {
+    let length = if compact { "" } else { length };
+    [artist, album, length]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+        .into()
+}
+
 fn dim(cell: Div, cx: &App) -> Div {
     // Small type needs more ink than a large label to stay readable.
     cell.text_xs()
@@ -687,7 +877,14 @@ fn dim(cell: Div, cx: &App) -> Div {
 mod tests {
     use gpui_kit::Task;
 
-    use super::{CopyMark, Press};
+    use super::{CopyMark, Press, subtitle};
+
+    #[test]
+    fn subtitle_skips_empty_parts() {
+        assert_eq!(&*subtitle("", "Album", "3:12", false), "Album · 3:12");
+        assert_eq!(&*subtitle("A", "", "", true), "A");
+        assert_eq!(&*subtitle("A", "B", "1:00", true), "A · B");
+    }
 
     #[test]
     fn a_download_outranks_a_cached_copy() {

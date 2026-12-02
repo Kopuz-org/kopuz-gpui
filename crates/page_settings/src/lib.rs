@@ -9,8 +9,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, px, rems,
+    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, div, point, px, rems,
 };
 use settings_appearance::AppearanceSettings;
 use settings_interface::InterfaceSettings;
@@ -26,10 +26,21 @@ const FAN_BG: f32 = 0.92;
 const NOTICE: f32 = 0.70;
 /// A phone's categories, three to a line: all nine show at once without a strip to scroll sideways.
 const PHONE_COLUMNS: u16 = 3;
-/// A phone category's height: its glyph over its label, more than a touch target.
-const PHONE_CATEGORY: f32 = 56.;
+/// A portrait tablet's categories, five to a line: two rows, nothing left alone on the last.
+const TABLET_COLUMNS: u16 = 5;
 /// `text-white/70`, a category not chosen.
 const PHONE_IDLE: f32 = 0.70;
+/// Narrower than this the CD rail gives way to the top rail: its 15rem plus a 560px panel.
+const DISC_MIN: Pixels = px(800.);
+
+/// Where a mostly vertical wheel moves a strip that overflows sideways, or `None` to leave it to the page.
+fn sideways(offset_x: Pixels, max_x: Pixels, delta: Point<Pixels>) -> Option<Pixels> {
+    if max_x <= px(0.) || delta.y.abs() <= delta.x.abs() {
+        return None;
+    }
+    let next = (offset_x + delta.y).clamp(-max_x, px(0.));
+    (next != offset_x).then_some(next)
+}
 
 /// Which panel the rail is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +120,7 @@ impl Category {
             Category::Offline => icons::DOWNLOAD,
             Category::Metadata => icons::EDIT,
             Category::Player => icons::PLAY,
-            Category::Tools => icons::WARNING,
+            Category::Tools => icons::SLIDERS,
         }
     }
 }
@@ -117,6 +128,7 @@ impl Category {
 pub struct Settings {
     category: Category,
     scroll: gpui_kit::ScrollHandle,
+    fan_scroll: gpui_kit::ScrollHandle,
     search: Entity<InputState>,
     searching: bool,
     appearance: Entity<AppearanceSettings>,
@@ -156,6 +168,7 @@ impl Settings {
         let mut settings = Self {
             category,
             scroll: gpui_kit::ScrollHandle::new(),
+            fan_scroll: gpui_kit::ScrollHandle::new(),
             search,
             searching: false,
             appearance: cx.new(|cx| AppearanceSettings::new(window, cx)),
@@ -217,6 +230,14 @@ impl Settings {
             components::settings::set_query("", cx);
         }
         self.select(category, cx);
+        store::Navigator::global(cx).update(cx, |nav, cx| {
+            nav.replace(
+                store::Route::Settings {
+                    section: Some(category.slug().into()),
+                },
+                cx,
+            )
+        });
     }
 
     fn panel(&self) -> AnyElement {
@@ -244,9 +265,13 @@ impl Settings {
 }
 
 impl Settings {
-    fn fan(&self, along: Along, bar: Bar, cx: &mut Context<Self>) -> TabStrip {
-        let tabs = Category::ALL.iter().map(|category| {
-            Tab::new(category.slug(), category.icon()).label(Some(category.label()))
+    fn fan(&self, along: Along, bar: Bar, iconic: bool, cx: &mut Context<Self>) -> TabStrip {
+        let current = self.category;
+        let tabs = Category::ALL.iter().map(move |category| {
+            let named = !iconic || *category == current;
+            Tab::new(category.slug(), category.icon())
+                .label(named.then(|| category.label()))
+                .tooltip((!named).then(|| category.label()))
         });
         TabStrip::new("settings-fan", along, bar)
             .roving("SettingsRail")
@@ -259,38 +284,60 @@ impl Settings {
             }))
     }
 
-    /// The category fan, as its top-bar branch. A mostly sideways scroll stops at the strip, or the page
-    /// would read it as a vertical one.
-    fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let strip = self.fan(Along::Row, Bar::Rule, cx);
+    /// The category fan, as its top-bar branch; a vertical wheel slides it sideways and a sideways one stops here.
+    fn rail(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let room = components::measure::width("settings-fan-room", window, cx);
+        let natural = components::measure::width("settings-fan-natural", window, cx);
+        let iconic = matches!((room.get(cx), natural.get(cx)), (Some(room), Some(natural)) if natural > room);
+        let strip = div()
+            .relative()
+            .flex_none()
+            .child(self.fan(Along::Row, Bar::Rule, iconic, cx))
+            .when(!iconic, |strip| strip.child(natural.probe()));
         h_flex()
             .id("settings-fan-scroll")
+            .relative()
             .w_full()
             .flex_none()
             .mb_4()
             .overflow_x_scroll()
+            .track_scroll(&self.fan_scroll)
             .restrict_scroll_to_axis()
-            .on_scroll_wheel(|event, window, cx| {
-                let delta = event.delta.pixel_delta(window.line_height());
-                if delta.x.abs() > delta.y.abs() {
-                    cx.stop_propagation();
+            .on_scroll_wheel({
+                let scroll = self.fan_scroll.clone();
+                move |event, window, cx| {
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    if delta.x.abs() > delta.y.abs() {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if let Some(x) = sideways(scroll.offset().x, scroll.max_offset().x, delta) {
+                        scroll.set_offset(point(x, scroll.offset().y));
+                        window.refresh();
+                        cx.stop_propagation();
+                    }
                 }
             })
             .border_b_1()
             .border_color(style::white(FAN_BORDER, cx))
             .bg(components::settings::panel_background(FAN_BG, cx))
             .child(strip)
+            .child(room.probe())
     }
 
-    /// A phone's fan: the categories in even rows of three, each its glyph over its label.
+    /// A phone's fan: the categories in even rows, each its glyph over its label.
     fn phone_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.category;
+        let columns = match components::phone::is_tablet(cx) {
+            true => TABLET_COLUMNS,
+            false => PHONE_COLUMNS,
+        };
         div()
             .w_full()
             .flex_none()
             .mb_4()
             .grid()
-            .grid_cols(PHONE_COLUMNS)
+            .grid_cols(columns)
             .gap_1()
             .children(Category::ALL.iter().copied().map(|category| {
                 let active = category == current;
@@ -300,7 +347,7 @@ impl Settings {
                         category.slug()
                     )))
                     .min_w_0()
-                    .min_h(px(PHONE_CATEGORY))
+                    .min_h(components::phone::TOUCH_TARGET)
                     .px_1()
                     .py_1()
                     .gap_1()
@@ -335,7 +382,7 @@ impl Settings {
             }))
     }
 
-    /// The CD branch: the fan held beside the panel, centred on the window; the disc is rotated clip-paths GPUI cannot draw.
+    /// The CD branch: the fan held beside the panel from the top; the disc is rotated clip-paths GPUI cannot draw.
     fn disc(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id("settings-fan-disc")
@@ -343,12 +390,12 @@ impl Settings {
             .w(rems(15.))
             .h_full()
             .px_3()
-            .justify_center()
+            .py_8()
             .overflow_y_scroll()
             .border_r_1()
             .border_color(style::white(FAN_BORDER, cx))
             .bg(components::settings::panel_background(FAN_BG, cx))
-            .child(self.fan(Along::Column, Bar::Pill, cx))
+            .child(self.fan(Along::Column, Bar::Pill, false, cx))
     }
 
     /// The box that filters every category at once.
@@ -383,11 +430,19 @@ impl Settings {
 
     /// One notice per kind of layer that pins a setting, above the fan.
     fn managed_notice(&self, locks: &[api::SettingLock]) -> impl IntoElement {
-        v_flex().w_full().mb_4().gap_2().children(
-            lock_notices(locks)
-                .into_iter()
-                .map(|notice| Callout::new(t(notice)).icon(icons::LOCK)),
-        )
+        v_flex()
+            .w_full()
+            .mb_4()
+            .gap_2()
+            .children(
+                lock_notices(locks)
+                    .into_iter()
+                    .map(|notice| Callout::new(t(notice)).icon(icons::LOCK)),
+            )
+            .child(Callout::new(t_with(
+                "settings_locked_count",
+                &[("count", locks.len().into())],
+            )))
     }
 }
 
@@ -398,10 +453,15 @@ impl Render for Settings {
         let loaded = config.read(cx).is_loaded();
         let locks = config.read(cx).locks().to_vec();
         let compact = ::theme::mobile::is_compact(cx);
-        let disc = loaded && !compact && {
-            let ui = &config.read(cx).config().ui;
-            ui.settings_layout == SettingsLayout::Cd && ui.ui_style != UiStyle::Material3
-        };
+        let room = components::measure::width("settings-page-width", window, cx);
+        let disc = loaded
+            && !compact
+            && !room.below_or(DISC_MIN, window.viewport_size().width < px(1000.), cx)
+            && {
+                let ui = &config.read(cx).config().ui;
+                ui.settings_layout == SettingsLayout::Cd && ui.ui_style != UiStyle::Material3
+            };
+        let rail = (loaded && !disc && !compact).then(|| self.rail(window, cx));
         let empty = self.searching && components::settings::nothing_matched(cx);
         // The sections note their rows as they draw, after this judgement; if they noted new ones,
         // judge again next frame so a search that matched nothing says so without another keystroke.
@@ -424,7 +484,7 @@ impl Render for Settings {
                     .max_w(rems(80.))
                     .mx_auto()
                     .px_6()
-                    .py_7()
+                    .py_8()
                     .when(compact, |column| column.px_4().py_4())
                     .child(PageHeader::new(t("settings")))
                     .map(|page| {
@@ -435,7 +495,7 @@ impl Render for Settings {
                             .when(!locks.is_empty(), |page| {
                                 page.child(self.managed_notice(&locks))
                             })
-                            .when(!disc && !compact, |page| page.child(self.rail(cx)))
+                            .children(rail)
                             .when(compact, |page| page.child(self.phone_rail(cx)))
                             .when(empty, |page| {
                                 page.child(EmptyState::new(t_with(
@@ -446,13 +506,19 @@ impl Render for Settings {
                             .child(self.panel())
                     }),
             );
-        if !disc {
-            return page.size_full().into_any_element();
-        }
-        h_flex()
+        let body = match disc {
+            false => page.size_full().into_any_element(),
+            true => h_flex()
+                .size_full()
+                .child(self.disc(cx))
+                .child(page.flex_1().min_w_0().h_full())
+                .into_any_element(),
+        };
+        div()
+            .relative()
             .size_full()
-            .child(self.disc(cx))
-            .child(page.flex_1().min_w_0().h_full())
+            .child(body)
+            .child(room.probe())
             .into_any_element()
     }
 }
@@ -481,7 +547,8 @@ fn lock_notices(locks: &[api::SettingLock]) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::lock_notices;
+    use super::{lock_notices, sideways};
+    use gpui_kit::{point, px};
 
     fn lock(by: api::LockSource) -> api::SettingLock {
         api::SettingLock {
@@ -503,5 +570,28 @@ mod tests {
             lock_notices(&[env.clone(), dropin, env]),
             vec!["settings_dropin_notice", "settings_env_notice"]
         );
+    }
+
+    #[test]
+    fn a_vertical_wheel_slides_an_overflowing_strip() {
+        let moved = sideways(px(0.), px(100.), point(px(0.), px(-30.)));
+        assert_eq!(moved, Some(px(-30.)));
+    }
+
+    #[test]
+    fn a_strip_at_its_end_leaves_the_wheel_to_the_page() {
+        let moved = sideways(px(-100.), px(100.), point(px(0.), px(-30.)));
+        assert_eq!(moved, None);
+    }
+
+    #[test]
+    fn a_strip_that_fits_never_takes_the_wheel() {
+        assert_eq!(sideways(px(0.), px(0.), point(px(0.), px(-30.))), None);
+    }
+
+    #[test]
+    fn a_sideways_wheel_is_not_remapped() {
+        let moved = sideways(px(0.), px(100.), point(px(-40.), px(-10.)));
+        assert_eq!(moved, None);
     }
 }

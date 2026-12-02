@@ -1,20 +1,19 @@
 //! A source's link status as a pulsing dot, or as a labelled line with its sign-in.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, App, ClickEvent, Hsla, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Styled, Window, div, pulsating_between, px,
+    App, ClickEvent, Hsla, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    Styled, Window, div, px,
 };
 use store::{SignInWait, SourceStatus};
 
 use crate::format::t;
-use crate::style;
+use crate::{motion, style};
 
 const DOT: Pixels = px(6.);
 
@@ -49,14 +48,7 @@ impl RenderOnce for StatusDot {
         if self.status != SourceStatus::Connecting {
             return dot.into_any_element();
         }
-        dot.with_animation(
-            "source-status",
-            Animation::new(Duration::from_millis(1100))
-                .repeat()
-                .with_easing(pulsating_between(0.4, 1.)),
-            |dot, delta| dot.opacity(delta),
-        )
-        .into_any_element()
+        motion::pulse(dot, "source-status", cx)
     }
 }
 

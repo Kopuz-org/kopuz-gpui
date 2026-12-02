@@ -22,10 +22,24 @@ use components::EmptyState;
 fn row_height() -> Pixels {
     style::list_row()
 }
-/// `LIST_HEIGHT` as a number, so a short queue can size its list to itself.
-const LIST: f32 = 260.;
-/// The history shares the popover with the queue, so it gets the shorter half.
-const HISTORY: f32 = 170.;
+/// The history shares the popover with the queue, so it gets the shorter part.
+const HISTORY_SHARE: f32 = 170. / 260.;
+/// The queue's share of a phone popover's room; the history gets the rest.
+const QUEUE_SHARE: f32 = 0.6;
+/// A section header or the retry row inside the popover, which a phone's budget has to leave room for.
+const SECTION_ROW: f32 = 44.;
+
+/// How one budget splits between the queue and the history: 60/40, with a short list's spare room going to the other.
+fn split_budget(budget: f32, queue: f32, history: f32) -> (f32, f32) {
+    let budget = budget.max(0.);
+    let mut q = queue.min(budget * QUEUE_SHARE);
+    let mut h = history.min(budget - budget * QUEUE_SHARE);
+    let spare = budget - q - h;
+    let more_q = (queue - q).min(spare);
+    q += more_q;
+    h += (history - h).min(spare - more_q);
+    (q, h)
+}
 
 /// The popover asking to stand down, because what it opened wants the screen.
 pub(crate) struct Dismiss;
@@ -165,7 +179,8 @@ impl DownloadsList {
 }
 
 impl Render for DownloadsList {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = f32::from(crate::list_height(window, cx));
         let downloads = DownloadsModel::global(cx);
         let (count, failed, batch) = {
             let downloads = downloads.read(cx);
@@ -198,6 +213,18 @@ impl Render for DownloadsList {
         let past = self.history.clone();
         let formats = self.formats.clone();
         let fetched = past.read(cx).value().map_or(0, Vec::len);
+        let row = row_height().to_f64() as f32;
+        let (queue_h, history_h) = match ::theme::mobile::is_compact(cx) {
+            true => {
+                let chrome = SECTION_ROW
+                    * (u8::from(fetched > 0) + u8::from(failed > 0 && running.is_none())) as f32;
+                split_budget(list - chrome, row * count as f32, row * fetched as f32)
+            }
+            false => (
+                list.min(row * count as f32),
+                (list * HISTORY_SHARE).min(row * fetched as f32),
+            ),
+        };
         let heading = h_flex()
             .gap_1p5()
             .items_center()
@@ -244,7 +271,7 @@ impl Render for DownloadsList {
                         }),
                     )
                     .track_scroll(&self.scroll)
-                    .h(px(LIST.min(row_height().to_f64() as f32 * count as f32))),
+                    .h(px(queue_h)),
                 )
             })
             .when(failed > 0 && running.is_none(), |body| {
@@ -305,9 +332,7 @@ impl Render for DownloadsList {
                         }),
                     )
                     .track_scroll(&self.past_scroll)
-                    .h(px(
-                        HISTORY.min(row_height().to_f64() as f32 * fetched as f32)
-                    )),
+                    .h(px(history_h)),
                 )
             })
     }
@@ -321,4 +346,29 @@ fn shorten(url: &str) -> SharedString {
         .take(48)
         .collect::<String>()
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_long_lists_split_sixty_forty() {
+        assert_eq!(split_budget(500., 1000., 1000.), (300., 200.));
+    }
+
+    #[test]
+    fn a_short_queue_gives_its_room_to_the_history() {
+        assert_eq!(split_budget(500., 100., 1000.), (100., 400.));
+    }
+
+    #[test]
+    fn a_short_history_gives_its_room_to_the_queue() {
+        assert_eq!(split_budget(500., 1000., 50.), (450., 50.));
+    }
+
+    #[test]
+    fn no_budget_shows_nothing() {
+        assert_eq!(split_budget(-10., 100., 100.), (0., 0.));
+    }
 }

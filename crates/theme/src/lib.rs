@@ -11,13 +11,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use config::Ui;
-use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{App, Window};
 
 pub use accent::{
-    ACCENT_TWEEN, Surface, accent_for, accent_from, ambient, ground, swatches, wash_for,
+    ACCENT_TWEEN, CHROMA_FLOOR, Resolved, Surface, Worn, accent_for, accent_from, ambient, ground,
+    resolve, rewear, settled_accent, swatches, wash_for, wear, worn,
 };
-pub use contrast::{AA, AA_LARGE, contrast, luminance, readable, readable_at, readable_on};
+pub use contrast::{AA, AA_LARGE, contrast, luminance, over, readable, readable_at, readable_on};
 pub use live::{LIVE, live_colors};
 pub use palettes::{BUILT_IN, palette};
 pub use system::{SYSTEM, system_colors};
@@ -112,6 +113,10 @@ impl Colors {
 struct Active {
     colors: Colors,
     dim_text: gpui_kit::Hsla,
+    muted_text: gpui_kit::Hsla,
+    text: Option<gpui_kit::Hsla>,
+    // The grounds every faded ink is clamped on: the page, a card's wash over it, and a raised panel.
+    grounds: [gpui_kit::Hsla; 3],
     // Where an ease is headed; the showing colors once it lands.
     settled: Colors,
 }
@@ -150,6 +155,53 @@ fn dim_text_of(colors: &Colors) -> gpui_kit::Hsla {
     contrast::readable_on(contrast::readable_on(surface, background), raised)
 }
 
+/// `text-slate-400`: `text_muted` clamped to AA on the page and then on a raised panel.
+pub fn muted_text(cx: &App) -> gpui_kit::Hsla {
+    match cx.try_global::<Active>() {
+        Some(active) => active.muted_text,
+        None => muted_text_of(&colors(cx)),
+    }
+}
+
+/// The text colour at `alpha`, flattened onto the page and clamped to AA on every ground it sits on.
+pub fn faded_text(alpha: f32, cx: &App) -> gpui_kit::Hsla {
+    let (text, grounds) = match cx.try_global::<Active>() {
+        Some(active) => (active.text, active.grounds),
+        None => {
+            let colors = colors(cx);
+            (parse(&colors.text), grounds_of(&colors))
+        }
+    };
+    let text = text.unwrap_or_else(|| cx.theme().foreground);
+    faded_over(text, alpha, &grounds)
+}
+
+fn faded_over(text: gpui_kit::Hsla, alpha: f32, grounds: &[gpui_kit::Hsla; 3]) -> gpui_kit::Hsla {
+    let ink = contrast::over(text.opacity(alpha), grounds[0]);
+    grounds
+        .iter()
+        .fold(ink, |ink, ground| contrast::readable_on(ink, *ground))
+}
+
+fn muted_text_of(colors: &Colors) -> gpui_kit::Hsla {
+    let background = parse(&colors.bg).unwrap_or_else(|| gpui_kit::hsla(0., 0., 0., 1.));
+    let raised = parse(&colors.raised).unwrap_or(background);
+    let muted = parse(&colors.text_muted).unwrap_or(background);
+    contrast::readable_on(contrast::readable_on(muted, background), raised)
+}
+
+/// How much of its text colour a card washes over the page; `primitives::style::RAISED`.
+const CARD_WASH: f32 = 0.05;
+
+fn grounds_of(colors: &Colors) -> [gpui_kit::Hsla; 3] {
+    let background = parse(&colors.bg).unwrap_or_else(|| gpui_kit::hsla(0., 0., 0., 1.));
+    let raised = parse(&colors.raised).unwrap_or(background);
+    let card = parse(&colors.text)
+        .map(|text| contrast::over(text.opacity(CARD_WASH), background))
+        .unwrap_or(background);
+    [background, card, raised]
+}
+
 fn parse(color: &str) -> Option<gpui_kit::Hsla> {
     gpui_kit::Rgba::try_from(color).ok().map(Into::into)
 }
@@ -170,6 +222,9 @@ pub fn apply_easing(
     cx.set_global(Active {
         colors: colors.clone(),
         dim_text: dim_text_of(colors),
+        muted_text: muted_text_of(colors),
+        text: parse(&colors.text),
+        grounds: grounds_of(colors),
         settled: settled.clone(),
     });
     let mode = if colors.dark {
@@ -192,13 +247,25 @@ pub fn apply_easing(
         theme.light_theme = config;
     }
     Theme::change(mode, window, cx);
+    accent::rewear(cx);
 }
 
-/// Upstream toasts rise bottom-centre, clear of whatever the window keeps along its bottom edge.
-pub fn place_toasts(clearance: gpui_kit::Pixels, cx: &mut App) {
+/// Lay the showing colours over the theme again, which drops whatever accent was worn on top of them.
+pub fn restore(window: &mut Window, cx: &mut App) {
+    let name = Theme::global(cx).theme_name().to_string();
+    apply_easing(&name, &colors(cx), &settled(cx), Some(window), cx);
+}
+
+/// Upstream toasts rise from `anchor`'s edge, `offset` in from it, clear of whatever the window keeps there.
+pub fn place_toasts(anchor: gpui_kit::Anchor, offset: gpui_kit::Pixels, cx: &mut App) {
     let notification = &mut Theme::global_mut(cx).notification;
-    notification.placement = gpui_kit::Anchor::BottomCenter;
-    notification.margins.bottom = clearance;
+    notification.placement = anchor;
+    match anchor {
+        gpui_kit::Anchor::TopLeft | gpui_kit::Anchor::TopCenter | gpui_kit::Anchor::TopRight => {
+            notification.margins.top = offset
+        }
+        _ => notification.margins.bottom = offset,
+    }
 }
 
 /// Apply a built-in theme by name, falling back to the default.
@@ -457,5 +524,49 @@ pub fn startup() -> Startup {
         text: pick(default.map(|palette| palette.text)),
         muted: pick(default.map(|palette| palette.text_muted)),
         accent: pick(default.map(|palette| palette.accent)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ratio(a: gpui_kit::Hsla, b: &str) -> f32 {
+        contrast::contrast(a, parse(b).expect("a test colour parses"))
+    }
+
+    #[test]
+    fn muted_text_reaches_aa_on_the_page_and_a_raised_panel_in_every_palette() {
+        for palette in BUILT_IN {
+            let colors = Colors::from(palette);
+            let muted = muted_text_of(&colors);
+            let name = palette.name;
+            assert!(ratio(muted, &colors.bg) >= AA - 0.01, "{name} on bg");
+            assert!(
+                ratio(muted, &colors.raised) >= AA - 0.01,
+                "{name} on raised"
+            );
+        }
+    }
+
+    #[test]
+    fn muted_text_lifts_a_custom_theme_whose_muted_colour_fails() {
+        let mut colors = Colors::from(palette("default").expect("default theme"));
+        colors.dark = false;
+        colors.bg = "#ffffff".into();
+        colors.raised = "#ffffff".into();
+        colors.text_muted = "#cccccc".into();
+        let muted = muted_text_of(&colors);
+        assert!(ratio(muted, "#ffffff") >= AA - 0.01);
+    }
+
+    #[test]
+    fn faded_text_at_a_translucent_alpha_reaches_aa_in_every_light_palette() {
+        for palette in BUILT_IN.iter().filter(|palette| !palette.dark) {
+            let colors = Colors::from(palette);
+            let text = parse(&colors.text).expect("a palette text parses");
+            let ink = faded_over(text, 0.45, &grounds_of(&colors));
+            assert!(ratio(ink, &colors.bg) >= AA - 0.01, "{}", palette.name);
+        }
     }
 }

@@ -22,7 +22,7 @@ const WHEEL: u64 = 2;
 // `w-24`, the width the bar gives the level.
 const TRACK_WIDTH: Pixels = px(96.);
 // A 3px paint in a hit area tall enough to catch a pointer aiming at it.
-const TRACK_HIT: Pixels = px(16.);
+const TRACK_HIT: Pixels = px(24.);
 const TRACK_BAR: Pixels = px(3.);
 const KNOB: Pixels = px(10.);
 const GLYPH: Pixels = px(14.);
@@ -177,7 +177,12 @@ impl RenderOnce for VolumeControl {
                 )
                 .size(button)
                 .glyph(GLYPH * scale)
-                .tooltip(t("toggle_mute"))
+                .tooltip(t(if self.muted || self.level <= SILENT {
+                    "unmute"
+                } else {
+                    "toggle_mute"
+                }))
+                .toggled(self.muted)
                 .on_click(move |_, window, cx| {
                     if let Some(mute) = &mute {
                         mute(window, cx);
@@ -192,6 +197,8 @@ impl RenderOnce for VolumeControl {
                         .child(
                             ThinSlider::new(self.id.clone(), &self.state)
                                 .filled(filled)
+                                .label(t("volume"))
+                                .key_step(0.05)
                                 .metrics(TRACK_HIT * scale, TRACK_BAR * scale, KNOB * scale)
                                 .knob(over || self.held),
                         ),

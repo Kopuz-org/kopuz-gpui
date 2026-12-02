@@ -7,7 +7,8 @@ use api::{BrowserProfile, ConnectKind, IntegrationInfo, IntegrationPanel, Table}
 use components::format::{t, t_with, text};
 use components::settings::Choice;
 use components::{
-    FieldChanged, IntegrationPanelView, PanelFilter, SchemaForm, act_on_panel, style,
+    Disclosure, FieldChanged, IntegrationPanelView, Loading, PanelFilter, SchemaForm, act_on_panel,
+    icons, style,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
@@ -67,6 +68,11 @@ pub struct Integrations {
     /// The profile picked per integration, before Connect is pressed.
     picked: HashMap<String, String>,
     connecting: HashSet<String>,
+    /// The i18n key of the section title.
+    heading: &'static str,
+    collapsed: bool,
+    /// The integrations whose folded form is open.
+    opened: HashSet<String>,
     panels: Entity<Query<Vec<IntegrationPanel>>>,
     views: HashMap<String, Entity<IntegrationPanelView>>,
     /// Runs while the page draws; each tick asks for a draw, so one that brings none means the page is hidden.
@@ -106,6 +112,9 @@ impl Integrations {
             profiles: None,
             picked: HashMap::new(),
             connecting: HashSet::new(),
+            heading: "connectivity",
+            collapsed: false,
+            opened: HashSet::new(),
             panels,
             views: HashMap::new(),
             poll: None,
@@ -238,25 +247,54 @@ impl Integrations {
         self.panels.update(cx, |panels, cx| panels.refresh(cx));
     }
 
-    fn connect(&mut self, id: String, cx: &mut Context<Self>) {
-        let call =
-            Link::global(cx).call(move |api| async move { api.authenticate_integration(id).await });
+    fn connect(&mut self, id: String, name: SharedString, cx: &mut Context<Self>) {
+        if !self.connecting.insert(id.clone()) {
+            return;
+        }
+        cx.notify();
+        let call = Link::global(cx).call({
+            let id = id.clone();
+            move |api| async move { api.authenticate_integration(id).await }
+        });
         let query = self.query.clone();
-        cx.spawn(async move |_, cx| match call.await {
-            Ok(_) => {
-                cx.update(|cx| query.update(cx, |query, cx| query.refresh(cx)));
-            }
-            Err(error) => {
-                cx.update(|cx| {
-                    let reason = t_with(
-                        "signin_failed",
-                        &[("error", store::human(&error).to_string().into())],
-                    );
-                    Notices::push(Notice::failure(&error, reason), cx);
-                });
-            }
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                this.connecting.remove(&id);
+                match result {
+                    Ok(_) => {
+                        query.update(cx, |query, cx| query.refresh(cx));
+                        Notices::info(
+                            t_with(
+                                "integration_connected",
+                                &[("name", name.to_string().into())],
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        let reason = t_with(
+                            "signin_failed",
+                            &[("error", store::human(&error).to_string().into())],
+                        );
+                        Notices::push(Notice::failure(&error, reason), cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
+    }
+
+    /// The section's title key, for a host that shows this under another heading.
+    pub fn set_heading(&mut self, key: &'static str) {
+        self.heading = key;
+    }
+
+    /// Fold each integration's form behind its name until it is opened.
+    pub fn set_collapsed(&mut self, on: bool) {
+        self.collapsed = on;
     }
 
     fn connect_from_browser(&mut self, id: String, profile: String, cx: &mut Context<Self>) {
@@ -345,8 +383,8 @@ impl Integrations {
                         }
                     }),
                 )
-                .child(
-                    Button::new(SharedString::from(format!("connect-browser-{id}")))
+                .child({
+                    let connect = Button::new(SharedString::from(format!("connect-browser-{id}")))
                         .custom(style::soft_button(cx.theme().foreground, cx))
                         .small()
                         .label(match busy {
@@ -361,8 +399,9 @@ impl Integrations {
                             move |this: &mut Self, _, _, cx| {
                                 this.connect_from_browser(id.clone(), selected.clone(), cx)
                             }
-                        })),
-                )
+                        }));
+                    components::phone::touch_height(connect, cx)
+                })
                 .into_any_element()
         };
         h_flex()
@@ -379,15 +418,17 @@ impl Integrations {
         &self,
         integration: &IntegrationInfo,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui_kit::AnyElement {
         let id = integration.id.clone();
         let name = text(&integration.name);
         let configured = integration.configured;
         let success = cx.theme().success;
-        v_flex()
+        let busy = self.connecting.contains(&id);
+        let collapsed = self.collapsed;
+        let opened = self.opened.contains(&id);
+        let body = v_flex()
             .w_full()
             .gap_2()
-            .child(ui::label(name.clone()))
             .children(self.forms.get(&id).map(|held| held.form.clone()))
             .children(
                 self.views
@@ -396,38 +437,76 @@ impl Integrations {
                     .cloned(),
             )
             .when(integration.connect == ConnectKind::WebSignIn, |row| {
-                row.child(
-                    h_flex().child(
-                        Button::new(SharedString::from(format!("connect-{id}")))
-                            .small()
-                            .map(|button| {
-                                if configured {
-                                    button
-                                        .custom(style::tint_button(success, cx))
-                                        .bg(success.opacity(style::ACTIVE))
-                                } else {
-                                    button.custom(style::soft_button(cx.theme().foreground, cx))
-                                }
-                            })
-                            .label(if configured {
-                                t_with(
-                                    "integration_connected",
-                                    &[("name", name.to_string().into())],
-                                )
-                            } else {
-                                t_with("integration_connect", &[("name", name.to_string().into())])
-                            })
-                            .disabled(configured)
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |this: &mut Self, _, _, cx| this.connect(id.clone(), cx)
-                            })),
-                    ),
-                )
+                let connect = {
+                    let (id, name) = (id.clone(), name.clone());
+                    cx.listener(move |this: &mut Self, _, _, cx| {
+                        this.connect(id.clone(), name.clone(), cx)
+                    })
+                };
+                if configured {
+                    row.child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(icons::icon(icons::CHECK).text_color(success))
+                            .child(div().text_sm().child(t_with(
+                                "integration_connected",
+                                &[("name", name.to_string().into())],
+                            )))
+                            .child(components::phone::touch_height(
+                                Button::new(SharedString::from(format!("reconnect-{id}")))
+                                    .ghost()
+                                    .small()
+                                    .label(match busy {
+                                        true => t("integration_connecting"),
+                                        false => t("reconnect"),
+                                    })
+                                    .disabled(busy)
+                                    .on_click(connect),
+                                cx,
+                            )),
+                    )
+                } else {
+                    row.child(
+                        h_flex().child(components::phone::touch_height(
+                            Button::new(SharedString::from(format!("connect-{id}")))
+                                .small()
+                                .custom(style::soft_button(cx.theme().foreground, cx))
+                                .label(match busy {
+                                    true => t("integration_connecting"),
+                                    false => t_with(
+                                        "integration_connect",
+                                        &[("name", name.to_string().into())],
+                                    ),
+                                })
+                                .disabled(busy)
+                                .on_click(connect),
+                            cx,
+                        )),
+                    )
+                }
             })
             .when(integration.connect == ConnectKind::BrowserProfile, |row| {
                 row.child(self.browser_row(&id, &name, cx))
-            })
+            });
+        if !collapsed {
+            return v_flex()
+                .w_full()
+                .gap_2()
+                .child(ui::label(name))
+                .child(body)
+                .into_any_element();
+        }
+        Disclosure::new(SharedString::from(format!("integration-{id}")), name)
+            .open(opened)
+            .on_toggle(cx.listener(move |this: &mut Self, _, _, cx| {
+                if !this.opened.remove(&id) {
+                    this.opened.insert(id.clone());
+                }
+                cx.notify();
+            }))
+            .child(body)
+            .into_any_element()
     }
 }
 
@@ -449,12 +528,16 @@ impl Render for Integrations {
                     .detail(reason)
                     .compact()
             });
-        ui::section(t("connectivity")).opaque().child(
-            ui::card(cx).children(failure).children(
-                listed
-                    .iter()
-                    .map(|integration| self.integration(integration, cx).into_any_element()),
-            ),
+        let unsettled = !self.query.read(cx).is_settled();
+        ui::section(t(self.heading)).opaque().child(
+            ui::card(cx)
+                .children(failure)
+                .when(unsettled, |card| card.child(Loading::new().compact()))
+                .children(
+                    listed
+                        .iter()
+                        .map(|integration| self.integration(integration, cx)),
+                ),
         )
     }
 }

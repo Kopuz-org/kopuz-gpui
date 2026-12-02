@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use api::{AlbumInfo, TrackInfo};
-use components::{Carousel, Heading, Tile, icons};
+use components::{Carousel, Heading, Slot, Tile, icons};
 use gpui_kit::{AnyElement, IntoElement, Pixels, SharedString, px};
 use store::{Pictured, Playing, Route, Target};
 
@@ -41,7 +41,7 @@ pub fn artists_of(tracks: &[TrackInfo], albums: &[AlbumInfo]) -> Vec<(String, Sh
 }
 
 /// One album a query turned up: opens the album, right-clicks to the album's own menu.
-fn album_card(album: &AlbumInfo, playing: &Playing) -> AnyElement {
+fn album_card(album: &AlbumInfo, playing: &Playing, slot: Slot) -> AnyElement {
     Tile::new(
         SharedString::from(format!("result-album-{}", album.id)),
         album.title.clone(),
@@ -52,6 +52,7 @@ fn album_card(album: &AlbumInfo, playing: &Playing) -> AnyElement {
         artist: album.artist.clone().into(),
         title: album.title.clone().into(),
     })
+    .slot(slot)
     .placeholder(icons::DISC)
     .size(ALBUM_TILE)
     .playing(playing.is_album(&album.id))
@@ -64,14 +65,16 @@ fn album_card(album: &AlbumInfo, playing: &Playing) -> AnyElement {
 }
 
 /// One artist credited on what a query turned up.
-fn artist_card(key: &String, name: &SharedString, playing: &Playing) -> AnyElement {
+fn artist_card(key: &String, name: &SharedString, playing: &Playing, slot: Slot) -> AnyElement {
     Tile::new(
         SharedString::from(format!("result-artist-{key}")),
         name.clone(),
     )
+    .slot(slot)
     .placeholder(icons::MIC)
     .size(ARTIST_TILE)
     .round(true)
+    .pictured(Pictured::Artist(name.clone()))
     .playing(playing.is_artist(key))
     .route(Route::Artist(key.clone()))
     .menu(Some(Target::Artist {
@@ -87,12 +90,14 @@ fn strip(
     title: SharedString,
     count: usize,
     tile: Pixels,
-    build: impl Fn(usize) -> AnyElement + 'static,
+    build: impl Fn(usize, Slot) -> AnyElement + 'static,
 ) -> AnyElement {
-    Carousel::new(id, title, count, tile, move |index, _, _| build(index))
-        .gap(px(16.))
-        .heading(Heading::Band)
-        .into_any_element()
+    Carousel::new(id, title, count, tile, move |index, slot, _, _| {
+        build(index, slot)
+    })
+    .gap(px(16.))
+    .heading(Heading::Band)
+    .into_any_element()
 }
 
 /// The albums a query turned up, or nothing at all when it turned up none.
@@ -111,7 +116,7 @@ pub fn album_strip(
         title,
         albums.len(),
         ALBUM_TILE,
-        move |index| album_card(&albums[index], &playing),
+        move |index, slot| album_card(&albums[index], &playing, slot),
     ))
 }
 
@@ -131,9 +136,9 @@ pub fn artist_strip(
         title,
         artists.len(),
         ARTIST_TILE,
-        move |index| {
+        move |index, slot| {
             let (key, name) = &artists[index];
-            artist_card(key, name, &playing)
+            artist_card(key, name, &playing, slot)
         },
     ))
 }

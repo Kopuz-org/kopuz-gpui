@@ -2,14 +2,14 @@
 
 use components::format::t;
 use components::settings::{Choice, READOUT, SliderRow, Toggle, set_slider, slider_state};
-use components::{Lockable as _, motion, style};
+use components::{Lockable as _, motion, style, thin_slider};
 use config::{EqPreset, EqualizerSettings, PlaybackEdit, SettingsEdit};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled, Subscription, Window, div,
+    App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, Styled, Subscription, Window, div, px, rems,
 };
 use link::Link;
 use store::ConfigModel;
@@ -25,14 +25,28 @@ const PREAMP_MIN_DB: f32 = -12.0;
 const PREAMP_MAX_DB: f32 = 6.0;
 const STEP_DB: f32 = 0.5;
 const CONFIG_KEY: &str = "equalizer";
+/// How faint the controls read while the equalizer is off.
+const DIMMED: f32 = 0.5;
 
 const BAND_LABELS: [&str; 10] = [
+    "32 Hz", "64 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz",
+];
+/// The band names where a column has no room for the unit.
+const BAND_SHORT: [&str; 10] = [
     "32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
 ];
+/// Narrower than this each band drops its own readout and one line names the band last moved.
+const READOUTS_BELOW: Pixels = px(480.);
+/// Narrower than this the ten bands sit in two rows of five.
+const SPLIT_BELOW: Pixels = px(360.);
+/// Narrower than this the preamp's label sits over its slider, which then takes the panel's whole width.
+const PREAMP_STACK_BELOW: Pixels = px(560.);
 
 pub struct Equalizer {
     preamp: Entity<SliderState>,
     bands: Vec<Entity<SliderState>>,
+    /// The band last moved, by pointer or keys, which a narrow graph reads out.
+    touched: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,11 +75,12 @@ impl Equalizer {
             }),
         ];
         for (index, band) in bands.iter().enumerate() {
-            subscriptions.push(cx.subscribe(band, move |_, _, event: &SliderEvent, cx| {
+            subscriptions.push(cx.subscribe(band, move |this, _, event: &SliderEvent, cx| {
                 let (value, settled) = match event {
                     SliderEvent::Change(value) => (value, false),
                     SliderEvent::Release(value) => (value, true),
                 };
+                this.touched = Some(index);
                 set_band(index, value.end(), settled, cx);
             }));
         }
@@ -73,6 +88,7 @@ impl Equalizer {
         Self {
             preamp,
             bands,
+            touched: None,
             _subscriptions: subscriptions,
         }
     }
@@ -135,8 +151,79 @@ impl Render for Equalizer {
             cx,
         );
         let muted = cx.theme().muted_foreground;
-        let readout = style::white(READOUT, cx);
+        let readout = style::ink(READOUT, cx);
         let compact = ::theme::mobile::is_compact(cx);
+        let room = components::measure::width(("eq-graph-width", cx.entity_id()), window, cx);
+        let viewport = window.viewport_size().width;
+        let unmeasured = |at: Pixels| compact || viewport < at;
+        let quiet = room.below_or(READOUTS_BELOW, unmeasured(READOUTS_BELOW), cx);
+        let split = room.below_or(SPLIT_BELOW, unmeasured(SPLIT_BELOW), cx);
+        let preamp_room =
+            components::measure::width(("eq-preamp-width", cx.entity_id()), window, cx);
+        let preamp_stacked =
+            preamp_room.below_or(PREAMP_STACK_BELOW, unmeasured(PREAMP_STACK_BELOW), cx);
+        let columns: Vec<Div> = self
+            .bands
+            .iter()
+            .enumerate()
+            .map(|(index, band)| {
+                let label = SharedString::from(BAND_LABELS[index]);
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .items_center()
+                    .when(!quiet, |column| {
+                        column.child(
+                            div()
+                                .text_size(style::text_11())
+                                .text_color(readout)
+                                .child(SharedString::from(format!("{:+.1}", gains[index]))),
+                        )
+                    })
+                    .child(
+                        thin_slider::focusable(
+                            div().id(SharedString::from(format!("eq-band-{index}"))),
+                            &SharedString::from(format!("eq-band-{index}")),
+                            band,
+                            Some(label),
+                            locked,
+                            window,
+                            cx,
+                        )
+                        .child(Slider::new(band).vertical().disabled(locked)),
+                    )
+                    .child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .text_size(style::text_11())
+                            .text_color(style::ink(BAND_LABEL, cx))
+                            .child(SharedString::from(match quiet {
+                                true => BAND_SHORT[index],
+                                false => BAND_LABELS[index],
+                            })),
+                    )
+            })
+            .collect();
+        let mut first = columns;
+        let second = first.split_off(5.min(first.len()));
+        let bands = match split {
+            false => h_flex()
+                .w_full()
+                .gap_1()
+                .items_end()
+                .children(first)
+                .children(second),
+            true => v_flex()
+                .w_full()
+                .gap_3()
+                .child(h_flex().w_full().gap_1().items_end().children(first))
+                .child(h_flex().w_full().gap_1().items_end().children(second)),
+        };
+        let touched = self
+            .touched
+            .and_then(|at| gains.get(at).map(|gain| (at, *gain)));
 
         v_flex()
             .w_full()
@@ -146,6 +233,7 @@ impl Render for Equalizer {
                     .w_full()
                     .gap_3()
                     .items_stretch()
+                    .flex_wrap()
                     .when(compact, |row| row.flex_col().items_start())
                     .child(
                         Toggle::new(CONFIG_KEY)
@@ -160,6 +248,7 @@ impl Render for Equalizer {
                     .child(
                         panel(cx)
                             .w_64()
+                            .when(!enabled, |preset| preset.opacity(DIMMED))
                             .when(compact, |preset| preset.w_full())
                             .child(div().text_xs().text_color(muted).child(t("eq_preset")))
                             .child(
@@ -171,16 +260,25 @@ impl Render for Equalizer {
                     )
                     .child(
                         panel(cx)
+                            .relative()
                             .flex_1()
+                            .min_w(rems(16.))
+                            .when(!enabled, |preamp| preamp.opacity(DIMMED))
                             .when(compact, |preamp| preamp.flex_none().w_full())
+                            .when(preamp_stacked, |preamp| preamp.flex_col().items_stretch())
                             .gap_3()
+                            .child(preamp_room.probe())
                             .child(
                                 v_flex()
                                     .min_w_0()
+                                    .map(|label| match preamp_stacked {
+                                        true => label.w_full(),
+                                        false => label.flex_shrink_0().max_w(rems(14.)),
+                                    })
                                     .child(div().text_xs().text_color(muted).child(t("eq_preamp")))
                                     .child(
                                         div()
-                                            .text_size(style::text_11())
+                                            .text_xs()
                                             .text_color(style::slate_500(cx))
                                             .child(t("eq_preamp_desc")),
                                     ),
@@ -194,50 +292,52 @@ impl Render for Equalizer {
                     ),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(style::slate_500(cx))
-                    .child(t("eq_graph_hint")),
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(style::slate_500(cx))
+                            .child(t("eq_graph_hint")),
+                    )
+                    .when(!enabled, |hint| {
+                        hint.child(
+                            div()
+                                .text_xs()
+                                .text_color(style::slate_500(cx))
+                                .child(t("eq_applies_when_on")),
+                        )
+                    }),
             )
             .child(
                 // The Dioxus panel drew a draggable SVG curve, which GPUI has no path element for.
                 div()
+                    .relative()
                     .w_full()
                     .p_4()
                     .when(compact, |graph| graph.px_2())
+                    .when(!enabled, |graph| graph.opacity(DIMMED))
                     .rounded(style::radius_lg())
                     .border_1()
                     .border_color(style::white(GRAPH_BORDER, cx))
                     .bg(style::white(style::RAISED, cx))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .when(compact, |bands| bands.gap_0p5())
-                            .justify_between()
-                            .items_end()
-                            .children(self.bands.iter().enumerate().map(|(index, band)| {
-                                v_flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(style::text_11())
-                                            .text_color(readout)
-                                            .child(SharedString::from(format!(
-                                                "{:+.1}",
-                                                gains[index]
-                                            ))),
-                                    )
-                                    .child(Slider::new(band).vertical().disabled(locked))
-                                    .child(
-                                        div()
-                                            .text_size(style::text_11())
-                                            .text_color(style::white(BAND_LABEL, cx))
-                                            .child(SharedString::from(BAND_LABELS[index])),
-                                    )
-                            })),
-                    ),
+                    .child(room.probe())
+                    .when(quiet, |graph| {
+                        graph.child(
+                            div()
+                                .h(rems(1.25))
+                                .mb_2()
+                                .text_xs()
+                                .text_color(readout)
+                                .children(touched.map(|(at, gain)| {
+                                    SharedString::from(format!(
+                                        "{} · {gain:+.1} dB",
+                                        BAND_LABELS[at]
+                                    ))
+                                })),
+                        )
+                    })
+                    .child(bands),
             )
     }
 }
@@ -311,4 +411,14 @@ fn preset_label(preset: EqPreset) -> SharedString {
         EqPreset::Loudness => "eq_preset_loudness",
         EqPreset::Custom => "eq_preset_custom",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preamp_stack_threshold_sits_above_the_floor() {
+        assert!(PREAMP_STACK_BELOW > px(16. * 16.));
+    }
 }

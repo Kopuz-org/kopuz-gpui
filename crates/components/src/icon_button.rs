@@ -108,12 +108,18 @@ pub struct IconButton {
     stop: bool,
     shadow: bool,
     tooltip: Option<SharedString>,
+    label: Option<SharedString>,
+    toggled: Option<bool>,
+    mark: bool,
+    action: Option<TipAction>,
     click: Option<OnClick>,
     host: Option<Host>,
     // Width and corner as shares of the height, for a button that is not a circle.
     shape: Option<skin::PlayShape>,
     swap: Option<(&'static str, f32)>,
 }
+
+type TipAction = (Box<dyn gpui_kit::Action>, Option<&'static str>);
 
 impl IconButton {
     pub fn new(id: impl Into<SharedString>, icon: &'static str) -> Self {
@@ -131,11 +137,44 @@ impl IconButton {
             stop: false,
             shadow: false,
             tooltip: None,
+            label: None,
+            toggled: None,
+            mark: true,
+            action: None,
             click: None,
             host: None,
             shape: None,
             swap: None,
         }
+    }
+
+    /// The name a screen reader announces, when the tooltip is not it.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// A toggle that is `on`: lit, and announced as pressed or not.
+    pub fn toggled(mut self, on: bool) -> Self {
+        self.lit = on;
+        self.toggled = Some(on);
+        self
+    }
+
+    /// Whether a lit button also draws its dot, the cue that does not lean on colour.
+    pub fn mark(mut self, mark: bool) -> Self {
+        self.mark = mark;
+        self
+    }
+
+    /// Show `action`'s key binding in the tooltip, bound under `context`.
+    pub fn tooltip_action(
+        mut self,
+        action: Box<dyn gpui_kit::Action>,
+        context: Option<&'static str>,
+    ) -> Self {
+        self.action = Some((action, context));
+        self
     }
 
     /// A rounded rectangle `size` tall rather than a circle.
@@ -301,6 +340,8 @@ impl RenderOnce for IconButton {
             Some(_) => None,
             None => self.click,
         };
+        let name = self.label.or_else(|| self.tooltip.clone());
+        let dotted = self.lit && self.mark && self.tone != IconTone::Accent;
         let button = Button::new(SharedString::from(format!("{id}-button")))
             .custom(style::bare_button(arriving, cx))
             .icon(icons::icon(self.icon))
@@ -310,7 +351,14 @@ impl RenderOnce for IconButton {
             .rounded(corner)
             .disabled(self.disabled)
             .loading(self.loading)
-            .when_some(self.tooltip, |button, tip| button.tooltip(tip))
+            .when_some(name, |button, name| button.accessibility_label(name))
+            .when_some(self.toggled, |button, on| button.toggled(on))
+            .when_some(self.tooltip, |button, tip| match &self.action {
+                Some((action, context)) => {
+                    button.tooltip_with_action(tip, action.as_ref(), *context)
+                }
+                None => button.tooltip(tip),
+            })
             .when_some(click, |button, click| {
                 button.on_click(move |event, window, cx| {
                     if stop {
@@ -333,6 +381,18 @@ impl RenderOnce for IconButton {
             .when_some(edge, |frame, edge| frame.border_1().border_color(edge))
             .when(self.disabled, |frame| frame.opacity(DISABLED))
             .when(self.shadow, |frame| frame.shadow_md())
+            .when(dotted, |frame| {
+                frame.relative().child(
+                    div()
+                        .absolute()
+                        .bottom(px(3.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(div().size_1().rounded_full().bg(ink)),
+                )
+            })
             .when_some(self.swap, |frame, (from, shown)| {
                 frame.relative().child(
                     div()

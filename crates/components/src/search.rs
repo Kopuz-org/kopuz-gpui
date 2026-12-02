@@ -142,67 +142,62 @@ impl RenderOnce for SearchTrigger {
             false => (style::TEXT_SECONDARY, style::BORDER_SOFT),
         };
         let open = self.on_open;
-        let activate = open.clone();
-        focus::stop(h_flex().id(self.id), &focus, move |window, cx| {
-            if let Some(open) = activate.as_ref() {
-                open(window, cx);
-            }
-        })
-        .relative()
-        .gap_2()
-        .items_center()
-        // Material's search bar: a full pill on surface-container-high, with no outline.
-        .map(|trigger| match skin::material() {
-            true => trigger.rounded_full().bg(style::white(M3_SEARCH_FILL, cx)),
-            false => trigger
-                .rounded(style::radius_lg())
-                .border_1()
-                .border_color(style::white(edge, cx))
-                .bg(style::white(style::RAISED, cx)),
-        })
-        .cursor_pointer()
-        .hover(|trigger| trigger.bg(style::white(style::HOVER, cx)))
-        .text_color(style::white(ink, cx))
-        .map(|trigger| match field {
-            // Squeezed, the field gives up its label and keycap down to the glyph instead of spilling over its neighbours.
-            true => trigger
-                .w_full()
-                .min_w_0()
-                .max_w(FIELD_MAX)
-                .overflow_hidden()
-                .h(style::chrome().search_height)
-                .px_2()
-                .text_sm(),
-            false => trigger.flex_shrink_0().h_8().px_3().text_xs(),
-        })
-        .on_click(move |_, window, cx| {
-            if let Some(open) = open.as_ref() {
-                open(window, cx);
-            }
-        })
-        .child(
-            icons::icon(icons::SEARCH)
-                .with_size(match field {
-                    true => px(14.),
-                    false => style::text_11(),
-                })
-                .flex_shrink_0(),
-        )
-        .child(
-            div()
-                .when(field, |label| label.flex_1())
-                .min_w_0()
-                .truncate()
-                .child(self.label),
-        )
-        .children(self.shortcut.map(|keys| {
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .child(crate::keycap::Keycap::stroke(&keys))
-        }))
-        .when(focused, |trigger| {
-            trigger.child(focus::ring(style::radius_lg(), cx))
-        })
+        focus::tab_stop(h_flex().id(self.id), &focus)
+            .relative()
+            .gap_2()
+            .items_center()
+            // Material's search bar: a full pill on surface-container-high, with no outline.
+            .map(|trigger| match skin::material() {
+                true => trigger.rounded_full().bg(style::white(M3_SEARCH_FILL, cx)),
+                false => trigger
+                    .rounded(style::radius_lg())
+                    .border_1()
+                    .border_color(style::white(edge, cx))
+                    .bg(style::white(style::RAISED, cx)),
+            })
+            .cursor_pointer()
+            .hover(|trigger| trigger.bg(style::white(style::HOVER, cx)))
+            .text_color(style::white(ink, cx))
+            .map(|trigger| match field {
+                // Squeezed, the field gives up its label and keycap down to the glyph instead of spilling over its neighbours.
+                true => trigger
+                    .w_full()
+                    .min_w_0()
+                    .max_w(FIELD_MAX)
+                    .overflow_hidden()
+                    .h(style::chrome().search_height)
+                    .px_2()
+                    .text_sm(),
+                false => trigger.flex_shrink_0().h_8().px_3().text_xs(),
+            })
+            .on_click(move |_, window, cx| {
+                if let Some(open) = open.as_ref() {
+                    open(window, cx);
+                }
+            })
+            .child(
+                icons::icon(icons::SEARCH)
+                    .with_size(match field {
+                        true => px(14.),
+                        false => style::text_11(),
+                    })
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .when(field, |label| label.flex_1())
+                    .min_w_0()
+                    .truncate()
+                    .child(self.label),
+            )
+            .children(self.shortcut.map(|keys| {
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(crate::keycap::Keycap::stroke(&keys))
+            }))
+            .when(focused, |trigger| {
+                trigger.child(focus::ring(style::radius_lg(), cx))
+            })
     }
 }

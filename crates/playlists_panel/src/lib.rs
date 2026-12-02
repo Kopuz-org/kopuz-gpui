@@ -6,10 +6,12 @@ mod settings;
 use components::focus::{Axis, Roving, Step};
 use components::format::{t, t_with};
 use components::{
-    DockPanel, DockSize, Edge, EmptyState, NavListRow, ReorderDropZones, TrackDrag, icons, style,
+    DockPanel, DockSize, Edge, EmptyState, Menu, MenuButton, MoveRowDown, MoveRowUp, NavListRow,
+    ReorderDropZones, TrackDrag, icons, menu_item, style,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -17,6 +19,7 @@ use gpui_kit::{
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use api::ArtworkRef;
 use store::layout::{Pin, PinKind};
@@ -43,12 +46,34 @@ fn settle(current: Pixels, dragged: Pixels) -> Pixels {
         false => dragged,
     }
 }
-/// A window narrower than this opens with the panel closed.
-pub const NARROW_WINDOW: Pixels = px(1100.);
 
 /// Open the panel, or close it if it is already open; what `ctrl-b` does.
 pub fn toggle(cx: &mut App) {
     LayoutModel::edit(cx, |layout| layout.panel.shown = !layout.panel.shown);
+}
+
+/// The header's overflow: put the sidebar back in the daemon's order, with an undo.
+fn reset_order_menu() -> Menu {
+    Rc::new(
+        |popup: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+            popup.item(
+                menu_item(t("panel_reset_order"), Some(icons::HISTORY))
+                    .on_click(|_, _, cx| {
+                        let previous = store::layout(cx).panel.pinned.clone();
+                        LayoutModel::edit(cx, |layout| layout.panel.pinned.clear());
+                        store::Notices::undo(
+                            t("panel_order_reset"),
+                            move |cx| {
+                                let restore = previous.clone();
+                                LayoutModel::edit(cx, move |layout| layout.panel.pinned = restore);
+                            },
+                            cx,
+                        );
+                    })
+                    .build(cx),
+            )
+        },
+    )
 }
 
 /// One row being dragged to a new place in the list.
@@ -114,9 +139,6 @@ pub struct PlaylistsPanel {
     rows: Vec<Row>,
     width: Pixels,
     roving: Roving,
-    // The window was too narrow to spare a column at launch; asking for the panel clears it.
-    suppressed: bool,
-    shown: bool,
     merged: bool,
     pins: Vec<Pin>,
     /// How many pinned rows lead the keyboard walk, before the playlists.
@@ -128,7 +150,7 @@ pub struct PlaylistsPanel {
 }
 
 impl PlaylistsPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         let playlists = PlaylistsModel::global(cx);
         let layout = LayoutModel::global(cx);
         let subscriptions = vec![
@@ -138,25 +160,15 @@ impl PlaylistsPanel {
                 cx.notify();
             }),
             cx.observe(&layout, |this: &mut Self, _, cx| {
-                let shown = store::layout(cx).panel.shown;
-                // Asking for the panel, either way, is what lifts a launch-time suppression.
-                if shown != this.shown {
-                    this.shown = shown;
-                    this.suppressed = false;
-                }
                 this.reread(cx);
                 this.fetch_art(cx);
                 cx.notify();
             }),
         ];
-        // A window too narrow to spare a column opens without one, without forgetting the setting.
-        let shown = store::layout(cx).panel.shown;
         let mut this = Self {
             rows: Vec::new(),
             width: px(store::layout(cx).panel.width),
             roving: Roving::new(Axis::Column, cx),
-            suppressed: shown && window.viewport_size().width < NARROW_WINDOW,
-            shown,
             merged: false,
             pins: Vec::new(),
             pinned_rows: 0,
@@ -188,7 +200,7 @@ impl PlaylistsPanel {
 
     /// Whether the shell should give the panel a slot at all.
     pub fn is_open(&self, cx: &App) -> bool {
-        store::layout(cx).panel.shown && !self.suppressed
+        store::layout(cx).panel.shown
     }
 
     fn reread(&mut self, cx: &App) {
@@ -202,10 +214,21 @@ impl PlaylistsPanel {
                 folder: true,
             })
             .collect();
-        catalog.extend(model.playlists().iter().map(|playlist| Entry {
-            id: playlist.id.clone(),
-            folder: false,
-        }));
+        let filed: HashSet<&String> = model
+            .folders()
+            .iter()
+            .flat_map(|folder| folder.playlist_ids.iter())
+            .collect();
+        catalog.extend(
+            model
+                .playlists()
+                .iter()
+                .filter(|playlist| !filed.contains(&playlist.id))
+                .map(|playlist| Entry {
+                    id: playlist.id.clone(),
+                    folder: false,
+                }),
+        );
         self.rows = order::arrange(catalog, &pinned)
             .into_iter()
             .filter_map(|entry| match entry.folder {
@@ -382,7 +405,53 @@ impl PlaylistsPanel {
         }
     }
 
+    /// Alt+arrow: move the cursor row one place within its section, keeping the cursor on it.
+    fn move_row(&mut self, step: isize, cx: &mut Context<Self>) {
+        let at = self.roving.cursor();
+        let Some(to) = at
+            .checked_add_signed(step)
+            .filter(|to| *to < self.roving.len())
+        else {
+            return;
+        };
+        let slot = match step < 0 {
+            true => at.saturating_sub(1),
+            false => at + 2,
+        };
+        match at.checked_sub(self.pinned_rows) {
+            None => {
+                if to >= self.pinned_rows {
+                    return;
+                }
+                let Some(pin) = self.pins.get(at) else { return };
+                let (kind, id) = (pin.kind, pin.id.clone());
+                LayoutModel::edit(cx, move |layout| layout.panel.move_pin(kind, &id, slot));
+            }
+            Some(row) => {
+                let Some(held) = self.rows.get(row).map(|held| held.id.to_string()) else {
+                    return;
+                };
+                if to < self.pinned_rows {
+                    return;
+                }
+                let row_slot = match step < 0 {
+                    true => row.saturating_sub(1),
+                    false => row + 2,
+                };
+                self.pin(&held, row_slot, cx);
+                self.scroll
+                    .scroll_to_item(to - self.pinned_rows, gpui_kit::ScrollStrategy::Nearest);
+            }
+        }
+        self.roving.set_cursor(to);
+        cx.notify();
+    }
+
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.alt {
+            cx.propagate();
+            return;
+        }
         match self.roving.walk(event) {
             Step::Moved(at) => {
                 if let Some(row) = at.checked_sub(self.pinned_rows) {
@@ -459,7 +528,12 @@ impl PlaylistsPanel {
             })
             .drop_zones(zones);
         // A track dropped on a playlist joins it; a folder holds playlists, so it takes none.
-        match row.folder {
+        let writable = store::SourcesModel::global(cx)
+            .read(cx)
+            .capabilities()
+            .playlists
+            != api::PlaylistCapability::None;
+        match row.folder || !writable {
             true => item,
             false => item.accept::<TrackDrag>(move |drag, _, cx| {
                 let (keys, id) = (drag.keys.to_vec(), id.clone());
@@ -471,11 +545,18 @@ impl PlaylistsPanel {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let reorderable = !store::layout(cx).panel.pinned.is_empty();
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
             .text_xs()
             .font_semibold()
             .text_color(style::white(style::TEXT_SECONDARY, cx))
             .child(t("playlists"))
+            .when(reorderable, |header| {
+                header.child(MenuButton::new("panel-menu", reset_order_menu()))
+            })
     }
 
     /// The bordering edge drags the panel up to 420 px, or down to the rail.
@@ -533,6 +614,8 @@ impl Render for PlaylistsPanel {
                 .border_t_1()
                 .border_color(style::white(style::BORDER_SOFT, cx))
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
+                .on_action(cx.listener(|this, _: &MoveRowUp, _, cx| this.move_row(-1, cx)))
+                .on_action(cx.listener(|this, _: &MoveRowDown, _, cx| this.move_row(1, cx)))
                 .children(pinned)
                 .when(store::layout(cx).panel.show_playlists, |panel| {
                     panel
@@ -553,6 +636,8 @@ impl Render for PlaylistsPanel {
             .h_full()
             .w_full()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
+            .on_action(cx.listener(|this, _: &MoveRowUp, _, cx| this.move_row(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveRowDown, _, cx| this.move_row(1, cx)))
             .child(
                 DockPanel::new("playlists-panel", edge)
                     .size(DockSize::Compact)

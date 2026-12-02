@@ -8,6 +8,7 @@ use api::{
 };
 use components::album_collection::available_fields;
 use components::format::{t, t_with, total_duration};
+use components::track_list::beside;
 use components::track_sort::{Column, next_sort, sort_tracks};
 use components::{
     AlbumCollection, DetailActions, DetailHeader, EmptyState, GridMode, HeaderLayout, Loading,
@@ -33,6 +34,8 @@ use crate::controls::{self, ViewModeKey};
 mod about;
 /// The photo on a phone, where the header stacks into a column above the listing.
 const PHONE_COVER: Pixels = px(128.);
+/// A window shorter than this gives the hero less room, as the header itself does at `CRAMPED_HEIGHT`.
+const SHORT: Pixels = px(760.);
 
 /// One artist from the library: tracks and albums.
 pub struct ArtistDetail {
@@ -63,6 +66,8 @@ pub struct ArtistDetail {
     _similar: Option<Task<()>>,
     /// A phone's header folds into a slim bar once the rows scroll, so it stops covering them.
     collapsed: bool,
+    /// Whether the track list is narrow enough to draw two-line rows, which have no column header.
+    stacked: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -130,9 +135,14 @@ impl ArtistDetail {
             PlayerModel::observe_now_playing(cx),
             cx.subscribe(&list, Self::on_list_event),
             cx.observe(&list, |this, list, cx| {
-                let collapsed = components::phone::collapsed(list.read(cx).scrolled());
-                if collapsed != this.collapsed {
+                let list = list.read(cx);
+                let (collapsed, stacked) = (
+                    components::phone::folds(this.collapsed, list.scrolled()),
+                    list.stacked(),
+                );
+                if (collapsed, stacked) != (this.collapsed, this.stacked) {
                     this.collapsed = collapsed;
+                    this.stacked = stacked;
                     cx.notify();
                 }
             }),
@@ -142,6 +152,12 @@ impl ArtistDetail {
         });
         // Its panels load after the page and come and go with their plugins.
         cx.observe(&plugin_panels, |_, _, cx| cx.notify()).detach();
+        let mut collection = AlbumCollection::new("artist-albums-scroll");
+        collection.set_dated(true);
+        collection.set_on_play(|album, _, cx| {
+            let id = album.id.clone();
+            actions::play_context(api::QueueContext::Album { id }, None, cx)
+        });
         Self {
             plugin_panels,
             key,
@@ -159,11 +175,12 @@ impl ArtistDetail {
             asked,
             albums: Rc::from([]),
             album_fields: Vec::new(),
-            collection: AlbumCollection::new("artist-albums-scroll"),
+            collection,
             similar: None,
             asked_similar: None,
             _similar: None,
             collapsed: false,
+            stacked: false,
             _subscriptions: subscriptions,
         }
     }
@@ -185,20 +202,25 @@ impl ArtistDetail {
     }
 
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
-        let options = TrackListOptions {
-            show_index: true,
-            show_cover: true,
-            show_album: true,
-            track_numbers: false,
-            selectable: true,
-            ..TrackListOptions::default()
-        };
         let row_actions = TrackActions {
             remove_from_playlist: false,
             delete: capabilities(cx).delete_from_disk,
             reorder: false,
         };
-        let rows = self.rows(cx);
+        let rows: Vec<TrackInfo> = self
+            .rows(cx)
+            .into_iter()
+            .map(|row| beside(row, &self.key))
+            .collect();
+        let options = TrackListOptions {
+            show_index: true,
+            show_cover: true,
+            show_album: true,
+            show_artist: rows.iter().any(|row| !row.artist.is_empty()),
+            track_numbers: false,
+            selectable: true,
+            ..TrackListOptions::default()
+        };
         self.keys = rows.iter().map(|row| row.key.clone()).collect();
         self.total_ms = api::total_duration_secs(&rows).map(|secs| secs * 1000);
         self.refresh_offline(cx);
@@ -341,7 +363,6 @@ impl Render for ArtistDetail {
         // About gets its own view: above the tracks it left the list a sliver.
         let about = self.about(cx);
         let has_about = about.is_some();
-        let page = cx.entity().downgrade();
         let failed = {
             let detail = self.detail.read(cx);
             detail
@@ -351,50 +372,76 @@ impl Render for ArtistDetail {
                 .flatten()
         };
         let body = if let Some(error) = failed {
-            let message = match error.code {
-                api::ErrorCode::NotFound => t("artist_not_found"),
-                _ => t_with(
-                    "artist_load_failed",
-                    &[("error", store::human(&error).to_string().into())],
-                ),
-            };
-            EmptyState::new(message).icon(icons::MIC).into_any_element()
+            match error.code {
+                api::ErrorCode::NotFound => EmptyState::new(t("artist_not_found"))
+                    .icon(icons::MIC)
+                    .into_any_element(),
+                _ => EmptyState::failed(
+                    t_with(
+                        "artist_load_failed",
+                        &[("error", store::human(&error).to_string().into())],
+                    ),
+                    cx.listener(|this, _, _, cx| {
+                        this.detail.update(cx, |query, cx| query.refresh(cx));
+                    }),
+                )
+                .into_any_element(),
+            }
         } else if let Some(about) = about.filter(|_| self.showing_about) {
             self.about_view(about, cx)
         } else if albums_view {
-            self.albums_view(window, cx)
+            self.albums_view(has_about, window, cx)
         } else {
-            self.tracks_view(cx)
+            self.tracks_view(has_about, window, cx)
         };
         components::page()
             .gap_6()
             .when(::theme::mobile::is_compact(cx), |page| {
                 page.px_4().pt_4().gap_3()
             })
-            .child(h_flex().w_full().justify_end().items_center().child(
-                controls::view_order_toggle(
-                    albums_view,
-                    has_about.then_some(self.showing_about),
-                    move |showing, cx| {
-                        page.update(cx, |page, cx| {
-                            page.showing_about = showing;
-                            cx.notify();
-                        })
-                        .ok();
-                    },
-                ),
-            ))
             .child(body)
     }
 }
 
 impl ArtistDetail {
+    /// Tracks, Albums and About under the hero, with whatever else the view has on the right.
+    fn toolbar(
+        &self,
+        has_about: bool,
+        trailing: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let albums_view = controls::albums_first(cx);
+        let page = cx.entity().downgrade();
+        h_flex()
+            .w_full()
+            .flex_none()
+            .justify_between()
+            .items_center()
+            .gap_2()
+            .child(controls::view_order_toggle(
+                albums_view,
+                has_about.then_some(self.showing_about),
+                move |showing, cx| {
+                    page.update(cx, |page, cx| {
+                        page.showing_about = showing;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            ))
+            .children(trailing)
+            .into_any_element()
+    }
+
     fn about_view(&mut self, about: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let toolbar = self.toolbar(true, None, cx);
         v_flex()
             .flex_1()
             .min_h_0()
             .gap_12()
             .child(self.hero(cx))
+            .child(toolbar)
             .child(
                 div()
                     .id("artist-about")
@@ -406,11 +453,18 @@ impl ArtistDetail {
             .into_any_element()
     }
 
-    fn tracks_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn tracks_view(
+        &mut self,
+        has_about: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let short = window.viewport_size().height < SHORT;
         let count = self.keys.len();
         let selecting = self.list.read(cx).is_selecting();
         let settled = self.tracks.read(cx).is_settled();
         let compact = ::theme::mobile::is_compact(cx);
+        let offline = SourcesModel::global(cx).read(cx).offline_reads();
         let failure = self.tracks.read(cx).error().map(store::human);
         let body = if let Some(reason) = failure.filter(|_| count == 0) {
             EmptyState::failed(
@@ -420,18 +474,24 @@ impl ArtistDetail {
                 }),
             )
             .detail(reason)
+            .flex()
             .into_any_element()
         } else if !settled && count == 0 {
-            Loading::new().into_any_element()
+            Loading::new().flex().into_any_element()
+        } else if count == 0 && offline {
+            EmptyState::offline().flex().into_any_element()
         } else if count == 0 {
             EmptyState::new(t("no_tracks_found"))
                 .icon(icons::MUSIC)
+                .flex()
                 .into_any_element()
         } else {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .when(!compact, |body| body.child(self.column_header(count, cx)))
+                .when(!compact && !self.stacked, |body| {
+                    body.child(self.column_header(count, cx))
+                })
                 .child(div().flex_1().min_h_0().child(self.list.clone()))
                 .into_any_element()
         };
@@ -439,9 +499,12 @@ impl ArtistDetail {
             .relative()
             .flex_1()
             .min_h_0()
-            .gap_12()
-            .when(compact, |view| view.gap_4())
-            .child(match compact && self.collapsed {
+            .map(|view| match (compact, short) {
+                (true, _) => view.gap_4(),
+                (false, true) => view.gap_6(),
+                (false, false) => view.gap_12(),
+            })
+            .child(match self.collapsed {
                 true => {
                     let keys = self.keys.clone();
                     let artwork = self.artwork(cx);
@@ -457,12 +520,33 @@ impl ArtistDetail {
                 false => self.hero(cx),
             })
             .children(self.plugin_section(cx))
-            .child(body)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_4()
+                    .child(self.toolbar(has_about, None, cx))
+                    .child(body),
+            )
             .when(selecting, |view| view.child(self.selection_bar(cx)))
             .into_any_element()
     }
 
     fn hero(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.detail.read(cx).is_settled() {
+            return components::detail_header_skeleton(
+                components::skin::arrangement().pages.hero,
+                true,
+                cx,
+            )
+            .into_any_element();
+        }
+        let tracks_settled = self.tracks.read(cx).is_settled();
+        let album_count = self
+            .detail
+            .read(cx)
+            .value()
+            .map(|detail| detail.info.album_count as usize);
         let capabilities = capabilities(cx);
         let artwork = self.artwork(cx);
         let artist = self.key.clone();
@@ -486,10 +570,15 @@ impl ArtistDetail {
                     store::pick_and_upload(ArtworkTarget::Artist(artist.clone()), cx)
                 })
             })
-            .meta(t_with(
-                "showcase_song_count",
-                &[("count", self.keys.len().into())],
-            ))
+            .when_some(album_count, |header, count| {
+                header.meta(t_with("album_count", &[("count", count.into())]))
+            })
+            .when(tracks_settled, |header| {
+                header.meta(t_with(
+                    "showcase_song_count",
+                    &[("count", self.keys.len().into())],
+                ))
+            })
             .when_some(self.total_ms, |header, total| {
                 header.meta(total_duration(total))
             })
@@ -574,11 +663,23 @@ impl ArtistDetail {
         bar.into_any_element()
     }
 
-    fn albums_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn albums_view(
+        &mut self,
+        has_about: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let short = window.viewport_size().height < SHORT;
         let mode = match controls::view_mode(ViewModeKey::ArtistAlbums, cx) {
             AlbumViewMode::Grid => GridMode::Tiles,
             AlbumViewMode::List => GridMode::Rows,
         };
+        let playing = PlayerModel::global(cx)
+            .read(cx)
+            .track()
+            .filter(|track| !track.album_id.is_empty())
+            .map(|track| SharedString::from(track.album_id.clone()));
+        self.collection.set_playing(playing);
         let settled = self.billed.read(cx).is_settled();
         let empty = self.albums.is_empty();
         let failure = self.billed.read(cx).error().map(store::human);
@@ -591,12 +692,14 @@ impl ArtistDetail {
                 }),
             )
             .detail(reason)
+            .flex()
             .into_any_element()
         } else if !settled && empty {
-            Loading::new().into_any_element()
+            Loading::new().flex().into_any_element()
         } else if empty {
             EmptyState::new(t("no_albums_found"))
                 .icon(icons::DISC)
+                .flex()
                 .into_any_element()
         } else {
             div()
@@ -609,11 +712,26 @@ impl ArtistDetail {
                 .into_any_element()
         };
 
+        let controls = h_flex()
+            .gap_2()
+            .items_center()
+            .child(controls::view_mode_toggle(ViewModeKey::ArtistAlbums, cx))
+            .child(controls::sort_control(
+                "artist-album-sort",
+                self.album_fields.clone(),
+                cx,
+            ))
+            .into_any_element();
+        let toolbar = self.toolbar(has_about, Some(controls), cx);
+
         v_flex()
             .flex_1()
             .min_h_0()
-            .gap_12()
-            .when(::theme::mobile::is_compact(cx), |view| view.gap_4())
+            .map(|view| match (::theme::mobile::is_compact(cx), short) {
+                (true, _) => view.gap_4(),
+                (false, true) => view.gap_6(),
+                (false, false) => view.gap_12(),
+            })
             .child(self.hero(cx))
             .children(self.plugin_section(cx))
             .child(
@@ -621,19 +739,7 @@ impl ArtistDetail {
                     .flex_1()
                     .min_h_0()
                     .gap_4()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .gap_2()
-                            .items_center()
-                            .child(controls::view_mode_toggle(ViewModeKey::ArtistAlbums, cx))
-                            .child(controls::sort_control(
-                                "artist-album-sort",
-                                self.album_fields.clone(),
-                                cx,
-                            )),
-                    )
+                    .child(toolbar)
                     .child(body),
             )
             .into_any_element()

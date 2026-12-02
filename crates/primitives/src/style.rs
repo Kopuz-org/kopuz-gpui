@@ -29,8 +29,8 @@ pub const TEXT_SUBTLE: f32 = 0.45;
 pub const TEXT_DIM: f32 = 0.30;
 /// `text-white/20`, a placeholder glyph.
 pub const TEXT_FAINT: f32 = 0.20;
-/// The `inset 0 0 0 9999px rgba(255,255,255,0.07)` a selected row is washed with.
-pub const SELECTED: f32 = 0.07;
+/// How much of the accent a selected row or tile is filled with.
+pub const SELECTION: f32 = 0.14;
 /// `color-mix(… indigo-500 12%, transparent)`: the now-playing row's tint.
 pub const PLAYING: f32 = 0.12;
 
@@ -49,14 +49,24 @@ pub fn accent(alpha: f32, cx: &App) -> Hsla {
     cx.theme().primary.opacity(alpha)
 }
 
-/// `text-slate-400`: the muted text every secondary line uses.
+/// The fill a selected row or tile wears: the resolved accent at [`SELECTION`].
+pub fn selected(cx: &App) -> Hsla {
+    accent(SELECTION, cx)
+}
+
+/// `text-slate-400`: the muted text every secondary line uses, clamped to AA like `slate_500`.
 pub fn slate_400(cx: &App) -> Hsla {
-    cx.theme().muted_foreground
+    theme::muted_text(cx)
 }
 
 /// `text-slate-500`: the solid mid-grey the artist and album columns use, clamped to AA.
 pub fn slate_500(cx: &App) -> Hsla {
     theme::dim_text(cx)
+}
+
+/// `text-white/N` for text a person must read: composited and clamped to AA, unlike `white`.
+pub fn ink(alpha: f32, cx: &App) -> Hsla {
+    theme::faded_text(alpha, cx)
 }
 
 /// `rounded` — 4px under Normal.

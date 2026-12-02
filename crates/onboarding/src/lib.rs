@@ -12,15 +12,17 @@ mod sync;
 mod ui;
 mod welcome;
 
+use std::time::Duration;
+
 use api::{JobKind, JobState, Page, ServiceInfo, SourceInfo, SourceState, Table, TrackFilter};
-use components::format::t;
+use components::format::{t, t_with};
 use components::{StepFrame, Stepper};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled,
-    Subscription, Window,
+    Subscription, Window, div,
 };
 use link::Link;
 use settings_sources::add_source::{AddSource, SourceAdded};
@@ -30,6 +32,9 @@ use store::{
 };
 
 use flow::Step;
+
+/// How long a saved source may keep connecting before the guide says it is slow.
+const CONNECT_SLOW: Duration = Duration::from_secs(20);
 
 /// The source this run added, and what to put back if Back takes it away again.
 #[derive(Debug, Clone)]
@@ -67,6 +72,13 @@ pub struct FirstRun {
     language_offered: bool,
     backdrop_offered: bool,
     focus_first: bool,
+    /// Holds focus for the step body, so a keyboard user lands in the new step.
+    body_focus: FocusHandle,
+    refocus: bool,
+    /// Bumped per connect attempt so an older timer cannot mark a newer one slow.
+    connect_generation: u64,
+    /// The saved source has been connecting longer than `CONNECT_SLOW`.
+    slow: bool,
     services: Entity<Query<Vec<ServiceInfo>>>,
     /// How many tracks the active source's library holds; a configured but empty folder is not music.
     tracks: Entity<Query<u32>>,
@@ -156,6 +168,10 @@ impl FirstRun {
             language_offered: false,
             backdrop_offered: false,
             focus_first: false,
+            body_focus: cx.focus_handle(),
+            refocus: false,
+            connect_generation: 0,
+            slow: false,
             services,
             tracks,
             add,
@@ -181,6 +197,9 @@ impl FirstRun {
         self.language_offered = false;
         self.backdrop_offered = false;
         self.focus_first = false;
+        self.refocus = false;
+        self.connect_generation += 1;
+        self.slow = false;
         self.add.update(cx, |add, cx| add.reset(window, cx));
         self.offer_language(cx);
         self.offer_backdrop(cx);
@@ -189,6 +208,8 @@ impl FirstRun {
 
     fn go(&mut self, step: Step, cx: &mut Context<Self>) {
         self.step = step;
+        // Pick moves focus to its first card instead.
+        self.refocus = step != Step::Pick;
         match step {
             Step::Pick => self.focus_first = true,
             Step::Connect => self.take_baseline(cx),
@@ -250,6 +271,8 @@ impl FirstRun {
             }
         });
         self.go(Step::Connect, cx);
+        // The form's first field takes focus itself; the deferred body focus would take it straight back.
+        self.refocus = false;
         self.add.update(cx, |form, cx| form.focus(window, cx));
     }
 
@@ -288,6 +311,7 @@ impl FirstRun {
         self.outcome = None;
         self.checked = None;
         self.probed = false;
+        self.watch_slow(cx);
         cx.notify();
         match active.as_deref() == Some(id.as_str()) {
             true => SourcesModel::global(cx).update(cx, |sources, cx| sources.refetch(cx)),
@@ -295,6 +319,24 @@ impl FirstRun {
                 SourcesModel::global(cx).update(cx, |sources, cx| sources.switch(id, window, cx))
             }
         }
+    }
+
+    /// Mark the connect slow if it is still going after `CONNECT_SLOW`.
+    fn watch_slow(&mut self, cx: &mut Context<Self>) {
+        self.connect_generation += 1;
+        self.slow = false;
+        let generation = self.connect_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONNECT_SLOW).await;
+            this.update(cx, |this, cx| {
+                if this.connect_generation == generation && this.step == Step::Connect {
+                    this.slow = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Connect ends only once the saved source is active, signed in and answering.
@@ -449,14 +491,18 @@ impl FirstRun {
 
     /// Back off the scan: the source goes, the one before it comes back, and the form is as it was.
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.added_source(cx).map(|source| source.name);
         let Some(added) = self.added.take() else {
             return;
         };
         self.outcome = None;
         self.checked = None;
         self.probed = false;
+        self.connect_generation += 1;
+        self.slow = false;
         let link = Link::global(cx).clone();
         let undone = added.clone();
+        let removed = added.filled.is_none();
         let call = link.call(move |api| async move {
             if let Some(previous) = undone.previous.clone() {
                 api.switch_source(previous).await?;
@@ -479,6 +525,9 @@ impl FirstRun {
                 if let Err(error) = &result {
                     tracing::warn!(%error, "could not take the guide's source away again");
                     store::Notices::failed(error, cx);
+                } else if removed && let Some(name) = name {
+                    let message = t_with("onboarding_source_removed", &[("name", name.into())]);
+                    Notices::info(message, cx);
                 }
                 SourcesModel::global(cx).update(cx, |sources, cx| sources.refetch(cx));
                 ConfigModel::global(cx).update(cx, |config, cx| config.reload(cx));
@@ -502,6 +551,7 @@ impl FirstRun {
 
     fn skip(&mut self, cx: &mut Context<Self>) {
         SetupModel::global(cx).update(cx, |setup, cx| setup.skip(cx));
+        Notices::info(t("onboarding_skip_hint"), cx);
     }
 
     /// The added source, as the daemon now reports it.
@@ -534,11 +584,20 @@ impl Render for FirstRun {
         };
         let subtitle = match step {
             Step::Welcome => t("onboarding_welcome_blurb"),
-            _ => t("first_run_subtitle"),
+            _ => "".into(),
         };
+        let title = match (step, step.index()) {
+            (Step::Welcome, _) => t("first_run_title"),
+            (_, Some(index)) => t(flow::RAIL[index]),
+            (_, None) => t("onboarding_ready_title"),
+        };
+        if std::mem::take(&mut self.refocus) {
+            let focus = self.body_focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
         let key = format!("{}-{}", step.key(), self.run);
         let added = self.added.is_some();
-        let mut frame = StepFrame::new(key, t("first_run_title"), subtitle)
+        let mut frame = StepFrame::new(key, title, subtitle)
             .when_some(step.index(), |frame, index| {
                 frame.stepper(Stepper::new(flow::RAIL.map(t)).current(index))
             })
@@ -567,7 +626,7 @@ impl Render for FirstRun {
             },
             Step::Connect if self.added.is_some() => frame.next(
                 t("retry_now"),
-                self.connection_blocked(cx).is_none(),
+                self.connection_blocked(cx).is_none() && !self.slow,
                 cx.listener(|this: &mut Self, _, _, cx| this.retry(cx)),
             ),
             Step::Connect => frame.next(
@@ -615,7 +674,7 @@ impl Render for FirstRun {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .bg(cx.theme().background)
-            .child(frame.child(body))
+            .child(frame.child(div().w_full().track_focus(&self.body_focus).child(body)))
     }
 }
 

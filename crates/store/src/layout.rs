@@ -1496,8 +1496,8 @@ mod tests {
     #[test]
     fn hiding_a_destination_drops_it_from_the_bar() {
         let mut nav = Nav::default();
-        nav.hidden.push("radio".into());
-        assert!(!nav.visible().contains(&"radio"));
+        nav.hidden.push("discover".into());
+        assert!(!nav.visible().contains(&"discover"));
         assert!(nav.visible().contains(&"home"));
     }
 
@@ -1516,6 +1516,50 @@ mod tests {
     #[test]
     fn the_bar_ships_holding_the_primary_destinations() {
         assert_eq!(Nav::default().visible(), PRIMARY);
+        assert_eq!(
+            PRIMARY,
+            ["home", "library", "discover", "radio", "favorites"]
+        );
+    }
+
+    #[test]
+    fn a_layout_without_a_stored_nav_opens_on_five_tabs() {
+        let layout = overlay(&Layout::default(), &Fields::new());
+        assert_eq!(layout.nav.visible(), PRIMARY);
+        assert_eq!(layout.nav.visible().len(), 5);
+    }
+
+    #[test]
+    fn a_stored_nav_keeps_the_tabs_it_was_saved_with() {
+        let saved = Nav {
+            hidden: vec!["radio".into(), "downloader".into(), "activity".into()],
+            ..Nav::default()
+        };
+        let stored = Fields::from([(
+            "nav".to_string(),
+            serde_json::to_string(&saved).expect("serialise"),
+        )]);
+        let layout = overlay(&Layout::default(), &stored);
+        assert_eq!(
+            layout.nav.visible(),
+            &["home", "library", "discover", "playlists", "favorites"]
+        );
+    }
+
+    #[test]
+    fn resetting_navigation_returns_to_five_tabs() {
+        let mut layout = Layout::default();
+        layout.nav.hidden = vec![
+            "radio".into(),
+            "favorites".into(),
+            "playlists".into(),
+            "downloader".into(),
+            "activity".into(),
+        ];
+        assert_eq!(layout.nav.visible().len(), 3);
+        Section::Nav.reset(&mut layout);
+        assert_eq!(layout.nav.visible(), PRIMARY);
+        assert_eq!(layout.nav.visible().len(), 5);
     }
 
     #[test]

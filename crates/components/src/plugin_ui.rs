@@ -25,15 +25,11 @@ pub fn run_action(action: PluginAction, target: ActionTarget, window: &mut Windo
     match action.ask.clone() {
         // On the next frame, so a palette or menu closing in this one does not take the prompt's focus back.
         Some(question) => window.defer(cx, move |window, cx| {
-            crate::dialogs::open_rename(
-                question,
-                "",
-                move |answer, cx| {
-                    store::plugin_actions::run(&action, target.clone(), Some(answer), cx)
-                },
-                window,
-                cx,
-            )
+            crate::dialogs::NamePrompt::ask(question, move |answer, cx| {
+                store::plugin_actions::run(&action, target.clone(), Some(answer), cx)
+            })
+            .required(crate::format::t("prompt_answer_required"))
+            .open(window, cx)
         }),
         None => store::plugin_actions::run(&action, target, None, cx),
     }

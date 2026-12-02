@@ -4,10 +4,11 @@ use std::collections::HashSet;
 
 use api::{CatalogDetailRequest, CatalogItem, CatalogItemKind, CatalogShelf, ShelfLayout};
 use components::format::t;
+use components::track_list::beside;
 use components::{
-    Arrows, Carousel, Cover, Menu, Picture, PlayState, SectionHeading, Spot, Tile, TileRow,
+    Arrows, Carousel, Cover, Menu, Picture, PlayState, SectionHeading, Slot, Spot, Tile, TileRow,
     TrackActions, TrackList, TrackListEvent, TrackListOptions, TrackSection, WithContextMenu as _,
-    heading_link, icons, menus, motion, style,
+    focus, heading_link, icons, menus, motion, style,
 };
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -32,6 +33,10 @@ const TRACK_GRID_ROWS: usize = 4;
 const MOOD_BUTTON: Pixels = px(208.);
 const HERO_COVER: Pixels = px(128.);
 const HERO_CARD: Pixels = px(320.);
+/// Narrower than this the top result stacks over its rows: `HERO_CARD`, `gap_6` and one `TRACK_COLUMN`.
+const HERO_STACKS_BELOW: Pixels = px(664.);
+/// The window width the old rule stacked at, used for the one frame before the page is measured.
+const HERO_UNMEASURED_BELOW: Pixels = px(900.);
 
 /// A shelf's paging asked for: the page wants the shelf at this index topped up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +71,8 @@ pub struct Shelves {
     offer_more: bool,
     // Search results: a song seeds a radio where the source asks for that, and "Show all" switches the filter.
     searching: bool,
+    // An artist's page bills its song rows without that artist, matched by credit key.
+    artist: Option<String>,
     topping_up: Option<usize>,
     playing: bool,
     // The player's track, so a song started from anywhere else moves the overlay here too.
@@ -89,6 +96,7 @@ impl Shelves {
             pending: None,
             offer_more: false,
             searching: false,
+            artist: None,
             topping_up: None,
             playing: player.read(cx).is_playing(),
             current: player.read(cx).track().map(|track| track.key.clone()),
@@ -121,6 +129,7 @@ impl Shelves {
     /// A history row the source let go of leaves its shelf at once.
     fn drop_removed(&mut self, marks: Entity<CatalogMarks>, cx: &mut Context<Self>) {
         let mut lists = Vec::new();
+        let artist = self.artist.as_deref();
         let marks = marks.read(cx);
         for view in &mut self.views {
             let before = view.shelf.items.len();
@@ -134,7 +143,7 @@ impl Shelves {
             if view.shelf.items.len() != before
                 && let Some(list) = view.list.clone()
             {
-                lists.push((list, songs(&view.shelf)));
+                lists.push((list, billed(&view.shelf, artist)));
             }
         }
         for (list, rows) in lists {
@@ -153,19 +162,41 @@ impl Shelves {
         self
     }
 
+    pub fn artist(mut self, key: String) -> Self {
+        self.artist = Some(key);
+        self
+    }
+
     pub fn set(&mut self, shelves: Vec<CatalogShelf>, cx: &mut Context<Self>) {
         self.views.retain(|view| view.row.is_some());
         self.topping_up = None;
         self.extend(shelves, cx);
     }
 
+    /// A shelf's id from what names it, with a counter only where two share a name.
+    fn fresh_key(&self, shelf: &CatalogShelf) -> SharedString {
+        let name = shelf
+            .more_ref
+            .as_deref()
+            .filter(|more| !more.is_empty())
+            .unwrap_or(&shelf.title);
+        let base = format!("shelf-{name}");
+        let mut key = base.clone();
+        let mut again = 1;
+        while self.views.iter().any(|view| view.key == key) {
+            again += 1;
+            key = format!("{base}-{again}");
+        }
+        SharedString::from(key)
+    }
+
     pub fn extend(&mut self, shelves: Vec<CatalogShelf>, cx: &mut Context<Self>) {
         for shelf in shelves {
             CatalogMarks::global(cx).update(cx, |marks, _| marks.note(&shelf.items));
-            let index = self.views.len();
             let list = self.list_for(&shelf, cx);
+            let key = self.fresh_key(&shelf);
             self.views.push(ShelfView {
-                key: SharedString::from(format!("shelf-{index}")),
+                key,
                 shelf,
                 scroll: ScrollHandle::new(),
                 list,
@@ -184,13 +215,14 @@ impl Shelves {
         cx: &mut Context<Self>,
     ) {
         CatalogMarks::global(cx).update(cx, |marks, _| marks.note(&items));
+        let artist = self.artist.clone();
         let Some(view) = self.page_view_mut(index) else {
             return;
         };
         view.shelf.items.extend(items);
         view.shelf.continuation = continuation;
         if let Some(list) = view.list.clone() {
-            let rows = songs(&view.shelf);
+            let rows = billed(&view.shelf, artist.as_deref());
             list.update(cx, |list, cx| list.set_rows(rows, cx));
         }
         cx.notify();
@@ -254,17 +286,11 @@ impl Shelves {
     }
 
     fn track_list(&mut self, shelf: &CatalogShelf, cx: &mut Context<Self>) -> Entity<TrackList> {
-        let rows = songs(shelf);
+        let rows = billed(shelf, self.artist.as_deref());
+        let options = list_options(&rows, self.artist.as_deref());
         let list = cx.new(|cx| {
             let mut list = TrackList::new(cx)
-                .with_options(TrackListOptions {
-                    show_index: true,
-                    show_cover: true,
-                    show_album: false,
-                    track_numbers: false,
-                    selectable: false,
-                    ..TrackListOptions::default()
-                })
+                .with_options(options)
                 .with_actions(TrackActions::default());
             list.set_rows(rows, cx);
             list
@@ -333,7 +359,7 @@ impl Shelves {
                     Ok(detail) => detail,
                     Err(error) => {
                         this.update(cx, |this, cx| {
-                            Notices::push(Notice::failure(&error, catalog_failure(&error)), cx);
+                            Notices::push(Notice::failure(&error, catalog_failure(&error, cx)), cx);
                             if !started {
                                 this.now_playing = None;
                             }
@@ -439,14 +465,14 @@ impl Shelves {
         cx.notify();
     }
 
-    fn section(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn section(&self, index: usize, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let view = &self.views[index];
         let body = match (&view.list, view.shelf.layout) {
             (Some(list), _) => return self.list_section(index, list.clone(), cx),
             (None, ShelfLayout::Carousel) => return self.carousel_section(index, cx),
             (None, ShelfLayout::TrackGrid) => return self.track_grid_section(index, cx),
             (None, ShelfLayout::Grid) => self.grid(index, cx),
-            (None, ShelfLayout::Hero) => self.hero(index, cx),
+            (None, ShelfLayout::Hero) => self.hero(index, narrow, cx),
             (None, ShelfLayout::List) => self.item_rows(index, &view.shelf.items, cx),
         };
         // A search's top result comes untitled, and an empty heading only leaves a gap over it.
@@ -539,10 +565,10 @@ impl Shelves {
             view.shelf.items.len(),
             TILE,
             // The carousel builds a tile once it is in view, after this render has handed the page back.
-            move |at, _, cx| {
+            move |at, slot, _, cx| {
                 page.update(cx, |this, cx| {
                     let view = &this.views[index];
-                    this.tile(&view.key, &view.shelf.items[at], cx)
+                    this.tile(&view.key, &view.shelf.items[at], Some(slot), cx)
                 })
             },
         )
@@ -588,7 +614,7 @@ impl Shelves {
             SharedString::from(view.shelf.title.clone()),
             columns,
             TRACK_COLUMN,
-            move |column, _, cx| {
+            move |column, _, _, cx| {
                 page.update(cx, |this, cx| {
                     let items = &this.views[index].shelf.items;
                     let from = column * TRACK_GRID_ROWS;
@@ -617,8 +643,8 @@ impl Shelves {
             .items
             .iter()
             .map(|item| match buttons {
-                true => page_button(&view.key, item, MOOD_BUTTON, cx),
-                false => self.tile(&view.key, item, cx),
+                true => page_button(&view.key, item, MOOD_BUTTON),
+                false => self.tile(&view.key, item, None, cx),
             })
             .collect();
         match buttons {
@@ -629,19 +655,19 @@ impl Shelves {
     }
 
     /// The top result large, the next few as rows beside it.
-    fn hero(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn hero(&self, index: usize, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let view = &self.views[index];
         let Some(first) = view.shelf.items.first() else {
             return div().into_any_element();
         };
         let rest = &view.shelf.items[1..];
-        let compact = ::theme::mobile::is_compact(cx);
+        let compact = narrow || ::theme::mobile::is_compact(cx);
         h_flex()
             .w_full()
             .items_start()
             .gap_6()
             .when(compact, |row| row.flex_col().items_stretch().gap_4())
-            .child(self.hero_card(&view.key, first, cx))
+            .child(self.hero_card(&view.key, first, compact, cx))
             .when(!rest.is_empty(), |row| {
                 row.child(
                     div()
@@ -657,6 +683,7 @@ impl Shelves {
         &self,
         shelf: &SharedString,
         item: &CatalogItem,
+        stacked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = SharedString::from(format!("{shelf}-hero-{}", item.id));
@@ -690,6 +717,7 @@ impl Shelves {
             artwork: item.artwork.clone(),
             round,
             playing,
+            stacked,
             spot: picture.as_ref().map(Picture::spot),
         }
         .render(click, menus::pictured(menu.map(menus::menu_for), picture))
@@ -737,12 +765,22 @@ impl Shelves {
         }
     }
 
-    fn tile(&self, shelf: &SharedString, item: &CatalogItem, cx: &mut Context<Self>) -> AnyElement {
+    fn tile(
+        &self,
+        shelf: &SharedString,
+        item: &CatalogItem,
+        slot: Option<Slot>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let tile = Tile::new(element_id(shelf, &item.id), item.title.clone())
             .subtitle(item.subtitle.clone().unwrap_or_default())
             .artwork(item.artwork.as_ref())
             .explicit(item.explicit)
             .size(TILE);
+        let tile = match slot {
+            Some(slot) => tile.slot(slot),
+            None => tile,
+        };
         match item.kind {
             CatalogItemKind::Track | CatalogItemKind::Video | CatalogItemKind::Episode => {
                 self.song_tile(tile, item, cx)
@@ -761,7 +799,7 @@ impl Shelves {
                 .into_any_element(),
             // A mood with no picture is a coloured button, as the source draws it.
             CatalogItemKind::Mood | CatalogItemKind::Page if item.artwork.is_none() => {
-                page_button(shelf, item, TILE, cx)
+                page_button(shelf, item, TILE)
             }
             CatalogItemKind::Mood | CatalogItemKind::Page => tile
                 .placeholder(icons::COMPASS)
@@ -836,6 +874,13 @@ impl Shelves {
 impl Render for Shelves {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = components::phone::is_touch(cx);
+        let room =
+            components::measure::width(("discover-shelves-width", cx.entity_id()), window, cx);
+        let narrow = room.below_or(
+            HERO_STACKS_BELOW,
+            window.viewport_size().width < HERO_UNMEASURED_BELOW,
+            cx,
+        );
         let windowed = self.windowed.clone();
         let mut sections = Vec::with_capacity(self.views.len());
         for index in 0..self.views.len() {
@@ -844,14 +889,18 @@ impl Render for Shelves {
             }
             sections.push(match touch {
                 true => {
-                    windowed.section(SharedString::from(format!("shelf-{index}")), window, || {
-                        self.section(index, cx)
-                    })
+                    let key = self.views[index].key.clone();
+                    windowed.section(key, window, || self.section(index, narrow, cx))
                 }
-                false => self.section(index, cx),
+                false => self.section(index, narrow, cx),
             });
         }
-        v_flex().w_full().gap_12().children(sections)
+        v_flex()
+            .relative()
+            .w_full()
+            .gap_12()
+            .children(sections)
+            .child(room.probe())
     }
 }
 
@@ -862,6 +911,29 @@ fn songs(shelf: &CatalogShelf) -> Vec<api::TrackInfo> {
         .iter()
         .filter_map(|item| item.track.clone())
         .collect()
+}
+
+/// A shelf's songs, billed without the page artist when this is an artist's page.
+fn billed(shelf: &CatalogShelf, artist: Option<&str>) -> Vec<api::TrackInfo> {
+    let rows = songs(shelf);
+    match artist {
+        Some(key) => rows.into_iter().map(|row| beside(row, key)).collect(),
+        None => rows,
+    }
+}
+
+/// The columns a shelf's list draws: an artist's page shows only what its rows carry.
+fn list_options(rows: &[api::TrackInfo], artist: Option<&str>) -> TrackListOptions {
+    let own = artist.is_some();
+    TrackListOptions {
+        show_index: true,
+        show_cover: true,
+        show_album: own && rows.iter().any(|row| !row.album.is_empty()),
+        show_artist: !own || rows.iter().any(|row| !row.artist.is_empty()),
+        track_numbers: false,
+        selectable: false,
+        ..TrackListOptions::default()
+    }
 }
 
 /// An episode never seeds a radio, and neither does a source that runs none.
@@ -939,58 +1011,31 @@ fn accent(item: &CatalogItem) -> Option<Hsla> {
 }
 
 /// A mood or page with no picture: its name on a raised button, edged in the source's colour.
-fn page_button(
-    shelf: &SharedString,
-    item: &CatalogItem,
-    width: Pixels,
-    cx: &mut App,
-) -> AnyElement {
+fn page_button(shelf: &SharedString, item: &CatalogItem, width: Pixels) -> AnyElement {
     let key = element_id(shelf, &item.id);
     let route = Route::CatalogPage {
         id: item.id.clone().into(),
     };
-    PageButton {
+    PageButtonBody {
         key,
         title: item.title.clone().into(),
         edge: accent(item),
         width,
+        route,
     }
-    .render(route, cx)
-}
-
-struct PageButton {
-    key: SharedString,
-    title: SharedString,
-    edge: Option<Hsla>,
-    width: Pixels,
+    .into_any_element()
 }
 
 const HOVER: u64 = 1;
 const WASH: u64 = 2;
 
-impl PageButton {
-    fn render(self, route: Route, cx: &mut App) -> AnyElement {
-        let key = self.key;
-        let edge = self.edge.unwrap_or(style::white(style::BORDER, cx));
-        div()
-            .id(key.clone())
-            .child(PageButtonBody {
-                key,
-                title: self.title,
-                edge,
-                width: self.width,
-            })
-            .on_click(move |_, _, cx| Navigator::navigate(route.clone(), cx))
-            .into_any_element()
-    }
-}
-
 #[derive(IntoElement)]
 struct PageButtonBody {
     key: SharedString,
     title: SharedString,
-    edge: Hsla,
+    edge: Option<Hsla>,
     width: Pixels,
+    route: Route,
 }
 
 impl gpui_kit::RenderOnce for PageButtonBody {
@@ -1002,26 +1047,38 @@ impl gpui_kit::RenderOnce for PageButtonBody {
             window,
             cx,
         );
-        div()
-            .id(motion::channel(&self.key, 0))
-            .w(self.width)
-            .h_12()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .px_4()
-            .rounded(style::radius_lg())
-            .border_l_4()
-            .border_color(self.edge)
-            .bg(wash)
-            .cursor_pointer()
-            .on_hover(motion::track(pointer))
+        let edge = self.edge.unwrap_or(style::white(style::BORDER, cx));
+        let handle = focus::handle(format!("{}-focus", self.key), window, cx);
+        let ringed = focus::visible(handle.is_focused(window), cx);
+        let pressed = self.route;
+        focus::tab_stop(div().id(self.key.clone()), &handle)
+            .on_click(move |_, _, cx| Navigator::navigate(pressed.clone(), cx))
             .child(
                 div()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title),
+                    .id(motion::channel(&self.key, 0))
+                    .relative()
+                    .w(self.width)
+                    .h_12()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .px_4()
+                    .rounded(style::radius_lg())
+                    .border_l_4()
+                    .border_color(edge)
+                    .bg(wash)
+                    .cursor_pointer()
+                    .on_hover(motion::track(pointer))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.title),
+                    )
+                    .when(ringed, |button| {
+                        button.child(focus::ring(style::radius_lg(), cx))
+                    }),
             )
     }
 }
@@ -1034,8 +1091,12 @@ struct HeroCard {
     artwork: Option<api::ArtworkRef>,
     round: bool,
     playing: bool,
+    // Stacked over its rows, the card spans the width instead of standing beside them.
+    stacked: bool,
     spot: Option<Spot>,
 }
+
+type Press = std::rc::Rc<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut App)>;
 
 impl HeroCard {
     fn render(
@@ -1043,21 +1104,28 @@ impl HeroCard {
         click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
         menu: Option<Menu>,
     ) -> AnyElement {
+        let press: Press = std::rc::Rc::new(click);
+        let shared = press.clone();
         div()
             .id(self.key.clone())
             .flex_shrink_0()
-            .on_click(click)
-            .child(HeroBody(self))
+            .on_click(move |event, window, cx| shared(event, window, cx))
+            .child(HeroBody { card: self, press })
             .with_context_menu(menu)
     }
 }
 
 #[derive(IntoElement)]
-struct HeroBody(HeroCard);
+struct HeroBody {
+    card: HeroCard,
+    press: Press,
+}
 
 impl gpui_kit::RenderOnce for HeroBody {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let card = self.0;
+        let Self { card, press } = self;
+        let handle = focus::handle(format!("{}-focus", card.key), window, cx);
+        let ringed = focus::visible(handle.is_focused(window), cx);
         let (hovered, pointer) = motion::hovered(motion::channel(&card.key, HOVER), window, cx);
         let wash = motion::color(
             motion::channel(&card.key, WASH),
@@ -1069,10 +1137,14 @@ impl gpui_kit::RenderOnce for HeroBody {
             true => HERO_COVER / 2.,
             false => style::to_px(style::radius_lg(), window),
         };
-        v_flex()
-            .id(motion::channel(&card.key, 0))
+        let stacked = card.stacked || ::theme::mobile::is_compact(cx);
+        let open = move |window: &mut Window, cx: &mut App| {
+            press(&gpui_kit::ClickEvent::default(), window, cx)
+        };
+        focus::stop(v_flex().id(motion::channel(&card.key, 0)), &handle, open)
+            .relative()
             .w(HERO_CARD)
-            .when(::theme::mobile::is_compact(cx), |body| body.w_full())
+            .when(stacked, |body| body.w_full())
             .gap_4()
             .p_5()
             .rounded(style::radius_xl())
@@ -1091,15 +1163,34 @@ impl gpui_kit::RenderOnce for HeroBody {
                     .min_w_0()
                     .gap_1()
                     .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::BOLD)
-                            .line_clamp(2)
-                            .text_color(match card.playing {
-                                true => gpui_kit::component::ActiveTheme::theme(cx).primary,
-                                false => gpui_kit::component::ActiveTheme::theme(cx).foreground,
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .when(card.playing, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .pt_1()
+                                        .text_color(
+                                            gpui_kit::component::ActiveTheme::theme(cx).primary,
+                                        )
+                                        .child(icons::icon(icons::VOLUME).size(px(20.))),
+                                )
                             })
-                            .child(card.title),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .line_clamp(2)
+                                    .text_color(match card.playing {
+                                        true => gpui_kit::component::ActiveTheme::theme(cx).primary,
+                                        false => {
+                                            gpui_kit::component::ActiveTheme::theme(cx).foreground
+                                        }
+                                    })
+                                    .child(card.title),
+                            ),
                     )
                     .when_some(card.subtitle, |lines, subtitle| {
                         lines.child(
@@ -1111,6 +1202,9 @@ impl gpui_kit::RenderOnce for HeroBody {
                         )
                     }),
             )
+            .when(ringed, |body| {
+                body.child(focus::ring(style::radius_xl(), cx))
+            })
     }
 }
 

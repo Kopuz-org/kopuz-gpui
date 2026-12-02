@@ -4,11 +4,11 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, div, rems,
 };
 
 use crate::format::t;
-use crate::{Badge, SourceMark, motion, style};
+use crate::{Badge, SourceMark, measure, motion, phone, style};
 
 /// `bg-white/8` over `bg-white/5`, the card a source's own row lifts to under the pointer.
 const HOVER: f32 = 0.08;
@@ -93,14 +93,15 @@ impl RenderOnce for SourceCard {
             window,
             cx,
         );
-        let hint = |text: SharedString| {
-            div()
-                .text_xs()
-                .text_color(style::white(0.60, cx))
-                .child(text)
-        };
+        let threshold = style::to_px(rems(28.), window);
+        let room = measure::width(motion::id("source-row-width", &self.id), window, cx);
+        let stack = phone::is_compact(cx)
+            || room.below_or(threshold, window.viewport_size().width < threshold, cx);
+        let hint_color = style::ink(style::TEXT_SECONDARY, cx);
+        let hint = |text: SharedString| div().text_xs().text_color(hint_color).child(text);
         v_flex()
             .id(motion::id("source-row", &self.id))
+            .relative()
             .w_full()
             .gap_2()
             .p_3()
@@ -113,6 +114,7 @@ impl RenderOnce for SourceCard {
                     .gap_3()
                     .items_start()
                     .justify_between()
+                    .when(stack, |header| header.flex_col().items_stretch())
                     .child(
                         h_flex()
                             .flex_1()
@@ -146,8 +148,16 @@ impl RenderOnce for SourceCard {
                                     .children(self.status.map(|status| div().mt_1().child(status))),
                             ),
                     )
-                    .child(h_flex().gap_2().items_center().children(self.actions)),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .when(stack, |row| row.justify_end())
+                            .children(self.actions),
+                    ),
             )
             .children(self.body)
+            .child(room.probe())
     }
 }

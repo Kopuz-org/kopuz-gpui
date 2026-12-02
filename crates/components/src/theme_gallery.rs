@@ -5,14 +5,14 @@ use std::rc::Rc;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px, relative,
-    rems,
+    App, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    Toggled, Window, div, px, relative, rems,
 };
 
 use crate::color_field::parse_color;
 use crate::settings::Lockable;
-use crate::{icons, style};
+use crate::{Axis, Roving, Step, focus, icons, style};
 
 /// How many examples a row holds unless the caller says otherwise.
 const COLUMNS: u16 = 4;
@@ -144,23 +144,86 @@ fn example(colors: &theme::Colors, cx: &App) -> impl IntoElement {
 }
 
 impl RenderOnce for ThemeGallery {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (locked, write) = (self.locked, self.write);
-        div()
-            .id(self.id)
+        let columns = self.columns as usize;
+        let rv = focus::roving(
+            format!("{:?}-roving", self.id),
+            Axis::Grid(columns),
+            window,
+            cx,
+        );
+        let count = self.options.len();
+        let held = rv.read(cx).is_focused(window);
+        let picked = self
+            .options
+            .iter()
+            .position(|option| option.id == self.current);
+        rv.update(cx, |rv, _| {
+            rv.set_len(count);
+            rv.set_axis(Axis::Grid(columns));
+            if !held {
+                rv.set_cursor(picked.unwrap_or(0));
+            }
+        });
+        let frame = match locked {
+            true => div().id(self.id),
+            false => rv.read(cx).group(div().id(self.id), "ThemeGallery"),
+        };
+        let ids: Vec<String> = self
+            .options
+            .iter()
+            .map(|option| option.id.clone())
+            .collect();
+        let (keys, answer) = (rv.clone(), write.clone());
+        frame
+            .role(Role::RadioGroup)
             .w_full()
             .flex()
             .flex_col()
             .gap_3()
             .when(locked, |gallery| gallery.opacity(LOCKED_OPACITY))
+            .when(!locked, |gallery| {
+                gallery.on_key_down(move |event: &KeyDownEvent, _, cx| {
+                    let step = keys.update(cx, |rv, cx| {
+                        let step = rv.walk(event);
+                        if matches!(step, Step::Moved(_)) {
+                            cx.notify();
+                        }
+                        step
+                    });
+                    match step {
+                        Step::Activate(index) => {
+                            if let (Some(write), Some(id)) = (&answer, ids.get(index)) {
+                                write(id.clone(), cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                        Step::Moved(_) => cx.stop_propagation(),
+                        Step::Ignored => {}
+                    }
+                })
+            })
             // Rows of equal cells rather than a grid: a grid track here sizes to its content, not the width.
-            .children(self.options.chunks(self.columns as usize).map(|row| {
-                let blanks = self.columns as usize - row.len();
+            .children(self.options.chunks(columns).enumerate().map(|(band, row)| {
+                let blanks = columns - row.len();
                 h_flex()
                     .w_full()
                     .gap_3()
-                    .children(row.iter().map(|option| {
-                        card(option, &self.current, locked, write.clone(), cx).into_any_element()
+                    .children(row.iter().enumerate().map(|(offset, option)| {
+                        let index = band * columns + offset;
+                        let active =
+                            !locked && focus::visible(rv.read(cx).is_active(index, window), cx);
+                        card(
+                            option,
+                            &self.current,
+                            locked,
+                            active,
+                            (rv.clone(), index),
+                            write.clone(),
+                            cx,
+                        )
+                        .into_any_element()
                     }))
                     .children((0..blanks).map(|_| div().flex_1().min_w_0().into_any_element()))
             }))
@@ -172,6 +235,8 @@ fn card(
     option: &ThemeOption,
     current: &str,
     locked: bool,
+    active: bool,
+    (rv, index): (Entity<Roving>, usize),
     write: Option<Write>,
     cx: &App,
 ) -> impl IntoElement {
@@ -184,11 +249,23 @@ fn card(
     let value = option.id.clone();
     v_flex()
         .id(SharedString::from(format!("theme-{}", option.id)))
+        .role(Role::RadioButton)
+        .aria_toggled(if picked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .aria_label(option.label.clone())
+        .relative()
         .flex_1()
         .min_w_0()
         .gap_1p5()
         .when(!locked, |card| {
             card.cursor_pointer().on_click(move |_, _, cx| {
+                rv.update(cx, |rv, cx| {
+                    rv.set_cursor(index);
+                    cx.notify();
+                });
                 if let Some(write) = &write {
                     write(value.clone(), cx);
                 }
@@ -235,4 +312,7 @@ fn card(
                     )
                 }),
         )
+        .when(active, |card| {
+            card.child(focus::ring(style::radius_lg(), cx))
+        })
 }

@@ -4,17 +4,19 @@
 #[path = "sheet_tests.rs"]
 mod tests;
 
-use components::format::t;
+use std::rc::Rc;
+
+use components::format::{t, t_with};
 use components::{
-    Cover, IconButton, IconTone, MetaLayout, NowPlayingMeta, Picture, TransportMetrics,
-    TransportOverflow, WithContextMenu as _, icons, menus, motion, style,
+    Cover, IconButton, IconTone, Menu, MenuButton, MenuVariant, MetaLayout, NowPlayingMeta,
+    Picture, TransportMetrics, WithContextMenu as _, icons, menu_item, menus, motion, style,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{ActiveTheme as _, FocusTrapElement as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Styled, Window, div, point, px, relative, rems,
+    ParentElement as _, Pixels, Size, Styled, Window, div, point, px, relative, rems, size,
 };
 use store::layout::{Backdrop, SheetTab, Side};
 use store::{Chrome, ConfigModel, actions};
@@ -28,6 +30,10 @@ use crate::swap::SwapFrame;
 const HERO_WIDTH: f32 = 0.9;
 const COLUMN: f32 = 40.;
 const PANEL: f32 = 0.38;
+/// The share of a stacked sheet's height the panel takes under the stage.
+const PANEL_STACKED: f32 = 0.42;
+/// The stage's own padding on every side, `p_10`.
+const STAGE_PAD: Pixels = px(40.);
 const ACTION: Pixels = px(44.);
 const ACTION_GLYPH: Pixels = px(18.);
 const CLOSE: Pixels = px(40.);
@@ -149,10 +155,13 @@ impl NowPlaying {
         let use_bar = config.ui.fullscreen_use_player_bar;
         let bar_at_top = config.ui.player_bar_position == config::PlayerBarPosition::Top;
         let collapsed = store::layout(cx).ui.fullscreen_tabs_collapsed;
+        let extent = self.root.map_or(window.viewport_size(), |root| root.size);
+        let stacked = is_stacked(extent);
 
         let stage = self.stage(&swap, window, cx);
-        let panel = (!collapsed).then(|| self.side_panel(showing, layout.side, window, cx));
-        let reveal = collapsed.then(|| reveal_button(layout.side));
+        let panel =
+            (!collapsed).then(|| self.side_panel(showing, layout.side, stacked, window, cx));
+        let reveal = collapsed.then(|| reveal_button(layout.side, stacked));
 
         let sheet = surface()
             .key_context("NowPlaying")
@@ -187,17 +196,20 @@ impl NowPlaying {
                         body.children(self.sheet_bar.clone())
                     })
                     .child(
-                        h_flex()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .items_stretch()
-                            .map(|row| match layout.side {
-                                Side::Left => row.children(panel).child(stage),
-                                Side::Right => row.child(stage).children(panel),
-                            })
-                            .children(reveal),
+                        match stacked {
+                            true => v_flex(),
+                            false => h_flex().items_stretch(),
+                        }
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .map(|row| match (stacked, layout.side) {
+                            (true, _) => row.child(stage).children(panel),
+                            (false, Side::Left) => row.children(panel).child(stage),
+                            (false, Side::Right) => row.child(stage).children(panel),
+                        })
+                        .children(reveal),
                     )
                     .when(use_bar && !bar_at_top, |body| {
                         body.children(self.sheet_bar.clone())
@@ -223,6 +235,7 @@ impl NowPlaying {
         &mut self,
         showing: SheetTab,
         side: Side,
+        stacked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -235,9 +248,10 @@ impl NowPlaying {
             .child(self.tab_strip(showing, false, cx));
         let hide = IconButton::new(
             "sheet-hide-panel",
-            match side {
-                Side::Right => icons::CHEVRON_RIGHT,
-                Side::Left => icons::CHEVRON_LEFT,
+            match (stacked, side) {
+                (true, _) => icons::CHEVRON_DOWN,
+                (false, Side::Right) => icons::CHEVRON_RIGHT,
+                (false, Side::Left) => icons::CHEVRON_LEFT,
             },
         )
         .size(TOGGLE)
@@ -247,12 +261,11 @@ impl NowPlaying {
         let balance = div().size(TOGGLE).flex_shrink_0();
 
         v_flex()
-            .h_full()
-            .w(relative(PANEL))
             .flex_shrink_0()
-            .map(|panel| match side {
-                Side::Right => panel.border_l_1(),
-                Side::Left => panel.border_r_1(),
+            .map(|panel| match (stacked, side) {
+                (true, _) => panel.w_full().h(relative(PANEL_STACKED)).border_t_1(),
+                (false, Side::Right) => panel.h_full().w(relative(PANEL)).border_l_1(),
+                (false, Side::Left) => panel.h_full().w(relative(PANEL)).border_r_1(),
             })
             .border_color(style::white(style::BORDER_SOFT, cx))
             .bg(style::black(0.45, cx))
@@ -281,7 +294,12 @@ impl NowPlaying {
             .fullscreen_use_player_bar;
         let track = self.track(cx);
         let owner = cx.entity().downgrade();
+        let landed = owner.clone();
         let hero = store::layout(cx).sheet.cover;
+        let stage_size = self.stage.map(|bounds| bounds.size);
+        let side = hero_side(px(hero.side()), stage_size, hero.max_height());
+        let extent = self.root.map_or(window.viewport_size(), |root| root.size);
+        let stacked = is_stacked(extent);
         let version = crate::video::current_version(cx);
         let video = self.video();
         let open = self.detached || Chrome::global(cx).read(cx).is_sheet_open();
@@ -292,6 +310,7 @@ impl NowPlaying {
             .h_full()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .items_center()
             .justify_center()
             .gap_6()
@@ -317,15 +336,25 @@ impl NowPlaying {
                 // The hero cover is drawn by the flying layer; this only says where it lands.
                 div()
                     .id("sheet-hero-slot")
-                    .flex_shrink_0()
                     .max_h(relative(hero.max_height()))
                     .max_w(relative(HERO_WIDTH))
                     .map(|slot| match video {
-                        Some(video) => slot
-                            .w(px(hero.side() * VIDEO_ASPECT))
-                            .aspect_ratio(VIDEO_ASPECT)
-                            .child(video),
-                        None => slot.size(px(hero.side())),
+                        Some(video) => {
+                            let room = stage_size.map_or(Pixels::MAX, |stage| {
+                                (stage.width - STAGE_PAD * 2.) * HERO_WIDTH
+                            });
+                            let width = (side * VIDEO_ASPECT).min(room);
+                            slot.flex_shrink_0()
+                                .w(width)
+                                .h(width / VIDEO_ASPECT)
+                                .child(video)
+                        }
+                        None => match slot_box(side, stacked) {
+                            SlotBox::Fixed(side) => slot.flex_shrink_0().size(side),
+                            SlotBox::Fill { width, max } => {
+                                slot.w(width).max_h(max).flex_1().min_h_0()
+                            }
+                        },
                     })
                     .on_prepaint(move |bounds, _, cx| {
                         owner
@@ -348,20 +377,20 @@ impl NowPlaying {
                         .items_center()
                         .gap_4()
                         .children(self.seek.clone())
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_4()
-                                .child(div().w(ACTION).flex_shrink_0())
-                                .child(self.transport(TransportMetrics::HERO, true, cx))
-                                .child(TransportOverflow::new(
-                                    "transport-overflow",
-                                    ACTION,
-                                    ACTION_GLYPH,
-                                )),
-                        )
+                        .child(self.transport(TransportMetrics::HERO, true, cx))
                         .child(self.volume_control(true, cx)),
                 )
+            })
+            .on_prepaint(move |bounds, window, cx| {
+                landed
+                    .update(cx, |this, cx| {
+                        if this.stage != Some(bounds) {
+                            this.stage = Some(bounds);
+                            cx.notify();
+                            window.request_animation_frame();
+                        }
+                    })
+                    .ok();
             })
             .into_any_element()
     }
@@ -375,7 +404,7 @@ impl NowPlaying {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let marks = self
-            .marks("sheet", true, Some(track), cx)
+            .marks("sheet", false, Some(track), cx)
             .size(ACTION, ACTION_GLYPH)
             .tone(IconTone::Soft)
             .share(true)
@@ -412,13 +441,20 @@ impl NowPlaying {
                     _ => meta("sheet", track).into_any_element(),
                 }
             })
-            .child(div().pt_2().child(marks))
+            .child(
+                h_flex()
+                    .pt_2()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(marks)
+                    .child(sheet_menu(track)),
+            )
             .when_some(stats(track, cx), |block, stats| {
                 block.child(
                     div()
                         .pt_1()
-                        .text_size(style::text_10())
-                        .text_color(style::white(0.6, cx))
+                        .text_xs()
+                        .text_color(style::slate_400(cx))
                         .child(stats),
                 )
             })
@@ -448,8 +484,9 @@ impl NowPlaying {
         let (origin, size) = match self.hero {
             Some(hero) => {
                 let side = hero.size.width.min(hero.size.height);
-                let inset = (hero.size.width - side) / 2.;
-                (point(hero.origin.x + inset, hero.origin.y), side)
+                let across = (hero.size.width - side) / 2.;
+                let down = (hero.size.height - side) / 2.;
+                (point(hero.origin.x + across, hero.origin.y + down), side)
             }
             None => {
                 let bar = bar?;
@@ -548,19 +585,58 @@ impl NowPlaying {
     }
 }
 
+/// The hero's side: its preset, held inside the stage's padded box by width share and height share.
+fn hero_side(preset: Pixels, stage: Option<Size<Pixels>>, max_height: f32) -> Pixels {
+    let Some(stage) = stage else {
+        return preset;
+    };
+    let inner = size(stage.width - STAGE_PAD * 2., stage.height - STAGE_PAD * 2.);
+    preset
+        .min(inner.width * HERO_WIDTH)
+        .min(inner.height * max_height)
+        .max(px(0.))
+}
+
+/// How the hero slot is sized: a fixed square beside the panel, or, stacked, as much of `side` as the rest leaves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SlotBox {
+    Fixed(Pixels),
+    Fill { width: Pixels, max: Pixels },
+}
+
+fn slot_box(side: Pixels, stacked: bool) -> SlotBox {
+    match stacked {
+        true => SlotBox::Fill {
+            width: side,
+            max: side,
+        },
+        false => SlotBox::Fixed(side),
+    }
+}
+
+/// Whether the sheet is tall and narrow enough to put the panel under the stage.
+fn is_stacked(extent: Size<Pixels>) -> bool {
+    extent.height > extent.width * 1.2
+}
+
 /// Brings the folded side panel back, from the edge it folded into.
-fn reveal_button(side: Side) -> impl IntoElement {
-    let glyph = match side {
-        Side::Right => icons::CHEVRON_LEFT,
-        Side::Left => icons::CHEVRON_RIGHT,
+fn reveal_button(side: Side, stacked: bool) -> impl IntoElement {
+    let glyph = match (stacked, side) {
+        (true, _) => icons::CHEVRON_UP,
+        (false, Side::Right) => icons::CHEVRON_LEFT,
+        (false, Side::Left) => icons::CHEVRON_RIGHT,
     };
     div()
         .absolute()
-        .top(relative(0.5))
-        .mt(REVEAL * -0.5)
-        .map(|anchor| match side {
-            Side::Right => anchor.right_4(),
-            Side::Left => anchor.left_4(),
+        .map(|anchor| match (stacked, side) {
+            (true, _) => anchor.bottom_4().left(relative(0.5)).ml(REVEAL * -0.5),
+            (false, side) => anchor
+                .top(relative(0.5))
+                .mt(REVEAL * -0.5)
+                .map(|anchor| match side {
+                    Side::Right => anchor.right_4(),
+                    Side::Left => anchor.left_4(),
+                }),
         })
         .child(
             IconButton::new("sheet-show-panel", glyph)
@@ -577,7 +653,7 @@ fn stats(track: &api::TrackInfo, cx: &App) -> Option<String> {
     let parts = match store::layout(cx).player.quality {
         true => track.quality(true),
         false => (track.bitrate > 0)
-            .then(|| format!("{} kbps", track.bitrate))
+            .then(|| t_with("bitrate_kbps", &[("kbps", track.bitrate.into())]).to_string())
             .into_iter()
             .collect(),
     };
@@ -588,6 +664,33 @@ fn set_collapsed(collapsed: bool, cx: &mut App) {
     store::LayoutModel::edit(cx, move |layout| {
         layout.ui.fullscreen_tabs_collapsed = collapsed
     });
+}
+
+/// The sheet's one dots menu: the track's own actions, then the playback extras.
+fn sheet_menu(track: &api::TrackInfo) -> MenuButton {
+    let target = track_target(track);
+    let menu: Menu = Rc::new(move |popup, window, cx| {
+        let popup = menus::build(target.clone(), popup, window, cx).separator();
+        #[cfg(not(target_os = "android"))]
+        let popup = popup
+            .item(
+                menu_item(t("mini_player"), Some(icons::COLLAPSE))
+                    .on_click(|_, _, cx| crate::open_mini(cx))
+                    .build(cx),
+            )
+            .separator();
+        components::transport::playback_extras(popup, window, cx)
+    });
+    MenuButton::new("sheet-menu", menu)
+        .label(t_with(
+            "more_actions_for",
+            &[("name", track.title.clone().into())],
+        ))
+        .variant(MenuVariant::Icon {
+            size: ACTION,
+            glyph: ACTION_GLYPH,
+            tone: IconTone::Soft,
+        })
 }
 
 /// A link out of the sheet folds it away first, so the page it opens is not hidden behind it.

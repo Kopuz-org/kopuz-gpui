@@ -4,7 +4,7 @@ use api::{OfflineCacheStatus, Table};
 use components::dialogs::{self, ConfirmKind};
 use components::format::{self, t, t_with};
 use components::settings::{SettingRow, Toggle, choice, section};
-use components::style;
+use components::{EmptyState, style};
 use config::{LibraryEdit, SettingsEdit};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
@@ -30,6 +30,7 @@ pub fn sizes(current: u64) -> Vec<u64> {
 
 pub struct OfflineCache {
     status: Option<OfflineCacheStatus>,
+    failed: Option<SharedString>,
     _fetch: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -50,6 +51,7 @@ impl OfflineCache {
         ];
         let mut this = Self {
             status: None,
+            failed: None,
             _fetch: None,
             _subscriptions: subscriptions,
         };
@@ -60,12 +62,20 @@ impl OfflineCache {
     fn refetch(&mut self, cx: &mut Context<Self>) {
         let call = Link::global(cx).call(|api| async move { api.offline_cache_status().await });
         self._fetch = Some(cx.spawn(async move |this, cx| {
-            let status = call
+            let result = call
                 .await
-                .inspect_err(|error| tracing::warn!(%error, "reading the offline cache failed"))
-                .ok();
+                .inspect_err(|error| tracing::warn!(%error, "reading the offline cache failed"));
             this.update(cx, |this, cx| {
-                this.status = status;
+                match result {
+                    Ok(status) => {
+                        this.status = Some(status);
+                        this.failed = None;
+                    }
+                    Err(error) => {
+                        this.status = None;
+                        this.failed = Some(store::human(&error));
+                    }
+                }
                 cx.notify();
             })
             .ok();
@@ -120,15 +130,31 @@ impl Render for OfflineCache {
             .into_iter()
             .map(|bytes| (bytes, format::bytes(bytes)))
             .collect();
-        let clear = Button::new("offline-cache-clear")
-            .custom(style::tint_text_button(cx.theme().danger, cx))
-            .small()
-            .label(t("offline_cache_clear"))
-            .disabled(used_bytes.is_none_or(|used| used == 0))
-            .on_click(cx.listener({
-                let used = used.clone().unwrap_or_default();
-                move |this, _, window, cx| this.confirm_clear(used.clone(), window, cx)
-            }));
+        let clear = components::phone::touch_height(
+            Button::new("offline-cache-clear")
+                .custom(style::tint_text_button(cx.theme().danger, cx))
+                .small()
+                .label(t("offline_cache_clear"))
+                .disabled(used_bytes.is_none_or(|used| used == 0))
+                .on_click(cx.listener({
+                    let used = used.clone().unwrap_or_default();
+                    move |this, _, window, cx| this.confirm_clear(used.clone(), window, cx)
+                })),
+            cx,
+        );
+        let unread = self.status.is_none() && self.failed.is_some();
+        let failure = self
+            .failed
+            .clone()
+            .filter(|_| self.status.is_none())
+            .map(|detail| {
+                EmptyState::failed(
+                    t("settings_read_failed"),
+                    cx.listener(|this, _, _, cx| this.refetch(cx)),
+                )
+                .detail(detail)
+                .compact()
+            });
         let title = t("offline_cache");
         // Its rows say "offline listening" and "maximum size", so a search for the cache by name keeps them all.
         let named = components::settings::matches(&[title.as_str()], cx);
@@ -170,9 +196,13 @@ impl Render for OfflineCache {
                         }),
                     )),
             ))
-            .children(keep(
-                SettingRow::new(used.unwrap_or_else(|| t("offline_cache"))).control(clear),
-            ))
+            .children(failure)
+            .children(match unread {
+                true => None,
+                false => {
+                    keep(SettingRow::new(used.unwrap_or_else(|| t("offline_cache"))).control(clear))
+                }
+            })
     }
 }
 

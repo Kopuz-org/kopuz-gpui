@@ -2,6 +2,7 @@
 
 use api::{ArtistInfo, ArtistPage, Table};
 use components::format::t;
+use components::format::t_with;
 use components::{EmptyState, GridMode, Loading, PageHeader, TileGrid, icons};
 use config::{AlbumViewMode, ArtistSortField, SortCriterion};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -9,7 +10,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
     Subscription, Window, div, px,
 };
-use store::{ConfigModel, LayoutModel, Query};
+use store::{ConfigModel, LayoutModel, PlayerModel, Playing, Query, SourcesModel};
 
 use crate::controls::{self, ViewModeKey};
 
@@ -23,6 +24,7 @@ pub struct Artists {
     grid: TileGrid,
     // Built on change, not per frame: render runs on every playhead tick.
     entries: Vec<ArtistInfo>,
+    playing: Playing,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -42,13 +44,31 @@ impl Artists {
             // The sort and the view mode live in the prefs, so a change there reorders the grid.
             cx.observe(&LayoutModel::global(cx), |this, _, cx| this.reorder(cx)),
             cx.observe(&ConfigModel::global(cx), |_, _, cx| cx.notify()),
+            // The player notifies on every tick, so only a change of what is marked is worth a frame.
+            cx.observe(&PlayerModel::global(cx), |this, player, cx| {
+                let marked = player.read(cx).track().map(Playing::of);
+                let marked = marked.unwrap_or_default();
+                if marked != this.playing {
+                    this.playing = marked;
+                    cx.notify();
+                }
+            }),
         ];
+        let playing = PlayerModel::global(cx)
+            .read(cx)
+            .track()
+            .map(Playing::of)
+            .unwrap_or_default();
         Self {
             artists,
             ordered,
             // `gap-8` between round tiles.
-            grid: TileGrid::new("artists-scroll").gap(px(32.)).fallback(5),
+            grid: TileGrid::new("artists-scroll")
+                .gap(px(32.))
+                .fallback(5)
+                .stretch(true),
             entries: Vec::new(),
+            playing,
             _subscriptions: subscriptions,
         }
     }
@@ -91,6 +111,11 @@ impl Render for Artists {
         };
         let empty = self.entries.is_empty();
         let tile = self.grid.tile_width(px(TILE), cx);
+        let slots = self.grid.slots();
+        // Counts follow the sort, so the number shown is the one the grid is ordered by.
+        let by_albums =
+            self.ordered.first().map(|first| first.field) == Some(ArtistSortField::Albums);
+        let offline = SourcesModel::global(cx).read(cx).offline_reads();
 
         let failure = self.artists.read(cx).error().map(store::human);
         let body = match (settled, empty, failure) {
@@ -101,11 +126,17 @@ impl Render for Artists {
                 }),
             )
             .detail(reason)
+            .flex()
             .into_any_element(),
-            (false, true, None) => Loading::new().into_any_element(),
-            (true, true, None) => EmptyState::new(t("artists"))
+            (false, true, None) => Loading::new().flex().into_any_element(),
+            (true, true, None) if offline => EmptyState::offline().flex().into_any_element(),
+            (true, true, None) => EmptyState::new(t("no_artists_found"))
                 .icon(icons::MIC)
-                .detail(t("no_tracks_found"))
+                .detail(t("add_music_to_get_started"))
+                .action(t("add_source"), |_, _, cx| {
+                    store::SetupModel::start_over(cx)
+                })
+                .flex()
                 .into_any_element(),
             _ => div()
                 .flex_1()
@@ -116,18 +147,37 @@ impl Render for Artists {
                             self.entries.len(),
                             tile,
                             mode,
-                            move |this: &mut Artists, index, _, cx| {
+                            move |this: &mut Artists, index, window, cx| {
                                 let artist = &this.entries[index];
+                                let here = this.playing.is_artist(&artist.key);
+                                let slot = slots.slot(index, window);
+                                let count = match by_albums {
+                                    true => t_with(
+                                        "album_count",
+                                        &[("count", artist.album_count.into())],
+                                    ),
+                                    false => t_with(
+                                        "track_count",
+                                        &[("count", artist.track_count.into())],
+                                    ),
+                                };
                                 match mode {
                                     GridMode::Tiles => components::artist_tile(artist)
                                         .size(tile)
+                                        .subtitle(count)
+                                        .playing(here)
+                                        .slot(slot)
                                         .into_any_element(),
                                     GridMode::Rows => components::artist_row(artist)
                                         .thumb(store::ConfigModel::global(cx).read(cx).row_images())
+                                        .detail(count)
+                                        .playing(here)
+                                        .slot(slot)
                                         .into_any_element(),
                                 }
                             },
                         )
+                        .keyboard(true)
                         .build(window, cx),
                 )
                 .into_any_element(),

@@ -311,6 +311,17 @@ pub fn track_sort_field(id: &str) -> Option<TrackSortField> {
     })
 }
 
+/// The order a facet opens in until someone arranges it; `None` keeps the stored default.
+pub fn opening_sort(name: &str) -> Option<Sort> {
+    match name {
+        "tracks" => Some(Sort {
+            field: "added".into(),
+            descending: true,
+        }),
+        _ => None,
+    }
+}
+
 /// Whether the daemon can order by this column at all; anything else sorts what is held.
 pub fn is_server_sortable(id: &str) -> bool {
     id.is_empty() || id == "plays" || track_sort_field(id).is_some()
@@ -548,6 +559,28 @@ mod tests {
         assert_eq!(sort.to_track_sort(), TrackSort::Default);
         assert!(!is_server_sortable("format"));
         assert!(is_server_sortable("added"));
+    }
+
+    #[test]
+    fn a_fresh_tracks_facet_opens_newest_first() {
+        let sort = opening_sort("tracks").expect("tracks has an opening order");
+        assert_eq!(sort.field, "added");
+        assert!(sort.descending);
+        assert_eq!(
+            sort.to_track_sort(),
+            TrackSort::Fields(vec![SortCriterion::new(
+                TrackSortField::DateAdded,
+                SortDirection::Desc
+            )])
+        );
+        assert!(is_server_sortable("added"));
+    }
+
+    #[test]
+    fn only_tracks_has_an_opening_order() {
+        for name in ["albums", "artists", "playlists", "favorites", "activity"] {
+            assert!(opening_sort(name).is_none(), "{name}");
+        }
     }
 
     #[test]

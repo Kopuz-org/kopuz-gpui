@@ -4,18 +4,19 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
-    Window, div,
+    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, div,
 };
 
 use crate::{icons, style};
 
 type OnToggle = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
-/// A checkbox and a name on the raised row of a list; an unchecked name is struck through.
+/// A checkbox and a name on the raised row of a list; an unchecked name is dimmer.
 #[derive(IntoElement)]
 pub struct CheckRow {
     id: SharedString,
@@ -63,6 +64,10 @@ impl CheckRow {
 impl RenderOnce for CheckRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let toggle = self.on_toggle;
+        let (locked, checked) = (self.locked, self.checked);
+        let by_label = toggle.clone();
+        let tip = self.label.clone();
+        let label_id = SharedString::from(format!("{}-label", self.id));
         h_flex()
             .w_full()
             .gap_3()
@@ -82,13 +87,24 @@ impl RenderOnce for CheckRow {
             )
             .child(
                 div()
+                    .id(label_id)
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_xs()
-                    .map(|label| match self.checked {
+                    .map(|label| match checked {
                         true => label.text_color(style::slate_400(cx)),
-                        false => label.line_through().text_color(style::slate_500(cx)),
+                        false => label.text_color(style::slate_500(cx)),
+                    })
+                    .when(!locked, |label| {
+                        label
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                if let Some(toggle) = &by_label {
+                                    toggle(&!checked, window, cx);
+                                }
+                            })
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     })
                     .child(self.label),
             )

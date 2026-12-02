@@ -1,7 +1,7 @@
 //! What the registry's `run` bodies do, over `store`'s verbs and models.
 
 use api::{QueueContext, SourceCapabilities, TrackInfo};
-use gpui_kit::{App, Window};
+use gpui_kit::{App, SharedString, Window};
 use link::Link;
 use store::{
     Chrome, DownloadsModel, FavoritesModel, Navigator, Notices, PlayerModel, PlaylistsModel,
@@ -283,7 +283,7 @@ pub fn rename_playlist(target: &Target, window: &mut Window, cx: &mut App) {
 
 pub fn rename_folder(target: &Target, window: &mut Window, cx: &mut App) {
     let Some(id) = folder_id(target) else { return };
-    components::dialogs::open_rename(
+    components::dialogs::NamePrompt::rename(
         components::format::t("rename_folder"),
         target.label(),
         move |name, cx| {
@@ -292,9 +292,9 @@ pub fn rename_folder(target: &Target, window: &mut Window, cx: &mut App) {
                 api.rename_playlist_folder(id, name).await
             });
         },
-        window,
-        cx,
-    );
+    )
+    .required(components::format::t("folder_name_required"))
+    .open(window, cx);
 }
 
 pub fn remove_from_folder(target: &Target, cx: &mut App) {
@@ -373,6 +373,70 @@ pub fn toggle_fullscreen(cx: &mut App) {
         let open = chrome.is_fullscreen();
         chrome.set_fullscreen(!open, cx);
     });
+}
+
+/// The source a `Target::Source` stands for, as the sources model holds it now.
+pub fn source(target: &Target, cx: &App) -> Option<api::SourceInfo> {
+    let Target::Source { id, .. } = target else {
+        return None;
+    };
+    SourcesModel::global(cx)
+        .read(cx)
+        .sources()
+        .iter()
+        .find(|source| source.id == id.as_ref())
+        .cloned()
+}
+
+pub fn switch_source(target: &Target, window: &mut Window, cx: &mut App) {
+    let Target::Source { id, .. } = target else {
+        return;
+    };
+    let id = id.to_string();
+    SourcesModel::global(cx).update(cx, |sources, cx| sources.switch(id, window, cx));
+}
+
+/// Put the sidebar's playlists back in the daemon's order, with an undo.
+pub fn reset_panel_order(cx: &mut App) {
+    let previous = store::layout(cx).panel.pinned.clone();
+    store::LayoutModel::edit(cx, |layout| layout.panel.pinned.clear());
+    Notices::undo(
+        components::format::t("panel_order_reset"),
+        move |cx| {
+            let restore = previous.clone();
+            store::LayoutModel::edit(cx, move |layout| layout.panel.pinned = restore.clone());
+        },
+        cx,
+    );
+}
+
+/// What a destructive command's confirm says will happen, in place of just naming its target.
+pub fn consequence(id: &str, target: &Target, cx: &App) -> Option<SharedString> {
+    let name = target.label();
+    let from_disk = caps(cx).delete_from_disk;
+    match id {
+        "track.delete" => Some(components::dialogs::delete_tracks_body(
+            &name,
+            track_keys(target).len(),
+            from_disk,
+        )),
+        "album.delete" => Some(components::format::t_with(
+            match from_disk {
+                true => "album_delete_disk_body",
+                false => "album_delete_cache_body",
+            },
+            &[("name", name.to_string().into())],
+        )),
+        "playlist.delete" => Some(components::format::t_with(
+            "playlist_delete_local_body",
+            &[("name", name.to_string().into())],
+        )),
+        "folder.delete" => Some(components::format::t_with(
+            "folder_delete_body",
+            &[("name", name.to_string().into())],
+        )),
+        _ => None,
+    }
 }
 
 pub fn toggle_mini_player(cx: &mut App) {

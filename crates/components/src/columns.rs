@@ -6,7 +6,8 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{App, Div, Pixels, Styled as _, div, px};
 use store::layout::Column;
 
-use crate::format::t;
+use crate::format::{t, t_with};
+use crate::track_header::{ColumnMove, OnMove};
 
 /// The index column, as wide as the skin draws it: the number, the play glyph, or the selection box.
 pub fn index() -> Pixels {
@@ -162,6 +163,54 @@ pub fn standard(album: bool) -> Layout {
         .collect()
 }
 
+/// Below this a table drops its columns for the two-line row.
+pub const STACK_BELOW: Pixels = px(520.);
+
+/// Optional columns, the first shed first when the table runs out of room.
+pub const SHED: &[&str] = &[
+    "genre",
+    "format",
+    "sample_rate",
+    "bit_depth",
+    "bitrate",
+    "plays",
+    "rating",
+    "album",
+    "artist",
+];
+
+/// The least a row of `columns` takes: their floors, the index and menu cells, the gaps and `px-2`.
+pub fn needed(columns: &[Shown], rem: Pixels) -> Pixels {
+    let rows = crate::skin::arrangement().rows;
+    let floors: f32 = columns
+        .iter()
+        .map(|shown| shown.width.unwrap_or(shown.spec.base))
+        .sum();
+    let gaps = rem * (rows.gap.0 * (columns.len() + 1) as f32);
+    px(floors) + index() + MENU + px(16.) + gaps
+}
+
+/// Whether a table of `layout` should draw two-line rows: too narrow outright, or so tight that `fit` sheds the artist.
+pub fn should_stack(layout: &Layout, available: Pixels, rem: Pixels) -> bool {
+    let has_artist = |columns: &[Shown]| columns.iter().any(|shown| shown.spec.id == "artist");
+    available < STACK_BELOW || (has_artist(layout) && !has_artist(&fit(layout, available, rem)))
+}
+
+/// `layout` cut to `available`: saved widths dropped when they overflow, then optional columns shed.
+pub fn fit(layout: &Layout, available: Pixels, rem: Pixels) -> Layout {
+    let mut columns: Vec<Shown> = layout.to_vec();
+    if needed(&columns, rem) > available {
+        columns.iter_mut().for_each(|shown| shown.width = None);
+    }
+    for id in SHED {
+        if needed(&columns, rem) <= available {
+            break;
+        }
+        columns.retain(|shown| shown.spec.id != *id);
+    }
+    columns.into()
+}
+
 /// The frame a row and a header share: `items-center px-2` with the skin's column gap and row padding.
 pub fn frame() -> Div {
     let rows = crate::skin::arrangement().rows;
@@ -221,6 +270,42 @@ pub fn hide_menu(held: &[Column], toggle: OnToggle, mut menu: PopupMenu) -> Popu
     menu
 }
 
+/// "Move ‹column› left" and "right" for every shown column that has a neighbour that way.
+pub fn move_menu(held: &[Column], on_move: OnMove, menu: PopupMenu) -> PopupMenu {
+    let shown = visible(held);
+    move_menu_shown(&shown, on_move, menu)
+}
+
+/// The same over the columns already laid out, which is what a header holds.
+pub fn move_menu_shown(shown: &[Shown], on_move: OnMove, mut menu: PopupMenu) -> PopupMenu {
+    for (at, column) in shown.iter().enumerate() {
+        let id = column.spec.id;
+        let name = t(column.spec.label_key).to_string();
+        if let Some(left) = at.checked_sub(1).and_then(|left| shown.get(left)) {
+            let (on_move, before) = (on_move.clone(), left.spec.id);
+            menu = menu.item(
+                PopupMenuItem::new(t_with(
+                    "column_move_left",
+                    &[("column", name.clone().into())],
+                ))
+                .on_click(move |_, window, cx| {
+                    on_move(&ColumnMove { moved: id, before }, window, cx)
+                }),
+            );
+        }
+        if let Some(right) = shown.get(at + 1) {
+            let (on_move, moved) = (on_move.clone(), right.spec.id);
+            menu = menu.item(
+                PopupMenuItem::new(t_with("column_move_right", &[("column", name.into())]))
+                    .on_click(move |_, window, cx| {
+                        on_move(&ColumnMove { moved, before: id }, window, cx)
+                    }),
+            );
+        }
+    }
+    menu
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +318,71 @@ mod tests {
             ["title", "artist", "album", "duration"]
         );
         assert_eq!(ids(standard(false)), ["title", "artist", "duration"]);
+    }
+
+    fn ids(layout: &Layout) -> Vec<&'static str> {
+        layout.iter().map(|shown| shown.spec.id).collect()
+    }
+
+    #[test]
+    fn a_narrow_table_sheds_album_then_artist_and_keeps_title_and_duration() {
+        let tight = fit(&standard(true), px(436.), px(16.));
+        assert_eq!(ids(&tight), ["title", "duration"]);
+        let medium = fit(&standard(true), px(600.), px(16.));
+        assert_eq!(ids(&medium), ["title", "artist", "duration"]);
+        let roomier = fit(&standard(true), px(800.), px(16.));
+        assert_eq!(ids(&roomier), ["title", "artist", "album", "duration"]);
+    }
+
+    #[test]
+    fn a_saved_width_that_overflows_is_dropped() {
+        let layout: Layout = standard(true)
+            .iter()
+            .map(|shown| match shown.spec.id {
+                "title" => Shown {
+                    spec: shown.spec,
+                    width: Some(600.),
+                },
+                _ => *shown,
+            })
+            .collect();
+        let fitted = fit(&layout, px(700.), px(16.));
+        assert!(fitted.iter().all(|shown| shown.width.is_none()));
+    }
+
+    #[test]
+    fn a_roomy_table_keeps_its_saved_widths() {
+        let layout: Layout = standard(false)
+            .iter()
+            .map(|shown| Shown {
+                spec: shown.spec,
+                width: Some(shown.spec.base),
+            })
+            .collect();
+        let fitted = fit(&layout, px(4000.), px(16.));
+        assert_eq!(fitted.as_ref(), layout.as_ref());
+    }
+
+    #[test]
+    fn below_the_floor_a_table_always_stacks() {
+        assert!(should_stack(&standard(true), STACK_BELOW - px(1.), px(16.)));
+    }
+
+    #[test]
+    fn a_table_stacks_as_soon_as_it_would_lose_the_artist() {
+        let edge = needed(&standard(false), px(16.)).max(STACK_BELOW);
+        assert!(!should_stack(&standard(false), edge, px(16.)));
+        assert!(should_stack(&standard(false), edge - px(1.), px(16.)));
+    }
+
+    #[test]
+    fn a_table_without_an_artist_column_stacks_only_on_width() {
+        let layout: Layout = SPECS
+            .iter()
+            .filter(|spec| matches!(spec.id, "title" | "duration"))
+            .map(|spec| Shown { spec, width: None })
+            .collect();
+        assert!(!should_stack(&layout, px(600.), px(16.)));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 mod theme_editor;
 
-use components::format::t;
+use components::format::{t, t_with};
 use components::icons;
 use components::settings::{
     Choice, SettingRow, SliderRow, on_slider_change, section, set_slider, slider_state, toggle_row,
@@ -14,12 +14,13 @@ use config::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::SliderState;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled,
-    Subscription, Window, div, rems,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, div, px, rems,
 };
 use store::ConfigModel;
 use theme_editor::ThemeEditor;
@@ -59,6 +60,26 @@ const CARD_BG: f32 = 0.25;
 /// `text-white/45` on the commit under the version.
 const COMMIT: f32 = 0.45;
 
+/// The stacked row's own padding around the gallery.
+const ROW_INSET: Pixels = px(48.);
+/// The least a theme card takes, so "Gruvbox Light Soft" fits unclipped.
+const CARD_MIN: Pixels = px(170.);
+/// Rail and page padding, guessed only for the frame before the panel is measured.
+const UNMEASURED_CHROME: Pixels = px(372.);
+
+/// Theme cards across a panel `width` wide: two at least, six at most.
+fn gallery_columns(width: Pixels) -> u16 {
+    (((width - ROW_INSET) / CARD_MIN).floor() as i64).clamp(2, 6) as u16
+}
+
+/// The settings rows' side gutter: the phone page's on compact, `px_5` elsewhere.
+fn gutter<E: Styled>(element: E, cx: &App) -> E {
+    match components::phone::is_compact(cx) {
+        true => element.px(components::phone::PAGE_PAD),
+        false => element.px_5(),
+    }
+}
+
 /// What a whole-percent slider reads as.
 fn percent(value: f32) -> SharedString {
     SharedString::from(format!("{}%", value as i32))
@@ -70,6 +91,7 @@ pub struct AppearanceSettings {
     blur: Entity<SliderState>,
     lyrics_blur: Entity<SliderState>,
     section: Option<SharedString>,
+    columns: u16,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -84,6 +106,7 @@ impl AppearanceSettings {
             cx.new(|_| slider_state(10., 200., 10., cfg.lyrics.lyrics_depth_blur_strength as f32));
 
         let subscriptions = vec![
+            cx.observe(&store::LayoutModel::global(cx), |_, _, cx| cx.notify()),
             cx.observe_in(&config, window, |this, _, window, cx| {
                 this.sync(window, cx);
                 cx.notify();
@@ -123,6 +146,7 @@ impl AppearanceSettings {
             blur,
             lyrics_blur,
             section: None,
+            columns: 2,
             _subscriptions: subscriptions,
         }
     }
@@ -236,7 +260,7 @@ impl AppearanceSettings {
                 .bind("theme", cx)
                 .description(t("theme_description"))
                 .stacked()
-                .setting(self.theme(cfg, cx)),
+                .setting(self.theme(cfg)),
             cx,
         );
         if cfg!(not(target_os = "android")) && cfg.ui.theme == utils::live_theme::THEME_ID {
@@ -279,7 +303,17 @@ impl AppearanceSettings {
             &mut rows,
             SettingRow::new(t("custom_font"))
                 .bind("custom_font_path", cx)
-                .description(t("custom_font_description"))
+                .description(
+                    match (
+                        store::layout(cx).interface.font.clone(),
+                        cfg.ui.custom_font_path.is_empty(),
+                    ) {
+                        (Some(font), false) => {
+                            t_with("custom_font_overridden", &[("font", font.into())])
+                        }
+                        _ => t("custom_font_description"),
+                    },
+                )
                 .control(self.path_row(
                     "custom_font_path",
                     cfg.ui.custom_font_path.clone(),
@@ -340,7 +374,10 @@ impl AppearanceSettings {
                 ConfigModel::writer(|on| SettingsEdit::Ui(UiEdit::ReduceAnimations(on))),
             )
             .bind("reduce_animations", cx)
-            .description(t("reduce_animations_description")),
+            .description(match cfg.ui.reduce_animations {
+                true => t("reduce_animations_overrides_motion"),
+                false => t("reduce_animations_description"),
+            }),
             cx,
         );
         let phone = components::phone::is_compact(cx);
@@ -477,12 +514,15 @@ impl AppearanceSettings {
             .gap_2()
             .items_center()
             .when(configured.is_empty(), |row| {
+                let tip = SharedString::from(resolved.clone());
                 row.child(
                     div()
+                        .id("live-theme-path")
                         .max_w(rems(13.75))
                         .truncate()
                         .text_xs()
                         .text_color(style::white(PATH, cx))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         .child(resolved),
                 )
             })
@@ -500,13 +540,9 @@ impl AppearanceSettings {
         ))
     }
 
-    /// Six to a row on desktop; two on a phone, so even "Gruvbox Light Soft" fits its card unclipped.
-    fn theme(&self, cfg: &Settings, cx: &App) -> ThemeGallery {
-        let columns = match theme::mobile::is_compact(cx) {
-            true => 2,
-            false => 6,
-        };
-        theme_gallery("theme", cfg).columns(columns)
+    /// As many cards across as the measured panel holds, so even "Gruvbox Light Soft" fits unclipped.
+    fn theme(&self, cfg: &Settings) -> ThemeGallery {
+        theme_gallery("theme", cfg).columns(self.columns)
     }
 }
 
@@ -608,28 +644,34 @@ fn build_info(cx: &App) -> impl IntoElement {
                         .child(utils::build_info::COMMIT),
                 ),
         )
-        .child(
+        .child(components::phone::touch_height(
             Button::new("copy-build-info")
                 .ghost()
                 .small()
                 .icon(icons::icon(icons::COPY))
                 .tooltip(summary.clone())
                 .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(summary.to_string()))
+                    cx.write_to_clipboard(ClipboardItem::new_string(summary.to_string()));
+                    store::Notices::info(t("playback_details_copied"), cx);
                 }),
-        )
+            cx,
+        ))
 }
 
 /// First-run setup sets far more than sources, so its way back in sits under General.
 fn run_setup_row(cx: &App) -> impl IntoElement {
-    h_flex().w_full().justify_end().child(
-        Button::new("run-setup-again")
-            .ghost()
-            .small()
-            .label(t("onboarding_run_again"))
-            .text_color(style::white(style::TEXT_SECONDARY, cx))
-            .on_click(|_, _, cx| store::SetupModel::start_over(cx)),
-    )
+    h_flex()
+        .w_full()
+        .justify_end()
+        .child(components::phone::touch_height(
+            Button::new("run-setup-again")
+                .ghost()
+                .small()
+                .label(t("onboarding_run_again"))
+                .text_color(style::white(style::TEXT_SECONDARY, cx))
+                .on_click(|_, _, cx| store::SetupModel::start_over(cx)),
+            cx,
+        ))
 }
 
 fn path_edit(key: &str, value: String) -> Option<SettingsEdit> {
@@ -659,15 +701,21 @@ impl AppearanceSettings {
 }
 
 impl Render for AppearanceSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cfg = ConfigModel::global(cx).read(cx).config().clone();
+        let room = components::measure::width("appearance-settings-width", window, cx);
+        let across = room
+            .get(cx)
+            .unwrap_or(window.viewport_size().width - UNMEASURED_CHROME);
+        self.columns = gallery_columns(across);
         // The settings page owns the scroll; this panel is content inside it.
         v_flex()
             .id("appearance-settings")
+            .relative()
             .w_full()
             .gap_4()
             .pb_4()
-            .pr_2()
+            .child(room.probe())
             .when(self.shows("general"), |panel| {
                 panel.child(
                     v_flex()
@@ -685,8 +733,22 @@ impl Render for AppearanceSettings {
                 panel.child(
                     section(t("theme_editor"))
                         .opaque()
-                        .child(div().px_5().py_4().child(self.editor.clone())),
+                        .child(gutter(div().py_4(), cx).child(self.editor.clone())),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gallery_follows_the_panel_width() {
+        assert_eq!(gallery_columns(px(328.)), 2);
+        assert_eq!(gallery_columns(px(512.)), 2);
+        assert_eq!(gallery_columns(px(652.)), 3);
+        assert_eq!(gallery_columns(px(768.)), 4);
+        assert_eq!(gallery_columns(px(2000.)), 6);
     }
 }

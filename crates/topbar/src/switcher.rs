@@ -22,6 +22,9 @@ const CHEVRON: Pixels = px(10.);
 const CHECK: Pixels = px(11.);
 const POPOVER_WIDTH: Pixels = px(218.);
 const ROWS_HEIGHT: Pixels = px(320.);
+const ROWS_SHARE: f32 = 0.29;
+/// The bar above the menu, its label, the offline row and Manage sources.
+const ROWS_CHROME: Pixels = px(240.);
 const RAIL_TILE: Pixels = px(40.);
 const SUBLINE_GAP: Pixels = px(2.);
 
@@ -97,6 +100,11 @@ impl RenderOnce for SourceSwitcher {
     }
 }
 
+fn rows_height(window: &Window) -> Pixels {
+    let height = window.viewport_size().height;
+    ROWS_HEIGHT.max((height * ROWS_SHARE).min(height - ROWS_CHROME))
+}
+
 /// Every source in a list that scrolls on its own, then offline mode and the way to manage them, never scrolled away.
 fn build(
     sources: &[SourceInfo],
@@ -115,7 +123,7 @@ fn build(
                 v_flex()
                     .id("source-rows")
                     .w_full()
-                    .max_h(ROWS_HEIGHT)
+                    .max_h(rows_height(window))
                     .gap_0p5()
                     .overflow_y_scroll()
                     .children(
@@ -163,7 +171,6 @@ fn row(
     let muted = style::white(style::TEXT_SUBTLE, cx);
     let cut_off = SourcesModel::global(cx).read(cx).cut_off(source);
     let hover = style::white(style::HOVER, cx);
-    let keyed = (id.clone(), owner.clone());
     let row = h_flex()
         .id(SharedString::from(format!("source-row-{}", source.id)))
         .when(focused, |row| row.bg(hover))
@@ -219,11 +226,7 @@ fn row(
                 .update(cx, |sources, cx| sources.switch(id.clone(), window, cx));
             owner.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
         });
-    components::focus::stop(row, &focus, move |window, cx| {
-        let (id, owner) = &keyed;
-        SourcesModel::global(cx).update(cx, |sources, cx| sources.switch(id.clone(), window, cx));
-        owner.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
-    })
+    components::focus::tab_stop(row, &focus)
 }
 
 /// The trigger tile: glyph, name, status dot and chevron, on the Button the menu hangs off.

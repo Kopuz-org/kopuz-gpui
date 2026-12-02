@@ -26,6 +26,8 @@ const NO_KEYS: &[Binding] = &[];
 
 const SHELL: &str = "Shell";
 const LIST: &str = "TrackList";
+const PANEL: &str = "PlaylistsPanel";
+const SOURCE: &[Kind] = &[Kind::Source];
 
 fn yes(_: &Target, _: &App) -> bool {
     true
@@ -417,12 +419,18 @@ static COMMANDS: &[Command] = &[
     },
     Command {
         id: "track.move_up",
-        labels: &["move_up"],
-        label: |_, _| t("move_up"),
+        labels: &["move_up", "playlist_track_move_up"],
+        label: |target, _| match target.row() {
+            Some(_) => t("move_up"),
+            None => t("playlist_track_move_up"),
+        },
         icon: Some(icons::CHEVRON_UP),
-        group: Group::Queue,
+        group: Group::Library,
         section: Section::Edit,
-        keys: NO_KEYS,
+        keys: &[Binding {
+            keystroke: "alt-up",
+            context: LIST,
+        }],
         danger: false,
         applies: ONLY_TRACKS,
         available: |target, _| {
@@ -435,16 +443,22 @@ static COMMANDS: &[Command] = &[
                 row.reorder(row.index.saturating_sub(1), cx);
             }
         },
-        action: None,
+        action: Some(|| Box::new(components::reorder::MoveRowUp)),
     },
     Command {
         id: "track.move_down",
-        labels: &["move_down"],
-        label: |_, _| t("move_down"),
+        labels: &["move_down", "playlist_track_move_down"],
+        label: |target, _| match target.row() {
+            Some(_) => t("move_down"),
+            None => t("playlist_track_move_down"),
+        },
         icon: Some(icons::CHEVRON_DOWN),
-        group: Group::Queue,
+        group: Group::Library,
         section: Section::Edit,
-        keys: NO_KEYS,
+        keys: &[Binding {
+            keystroke: "alt-down",
+            context: LIST,
+        }],
         danger: false,
         applies: ONLY_TRACKS,
         available: |target, _| {
@@ -457,7 +471,7 @@ static COMMANDS: &[Command] = &[
                 row.reorder(row.index + 1, cx);
             }
         },
-        action: None,
+        action: Some(|| Box::new(components::reorder::MoveRowDown)),
     },
     Command {
         id: "track.remove_from_playlist",
@@ -483,8 +497,11 @@ static COMMANDS: &[Command] = &[
     },
     Command {
         id: "track.delete",
-        labels: &["delete"],
-        label: |_, _| t("delete"),
+        labels: &["delete_from_disk", "remove_from_library"],
+        label: |_, cx| match ops::caps(cx).delete_from_disk {
+            true => t("delete_from_disk"),
+            false => t("remove_from_library"),
+        },
         icon: Some(icons::TRASH),
         group: Group::Library,
         section: Section::Remove,
@@ -1384,6 +1401,77 @@ static COMMANDS: &[Command] = &[
         available: yes,
         run: |_, _, cx| Navigator::navigate(Route::Settings { section: None }, cx),
         action: Some(|| Box::new(crate::keys::OpenSettings)),
+    },
+    Command {
+        id: "panel.move_up",
+        labels: &["panel_move_up"],
+        label: |_, _| t("panel_move_up"),
+        icon: Some(icons::CHEVRON_UP),
+        group: Group::View,
+        section: Section::Hidden,
+        keys: &[Binding {
+            keystroke: "alt-up",
+            context: PANEL,
+        }],
+        danger: false,
+        applies: NOTHING,
+        available: |_, _| false,
+        run: |_, _, _| {},
+        action: Some(|| Box::new(components::reorder::MoveRowUp)),
+    },
+    Command {
+        id: "panel.move_down",
+        labels: &["panel_move_down"],
+        label: |_, _| t("panel_move_down"),
+        icon: Some(icons::CHEVRON_DOWN),
+        group: Group::View,
+        section: Section::Hidden,
+        keys: &[Binding {
+            keystroke: "alt-down",
+            context: PANEL,
+        }],
+        danger: false,
+        applies: NOTHING,
+        available: |_, _| false,
+        run: |_, _, _| {},
+        action: Some(|| Box::new(components::reorder::MoveRowDown)),
+    },
+    Command {
+        id: "panel.reset_order",
+        labels: &["panel_reset_order"],
+        label: |_, _| t("panel_reset_order"),
+        icon: Some(icons::HISTORY),
+        group: Group::View,
+        section: Section::Hidden,
+        keys: NO_KEYS,
+        danger: false,
+        applies: NOTHING,
+        available: |_, cx| !store::layout(cx).panel.pinned.is_empty(),
+        run: |_, _, cx| ops::reset_panel_order(cx),
+        action: None,
+    },
+    Command {
+        id: "source.switch",
+        labels: &["switch_to_source"],
+        label: |target, _| {
+            t_with(
+                "switch_to_source",
+                &[("source", target.label().to_string().into())],
+            )
+        },
+        icon: Some(icons::SERVER),
+        group: Group::App,
+        section: Section::Act,
+        keys: NO_KEYS,
+        danger: false,
+        applies: SOURCE,
+        available: |target, cx| {
+            ops::source(target, cx).is_some_and(|source| {
+                !source.active && !store::SourcesModel::global(cx).read(cx).cut_off(&source)
+            })
+        },
+        run: |target, window, cx| ops::switch_source(&target, window, cx),
+        action: None,
     },
     Command {
         id: "app.add_source",

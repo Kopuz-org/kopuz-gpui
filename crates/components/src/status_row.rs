@@ -166,6 +166,7 @@ pub struct CommandRow {
     hint: Option<SharedString>,
     chosen: bool,
     faded: bool,
+    danger: bool,
     on_hover: Option<OnHover>,
     on_click: Option<OnClick>,
 }
@@ -185,6 +186,7 @@ impl CommandRow {
             hint: None,
             chosen: false,
             faded: false,
+            danger: false,
             on_hover: None,
             on_click: None,
         }
@@ -219,6 +221,12 @@ impl CommandRow {
         self
     }
 
+    /// The verb takes something away, so its glyph and title wear the danger colour.
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
+        self
+    }
+
     pub fn on_hover(mut self, hover: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_hover = Some(Rc::new(hover));
         self
@@ -236,13 +244,15 @@ impl CommandRow {
 impl RenderOnce for CommandRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let chosen = self.chosen;
-        let glyph = match chosen {
-            true => cx.theme().primary_hover,
-            false => style::white(style::TEXT_MUTED, cx),
+        let glyph = match (self.danger, chosen) {
+            (true, _) => cx.theme().danger,
+            (false, true) => cx.theme().primary_hover,
+            (false, false) => style::white(style::TEXT_MUTED, cx),
         };
-        let ink = match chosen {
-            true => cx.theme().foreground,
-            false => style::white(style::TEXT_STRONG, cx),
+        let ink = match (self.danger, chosen) {
+            (true, _) => cx.theme().danger,
+            (false, true) => cx.theme().foreground,
+            (false, false) => style::white(style::TEXT_STRONG, cx),
         };
         let (hover, click) = (self.on_hover, self.on_click);
         div()

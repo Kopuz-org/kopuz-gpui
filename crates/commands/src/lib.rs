@@ -13,7 +13,9 @@ use gpui_kit::{Action, App, Context, SharedString, Window};
 use store::{Kind, Target};
 
 pub use bar::{play_all, set_offline, set_shuffle, shuffle_play};
-pub use keys::{conflict, context_for, default_keystroke, keymap, keystroke_for, rebind, written};
+pub use keys::{
+    conflict, context_for, default_keystroke, keymap, keystroke_for, rebind, unbind, written,
+};
 pub use registry::{all, get};
 pub use track_list::bind as bind_track_list;
 
@@ -84,7 +86,7 @@ impl Command {
             return;
         }
         let title = self.label(&target, cx);
-        let description = target.label();
+        let description = ops::consequence(self.id, &target, cx).unwrap_or_else(|| target.label());
         let run = self.run;
         components::dialogs::confirm(
             components::dialogs::ConfirmKind::Delete,

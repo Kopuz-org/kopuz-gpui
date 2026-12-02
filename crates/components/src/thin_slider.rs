@@ -6,12 +6,13 @@ use gpui_kit::base::slider::{
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Axis, Entity, HitboxBehavior, Hsla, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, TouchDragEvent, TouchPhase,
-    Window, canvas, div, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, Axis, Div, Entity, HitboxBehavior, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, RenderOnce,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TouchDragEvent,
+    TouchPhase, Window, canvas, div, px, relative,
 };
 
-use crate::{motion, skin, style};
+use crate::{focus, motion, skin, style};
 
 const KNOB_CHANNEL: u64 = 90;
 const SCAN_PERIOD: std::time::Duration = std::time::Duration::from_millis(1_400);
@@ -43,6 +44,126 @@ pub struct ThinSlider {
     buffered: Vec<(f32, f32)>,
     scanning: bool,
     fill: Option<Hsla>,
+    focusable: bool,
+    label: Option<SharedString>,
+    key_step: Option<f32>,
+}
+
+/// What one key does to a slider: a number of steps, or a jump to an end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyStep {
+    By(f32),
+    Min,
+    Max,
+}
+
+/// The step a key stands for on a slider, if it stands for one.
+pub fn key_step(key: &str) -> Option<KeyStep> {
+    match key {
+        "left" | "down" => Some(KeyStep::By(-1.)),
+        "right" | "up" => Some(KeyStep::By(1.)),
+        "pageup" => Some(KeyStep::By(10.)),
+        "pagedown" => Some(KeyStep::By(-10.)),
+        "home" => Some(KeyStep::Min),
+        "end" => Some(KeyStep::Max),
+        _ => None,
+    }
+}
+
+/// Move a slider from code and tell its listeners, since `set_value` alone emits nothing.
+pub fn step(state: &Entity<SliderState>, step: KeyStep, window: &mut Window, cx: &mut App) {
+    let unit = state.read(cx).step_value();
+    step_by(state, step, unit, window, cx);
+}
+
+/// The same, where one `By` step is `unit` in the slider's own units rather than the state's step.
+pub fn step_by(
+    state: &Entity<SliderState>,
+    step: KeyStep,
+    unit: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (min, max, current) = {
+        let state = state.read(cx);
+        (state.min_value(), state.max_value(), state.value().end())
+    };
+    let next = match step {
+        KeyStep::By(count) => current + count * unit,
+        KeyStep::Min => min,
+        KeyStep::Max => max,
+    }
+    .clamp(min, max);
+    state.update(cx, |state, cx| {
+        state.set_value(next, window, cx);
+        cx.emit(SliderEvent::Change(next.into()));
+        cx.emit(SliderEvent::Release(next.into()));
+    });
+}
+
+/// Make a slider's frame a tab stop that the arrows, Page keys, Home and End move, named for a reader.
+pub fn focusable(
+    element: Stateful<Div>,
+    key: &SharedString,
+    state: &Entity<SliderState>,
+    label: Option<SharedString>,
+    disabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    frame(element, key, state, label, disabled, None, window, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frame(
+    element: Stateful<Div>,
+    key: &SharedString,
+    state: &Entity<SliderState>,
+    label: Option<SharedString>,
+    disabled: bool,
+    key_unit: Option<f32>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let handle = focus::handle(format!("slider-focus:{key}"), window, cx);
+    let ringed = focus::visible(handle.is_focused(window), cx);
+    let (min, max, state_step, value) = {
+        let state = state.read(cx);
+        (
+            state.min_value(),
+            state.max_value(),
+            state.step_value(),
+            state.value().end(),
+        )
+    };
+    let unit = key_unit.unwrap_or(state_step);
+    let target = state.clone();
+    element
+        .when(!disabled, |element| {
+            focus::space_plays(
+                element
+                    .key_context("Slider")
+                    .track_focus(&handle)
+                    .tab_index(0),
+                &handle,
+            )
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if let Some(next) = key_step(event.keystroke.key.as_str()) {
+                    step_by(&target, next, unit, window, cx);
+                    cx.stop_propagation();
+                }
+            })
+        })
+        .role(Role::Slider)
+        .aria_numeric_value(f64::from(value))
+        .aria_min_numeric_value(f64::from(min))
+        .aria_max_numeric_value(f64::from(max))
+        .aria_numeric_value_step(f64::from(unit))
+        .when_some(label, |element, label| element.aria_label(label))
+        .relative()
+        .when(ringed && !disabled, |element| {
+            element.child(focus::ring(style::radius_lg(), cx))
+        })
 }
 
 impl ThinSlider {
@@ -51,7 +172,7 @@ impl ThinSlider {
             id: id.into(),
             state: state.clone(),
             filled: 0.,
-            hit: px(16.),
+            hit: px(24.),
             bar: px(3.),
             knob: px(10.),
             show_knob: false,
@@ -59,7 +180,28 @@ impl ThinSlider {
             buffered: Vec::new(),
             scanning: false,
             fill: None,
+            focusable: true,
+            label: None,
+            key_step: None,
         }
+    }
+
+    /// How far one arrow moves it, in the slider's own units; the state's step when unset.
+    pub fn key_step(mut self, step: f32) -> Self {
+        self.key_step = Some(step.max(f32::EPSILON));
+        self
+    }
+
+    /// Whether the slider is its own tab stop; off when a row around it already is one.
+    pub fn focusable(mut self, on: bool) -> Self {
+        self.focusable = on;
+        self
+    }
+
+    /// The name a screen reader announces for the slider.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// How much of the track is filled, as a 0..1 fraction.
@@ -189,19 +331,46 @@ impl ThinSlider {
 
 impl RenderOnce for ThinSlider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        if !crate::phone::is_touch(cx) {
-            return self.render_slider(window, cx);
+        let wrap = self.focusable.then(|| {
+            (
+                self.id.clone(),
+                self.state.clone(),
+                self.label.clone(),
+                self.disabled,
+                self.key_step,
+            )
+        });
+        let inner = if !crate::phone::is_touch(cx) {
+            self.render_slider(window, cx)
+        } else {
+            let touch = touch_input(&self.id, self.state.clone(), self.disabled, window, cx);
+            div()
+                .relative()
+                .w_full()
+                .min_h(crate::phone::TOUCH_TARGET)
+                .flex()
+                .items_center()
+                .child(self.render_slider(window, cx))
+                .child(touch)
+                .into_any_element()
+        };
+        match wrap {
+            Some((id, state, label, disabled, key_unit)) => frame(
+                div()
+                    .id(SharedString::from(format!("{id}-focus")))
+                    .w_full()
+                    .child(inner),
+                &id,
+                &state,
+                label,
+                disabled,
+                key_unit,
+                window,
+                cx,
+            )
+            .into_any_element(),
+            None => inner,
         }
-        let touch = touch_input(&self.id, self.state.clone(), self.disabled, window, cx);
-        div()
-            .relative()
-            .w_full()
-            .min_h(crate::phone::TOUCH_TARGET)
-            .flex()
-            .items_center()
-            .child(self.render_slider(window, cx))
-            .child(touch)
-            .into_any_element()
     }
 }
 
@@ -227,6 +396,7 @@ impl ThinSlider {
             cx,
         );
         let (bar, filled) = (self.bar, self.filled);
+        let sweeping = motion::live(SCAN_PERIOD, cx).is_some();
 
         BareSlider::new(&self.state)
             .axis(Axis::Horizontal)
@@ -252,7 +422,16 @@ impl ThinSlider {
                                     .into_iter()
                                     .map(|(left, right)| span(left, right, spans)),
                             )
-                            .when(self.scanning, |bar| bar.child(scan(fill)))
+                            .when(self.scanning, |bar| match sweeping {
+                                true => bar.child(scan(fill)),
+                                false => bar.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .rounded_full()
+                                        .bg(fill.opacity(0.35)),
+                                ),
+                            })
                             .child(
                                 div()
                                     .absolute()
@@ -371,8 +550,48 @@ mod tests {
     use super::*;
     use gpui_kit::{AppContext as _, Context, Render, TestAppContext, point};
 
+    #[test]
+    fn keys_map_to_slider_steps() {
+        assert_eq!(key_step("left"), Some(KeyStep::By(-1.)));
+        assert_eq!(key_step("up"), Some(KeyStep::By(1.)));
+        assert_eq!(key_step("pagedown"), Some(KeyStep::By(-10.)));
+        assert_eq!(key_step("home"), Some(KeyStep::Min));
+        assert_eq!(key_step("end"), Some(KeyStep::Max));
+        assert_eq!(key_step("enter"), None);
+    }
+
     struct Fixture {
         state: Entity<SliderState>,
+    }
+
+    #[gpui_kit::test]
+    fn an_arrow_moves_by_the_key_step(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            i18n::init("en");
+            link::init(
+                link::Address::Socket("/nonexistent/kopuz.sock".into()),
+                false,
+                cx,
+            )
+            .expect("an unconnected link");
+            store::init(cx);
+            theme::apply_named("default", None, cx);
+        });
+        let state = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.001));
+        let (_, cx) = cx.add_window_view(|_, _| Fixture {
+            state: state.clone(),
+        });
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| state.set_value(0.5, window, cx));
+            step_by(&state, KeyStep::By(1.), 0.05, window, cx);
+        });
+        let value = state.read_with(cx, |state, _| state.value().end());
+        assert!(
+            (value - 0.55).abs() < 1e-4,
+            "one arrow of 0.05 from 0.5, got {value}"
+        );
     }
 
     impl Render for Fixture {

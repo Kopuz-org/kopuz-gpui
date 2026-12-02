@@ -13,7 +13,7 @@ mod toasts;
 mod update;
 mod url_download;
 
-use components::format::t;
+use components::format::{t, t_with};
 use components::{Heading, SectionHeading, icons, style};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenu;
@@ -47,13 +47,33 @@ pub const RETRY: &str = "icons/rotate-cw.svg";
 const GLYPH: Pixels = px(15.);
 const POPOVER_WIDTH: Pixels = px(320.);
 /// A list inside a popover scrolls rather than growing past the window.
-pub(crate) const LIST_HEIGHT: Pixels = px(260.);
+const LIST_HEIGHT: Pixels = px(260.);
+const LIST_SHARE: f32 = 0.24;
+/// What a popover keeps besides its list: its heading, its actions and the edge it hangs from.
+const POPOVER_CHROME: Pixels = px(96.);
+/// How far below the header a phone's popover hangs.
+const PHONE_DROP: Pixels = px(4.);
 const BADGE: Pixels = px(14.);
 /// A phone keeps a popover this far in from each side of the screen.
 const PHONE_MARGIN: Pixels = px(16.);
 /// Where the phone's badge sits in the overflow button it rides on: over the glyph's top-right corner.
 const PHONE_BADGE_INSET: Pixels = px(6.);
 const MENU_GLYPH: Pixels = px(16.);
+
+/// How tall a popover's list may grow: a share of a tall window, never under the old cap; on a phone, what is left between the header and the tab bar or keyboard.
+pub(crate) fn list_height(window: &Window, cx: &App) -> Pixels {
+    let height = window.viewport_size().height;
+    match theme::mobile::is_compact(cx) {
+        true => (phone_room(window, cx) - POPOVER_CHROME).max(px(120.)),
+        false => LIST_HEIGHT.max(height * LIST_SHARE),
+    }
+}
+
+/// A phone popover's room: below the slim header, above the tab bar or the keyboard.
+fn phone_room(window: &Window, cx: &App) -> Pixels {
+    let top = theme::mobile::safe_insets(cx).top + theme::mobile::HEADER_HEIGHT + PHONE_DROP;
+    (window.viewport_size().height - top - theme::mobile::bottom_clearance(cx) - px(8.)).max(px(0.))
+}
 
 /// Which popover of the three is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,20 +230,23 @@ impl StatusCluster {
         glyph: &'static str,
         tip: SharedString,
         body: gpui_kit::AnyView,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.open == Some(which);
         let side = components::skin::nav_position(store::layout(cx).nav.position);
+        let room = phone_room(window, cx);
         let (trigger, width) = match self.phone_width {
             Some(width) => (Self::hidden_trigger(id), width),
             None => (self.trigger(id, glyph, tip, cx), POPOVER_WIDTH),
         };
         Popover::new(id)
-            .map(|popover| match side {
-                NavPosition::Top => popover
+            .map(|popover| match (self.phone_width.is_some(), side) {
+                (true, _) => popover.anchor(Anchor::TopRight).mt(PHONE_DROP).max_h(room),
+                (false, NavPosition::Top) => popover
                     .anchor(Anchor::TopRight)
                     .mt(style::chrome().button + px(6.)),
-                NavPosition::Left => popover.anchor(Anchor::BottomLeft),
+                (false, NavPosition::Left) => popover.anchor(Anchor::BottomLeft),
             })
             .p_0()
             .w(width)
@@ -247,17 +270,30 @@ impl StatusCluster {
 
     /// The count over a trigger, so something happening is visible without opening anything.
     fn badge(&self, count: usize, accent: gpui_kit::Hsla, cx: &App) -> Option<AnyElement> {
+        self.corner_badge(count, accent, false, cx)
+    }
+
+    /// A failure badge reads `!` at the bottom-right, so it is not told apart by colour alone.
+    fn corner_badge(
+        &self,
+        count: usize,
+        accent: gpui_kit::Hsla,
+        failure: bool,
+        cx: &App,
+    ) -> Option<AnyElement> {
         if count == 0 {
             return None;
         }
-        let label = match count > 9 {
-            true => SharedString::new_static("9+"),
-            false => SharedString::from(count.to_string()),
+        let label = match (failure, count > 9) {
+            (true, _) => SharedString::new_static("!"),
+            (false, true) => SharedString::new_static("9+"),
+            (false, false) => SharedString::from(count.to_string()),
         };
         Some(
             div()
                 .absolute()
-                .top(px(-2.))
+                .when(failure, |badge| badge.bottom(px(-2.)))
+                .when(!failure, |badge| badge.top(px(-2.)))
                 .right(px(-2.))
                 .min_w(BADGE)
                 .h(BADGE)
@@ -267,7 +303,7 @@ impl StatusCluster {
                 .justify_center()
                 .rounded_full()
                 .bg(accent)
-                .text_size(style::text_9())
+                .text_size(style::text_10())
                 .text_color(cx.theme().background)
                 .child(label)
                 .into_any_element(),
@@ -280,10 +316,6 @@ impl StatusCluster {
     /// opening the same popover the desktop's buttons open.
     pub fn phone_entries(this: &Entity<Self>, menu: PopupMenu, cx: &App) -> PopupMenu {
         let cluster = this.read(cx);
-        let counted = |label: SharedString, count: usize| match count {
-            0 => label,
-            count => SharedString::from(format!("{label} ({count})")),
-        };
         let entries = [
             (
                 Which::Activity,
@@ -361,16 +393,28 @@ impl Render for StatusCluster {
             Which::Activity,
             "status-activity",
             JOBS,
-            t("activity"),
+            counted(t("activity"), self.running),
             self.activity.clone().into(),
+            window,
             cx,
         );
+        let downloads_tip = match self.pending + self.failed {
+            0 => t("downloads"),
+            _ => t_with(
+                "downloads_status",
+                &[
+                    ("pending", self.pending.to_string().into()),
+                    ("failed", self.failed.to_string().into()),
+                ],
+            ),
+        };
         let downloads = self.popover(
             Which::Downloads,
             "status-downloads",
             icons::DOWNLOAD,
-            t("downloads"),
+            downloads_tip,
             self.downloads.clone().into(),
+            window,
             cx,
         );
         let centre = self.popover(
@@ -379,15 +423,14 @@ impl Render for StatusCluster {
             BELL,
             t("notifications"),
             self.centre.clone().into(),
+            window,
             cx,
         );
         if self.phone_width.is_some() {
             return self.render_phone([jobs, downloads, centre], cx);
         }
         let queued = self.badge(self.pending, cx.theme().primary, cx);
-        let failed = self
-            .badge(self.failed, cx.theme().danger, cx)
-            .filter(|_| self.pending == 0);
+        let failed = self.corner_badge(self.failed, cx.theme().danger, true, cx);
         h_flex()
             .gap_0p5()
             .flex_shrink_0()
@@ -410,6 +453,13 @@ impl Render for StatusCluster {
                 cx,
             )))
             .into_any_element()
+    }
+}
+
+fn counted(label: SharedString, count: usize) -> SharedString {
+    match count {
+        0 => label,
+        count => SharedString::from(format!("{label} ({count})")),
     }
 }
 

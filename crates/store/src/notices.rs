@@ -1,6 +1,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
+use std::time::Duration;
 
 use api::{ApiEvent, NoticeLevel};
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Subscription};
@@ -9,11 +10,15 @@ use link::Link;
 /// How many past messages the notification centre keeps.
 const HISTORY_MAX: usize = 100;
 
+/// How long an undo stays offered unless its notice asks for longer.
+pub const UNDO_WINDOW: Duration = Duration::from_secs(6);
+
 /// What a toast offers to put back, and how.
 #[derive(Clone)]
 pub struct Undo {
     pub label: SharedString,
     action: Rc<dyn Fn(&mut App)>,
+    lasts: Duration,
 }
 
 impl Undo {
@@ -21,7 +26,17 @@ impl Undo {
         Self {
             label: label.into(),
             action: Rc::new(action),
+            lasts: UNDO_WINDOW,
         }
+    }
+
+    pub fn lasting(mut self, lasts: Duration) -> Self {
+        self.lasts = lasts;
+        self
+    }
+
+    pub fn lasts(&self) -> Duration {
+        self.lasts
     }
 
     pub fn run(&self, cx: &mut App) {

@@ -34,6 +34,8 @@ const HERO_SECONDARY: Pixels = px(48.);
 const COVER: &str = "album-cover";
 /// The cover on a phone, where the header stacks above the tracks and scrolls with them.
 const PHONE_COVER: Pixels = px(160.);
+/// Narrower than this the remote header sits over the tracks: `REMOTE_COVER`, `gap_10` and a fitted table.
+const SIDE_BY_SIDE: Pixels = px(840.);
 
 /// One disc's rows; its list reports a play by the album-wide index its subscription carries.
 struct DiscGroup {
@@ -296,7 +298,8 @@ impl AlbumDetail {
         let cover = EditableCover::new(COVER, album.artwork.as_ref())
             .size(size)
             .rounded(radius)
-            .placeholder(icons::DISC);
+            .placeholder(icons::DISC)
+            .tooltip(t("choose_image"));
         if !self.capabilities.edit_tags {
             return cover;
         }
@@ -352,13 +355,11 @@ impl AlbumDetail {
                 )
                 .gap(px(0.));
                 match group.disc {
-                    Some(disc) => section
-                        .heading(
-                            SectionHeading::new(t_with("disc_heading", &[("number", disc.into())]))
-                                .heading(Heading::Group)
-                                .icon(icons::DISC),
-                        )
-                        .wash(true),
+                    Some(disc) => section.heading(
+                        SectionHeading::new(t_with("disc_heading", &[("number", disc.into())]))
+                            .heading(Heading::Group)
+                            .icon(icons::DISC),
+                    ),
                     None => section,
                 }
             }))
@@ -410,9 +411,8 @@ impl AlbumDetail {
         t_with("showcase_song_count", &[("count", self.rows.len().into())])
     }
 
-    fn minutes(&self) -> Option<String> {
-        self.total_ms
-            .map(|total| format!("{} {}", total / 60_000, t("min")))
+    fn minutes(&self) -> Option<SharedString> {
+        self.total_ms.map(components::format::total_duration)
     }
 
     fn standard_detail(
@@ -467,8 +467,8 @@ impl AlbumDetail {
             .action(
                 DetailActions::new("album", self.keys.clone())
                     .offline(self.offline)
-                    .shuffle_play(commands::shuffle_play)
                     .play(commands::play_all)
+                    .shuffle_play(commands::shuffle_play)
                     .album_radio(move |_, _, cx| actions::start_album_radio(album_id.clone(), cx))
                     .extra(select_all)
                     .when_some(rip, |actions, rip| actions.extra(rip))
@@ -503,10 +503,15 @@ impl AlbumDetail {
     fn remote_detail(
         &self,
         view: RemoteView,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let compact = ::theme::mobile::is_compact(cx);
+        let room = components::measure::width(("album-remote-width", cx.entity_id()), window, cx);
+        let size = window.viewport_size();
+        let phone = ::theme::mobile::is_compact(cx);
+        let side = !phone
+            && size.height >= px(760.)
+            && !room.below_or(SIDE_BY_SIDE, size.width < px(1100.), cx);
         let cover = AlbumInfo {
             id: view.id.clone(),
             title: view.title.to_string(),
@@ -520,11 +525,14 @@ impl AlbumDetail {
         let picture = picture(&cover);
         let spot = picture.as_ref().map(Picture::spot);
         let mut header = DetailHeader::new(view.title.clone())
-            .layout(HeaderLayout::Column)
+            .layout(match phone || side {
+                true => HeaderLayout::Column,
+                false => HeaderLayout::Row,
+            })
             .cover(
                 self.cover(
                     &cover,
-                    if compact { PHONE_COVER } else { REMOTE_COVER },
+                    if phone { PHONE_COVER } else { REMOTE_COVER },
                     radius,
                 )
                 .spot(spot),
@@ -553,7 +561,7 @@ impl AlbumDetail {
         if let Some(year) = view.year.clone() {
             header = header.meta(year);
         }
-        if compact {
+        if phone {
             return components::page()
                 .px_4()
                 .pt_4()
@@ -564,6 +572,19 @@ impl AlbumDetail {
                     Some(div().w_full().pb_6().child(header).into_any_element()),
                     cx,
                 ))
+                .child(room.probe())
+                .into_any_element();
+        }
+        if !side {
+            return components::page()
+                .relative()
+                .pb_8()
+                .overflow_hidden()
+                .child(self.tracks_body(
+                    Some(div().w_full().mb_12().child(header).into_any_element()),
+                    cx,
+                ))
+                .child(room.probe())
                 .into_any_element();
         }
 
@@ -571,13 +592,21 @@ impl AlbumDetail {
             .relative()
             .pb_8()
             .overflow_hidden()
+            .child(room.probe())
             .child(
                 h_flex()
                     .size_full()
                     .min_h_0()
                     .gap_10()
                     .items_start()
-                    .child(header)
+                    .child(
+                        v_flex()
+                            .id("album-remote-header")
+                            .h_full()
+                            .flex_shrink_0()
+                            .overflow_y_scroll()
+                            .child(header),
+                    )
                     .child(
                         v_flex()
                             .flex_1()

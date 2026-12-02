@@ -33,6 +33,7 @@ use gpui_kit::{
     ScrollStrategy, SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
     actions, div, px,
 };
+use gpui_kit::{Rems, rems};
 use store::layout::{Column, Density, TileSize, ViewMode};
 use store::{
     DownloadsModel, LayoutModel, Link, Navigator, Pager, PlayerModel, PlaylistsModel, Query,
@@ -47,6 +48,9 @@ const FILTER_DELAY: Duration = Duration::from_millis(180);
 
 /// How long a type-ahead run stays open before the next letter starts a new one.
 const TYPE_AHEAD_GAP: Duration = Duration::from_millis(900);
+
+/// How far above the listing's foot the selection pill floats.
+pub(crate) const PILL_LIFT: Rems = rems(2.5);
 
 /// On a phone, the room the listing's scroller keeps after its last line; the shell already sets the page
 /// above the now-playing bar and the tab bar, so this is only breathing room. Nothing on desktop.
@@ -129,12 +133,38 @@ struct AlbumMeta {
     genre: String,
 }
 
-/// How much the library holds, for the stat cards; a count the source could not give is left out.
+/// How much the whole library holds, for the facet tabs; a count the source could not give is left out.
 #[derive(Clone, Copy, Default)]
 struct Counts {
     tracks: Option<u32>,
     albums: Option<u32>,
     artists: Option<u32>,
+}
+
+/// A facet as drawn: its stored layout, or its opening order until it has been arranged.
+pub(crate) fn facet_layout(layout: &store::layout::Layout, name: &str) -> store::layout::Facet {
+    let mut facet = layout.library_facet(name);
+    if !layout.library.0.contains_key(name)
+        && let Some(sort) = filters::opening_sort(name)
+    {
+        facet.sort = sort.to_layout();
+    }
+    facet
+}
+
+/// Edit a facet, writing its opening order along with the first edit so it never flips.
+pub(crate) fn seed_edit(
+    layout: &mut store::layout::Layout,
+    name: &str,
+    edit: impl FnOnce(&mut store::layout::Facet),
+) {
+    let fresh = !layout.library.0.contains_key(name);
+    layout.edit_library_facet(name, |facet| {
+        if fresh && let Some(sort) = filters::opening_sort(name) {
+            facet.sort = sort.to_layout();
+        }
+        edit(facet);
+    });
 }
 
 async fn counts(api: Arc<dyn KopuzApi>) -> Result<Counts, api::ApiError> {
@@ -211,6 +241,8 @@ pub struct Library {
     stats: Entity<Query<StatsView>>,
     counts: Entity<Query<Counts>>,
     years: Entity<Query<Option<(u16, u16)>>>,
+    // Where each jump letter starts in a paged catalog, asked only while the listing is not held whole.
+    letters: Entity<Query<Vec<api::LetterOffset>>>,
     meta_asked: MetaAsks,
 
     // Derived on change, never in render: a notify from the playhead would otherwise rebuild these.
@@ -245,6 +277,8 @@ pub struct Library {
 
     filter_delay: store::Debounce,
     _resolve: Option<Task<()>>,
+    // A selection verb is fetching its keys; a second press waits for it.
+    resolving: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -352,6 +386,13 @@ impl Library {
             )
         });
         let years = cx.new(|cx| Query::new(&[Table::Albums], year_span, cx));
+        let letters = cx.new(|cx| {
+            Query::held(
+                &[Table::Tracks, Table::Albums, Table::Artists],
+                Vec::new(),
+                cx,
+            )
+        });
         let counts = cx.new(|cx| match standalone {
             true => Query::new(&[], |_| async move { Ok(Counts::default()) }, cx),
             false => Query::new(&[Table::Tracks, Table::Albums, Table::Artists], counts, cx),
@@ -380,6 +421,7 @@ impl Library {
                 cx.notify();
             }),
             cx.observe(&years, |_, _, cx| cx.notify()),
+            cx.observe(&letters, |_, _, cx| cx.notify()),
             // A retag can move an album's genre; only the albums on screen are asked again.
             cx.subscribe(
                 &store::Invalidation::global(cx),
@@ -422,7 +464,9 @@ impl Library {
             tile: TileSize::default(),
             search,
             focus: components::focus::stop_handle(cx),
-            grid: components::TileGrid::new("library-grid").sharing(scroll.clone()),
+            grid: components::TileGrid::new("library-grid")
+                .sharing(scroll.clone())
+                .stretch(true),
             scroll,
             tracks,
             albums,
@@ -431,6 +475,7 @@ impl Library {
             stats,
             counts,
             years,
+            letters,
             meta_asked: MetaAsks::default(),
             rows: Vec::new(),
             lines: Vec::new(),
@@ -455,6 +500,7 @@ impl Library {
             frozen: false,
             filter_delay: store::Debounce::default(),
             _resolve: None,
+            resolving: false,
             _subscriptions: subscriptions,
         };
         page.read_layout(cx);
@@ -487,7 +533,7 @@ impl Library {
 
     /// How this facet was left: its columns, its order, its density.
     fn read_layout(&mut self, cx: &App) {
-        let held = store::layout(cx).library_facet(self.layout_name());
+        let held = facet_layout(store::layout(cx), self.layout_name());
         self.columns = columns::resolve(&held.columns);
         self.sort = Sort::from_layout(&held.sort);
         self.group_by = held.group_by.clone();
@@ -600,7 +646,7 @@ impl Library {
     /// Edit this facet's remembered layout; everything the page draws follows from it.
     pub(crate) fn write_facet(&self, cx: &mut App, edit: impl FnOnce(&mut store::layout::Facet)) {
         let name = self.layout_name().to_string();
-        LayoutModel::edit(cx, move |layout| layout.edit_library_facet(&name, edit));
+        LayoutModel::edit(cx, move |layout| seed_edit(layout, &name, edit));
     }
 
     /// Where this page keeps its columns and order.
@@ -648,8 +694,43 @@ impl Library {
             Facet::Artists => self.fetch_artists(page, false, cx),
             Facet::Playlists => self.rebuild(cx),
         }
+        self.fetch_letters(cx);
         self.request_meta(cx);
         self.auto_sync(cx);
+    }
+
+    /// Ask where each letter starts, for the rail of a catalog too long to hold whole.
+    fn fetch_letters(&mut self, cx: &mut Context<Self>) {
+        if self.whole || self.sort.field != "title" {
+            return;
+        }
+        match self.filters.facet {
+            Facet::Albums => {
+                let query = self.filters.album_query(&self.sort);
+                self.letters.update(cx, |letters, cx| {
+                    letters.set_fetch(
+                        move |api| {
+                            let query = query.clone();
+                            async move { api.album_letters(query).await }
+                        },
+                        cx,
+                    )
+                });
+            }
+            Facet::Artists => {
+                let query = self.filters.artist_query(&self.sort);
+                self.letters.update(cx, |letters, cx| {
+                    letters.set_fetch(
+                        move |api| {
+                            let query = query.clone();
+                            async move { api.artist_letters(query).await }
+                        },
+                        cx,
+                    )
+                });
+            }
+            _ => {}
+        }
     }
 
     /// Read the albums the loaded rows belong to, once the table shows something only an album knows.
@@ -1157,6 +1238,11 @@ impl Library {
 
     fn select_everything(&mut self, cx: &mut Context<Self>) {
         self.selection.select_everything();
+        // A held grid names its own tiles; left as "everything" it would gather every matching track.
+        if self.filters.facet != Facet::Tracks && self.whole {
+            let ids: Vec<String> = self.tiles.iter().map(|tile| tile.id.to_string()).collect();
+            self.selection.resolve(ids);
+        }
         cx.notify();
     }
 
@@ -1176,6 +1262,9 @@ impl Library {
 
     /// Enter on the keyboard cursor: play the row, or open the tile.
     fn activate(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.stale(cx) {
+            return;
+        }
         let Some(index) = self.selection.cursor() else {
             cx.propagate();
             return;
@@ -1211,56 +1300,62 @@ impl Render for Library {
         let chrome = self.chrome(window, cx);
         let body = self.body(window, cx);
         let bar = self.selection_bar(cx);
+        let picking = bar.is_some();
+        let clearance = style::to_px(components::selection::clearance(PILL_LIFT), window);
         let compact = components::phone::is_compact(cx);
-        components::page()
-            .when(compact, |page| {
-                page.px(components::phone::PAGE_PAD)
-                    .pt(components::phone::PAGE_PAD)
-            })
-            .relative()
-            .track_focus(&self.focus)
-            .key_context("Library")
-            .tab_index(0)
-            .on_action(
-                cx.listener(|this, _: &FocusFilter, window, cx| this.focus_filter(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &CursorDown, _, cx| this.move_cursor(this.row_step(), cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &CursorUp, _, cx| this.move_cursor(-this.row_step(), cx)),
-            )
-            // Across a grid the side arrows step a tile; in a list they stay the player's seek.
-            .on_action(
-                cx.listener(|this, _: &CursorLeft, _, cx| match this.is_grid() {
-                    true => this.move_cursor(-1, cx),
-                    false => cx.propagate(),
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &CursorRight, _, cx| match this.is_grid() {
-                    true => this.move_cursor(1, cx),
-                    false => cx.propagate(),
-                }),
-            )
-            .on_action(cx.listener(|this, _: &SelectEverything, _, cx| this.select_everything(cx)))
-            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
-            .on_action(cx.listener(|this, _: &Activate, window, cx| this.activate(window, cx)))
-            .on_action(cx.listener(|this, _: &NextFacet, _, cx| this.cycle_facet(1, cx)))
-            .on_action(cx.listener(|this, _: &PreviousFacet, _, cx| this.cycle_facet(-1, cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        components::focus::space_plays(
+            components::page()
+                .when(compact, |page| {
+                    page.px(components::phone::PAGE_PAD)
+                        .pt(components::phone::PAGE_PAD)
+                })
+                .relative()
+                .track_focus(&self.focus),
+            &self.focus,
+        )
+        .key_context("Library")
+        .tab_index(0)
+        .on_action(cx.listener(|this, _: &FocusFilter, window, cx| this.focus_filter(window, cx)))
+        .on_action(cx.listener(|this, _: &CursorDown, _, cx| this.move_cursor(this.row_step(), cx)))
+        .on_action(cx.listener(|this, _: &CursorUp, _, cx| this.move_cursor(-this.row_step(), cx)))
+        // Across a grid the side arrows step a tile; in a list they stay the player's seek.
+        .on_action(
+            cx.listener(|this, _: &CursorLeft, _, cx| match this.is_grid() {
+                true => this.move_cursor(-1, cx),
+                false => cx.propagate(),
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &CursorRight, _, cx| match this.is_grid() {
+                true => this.move_cursor(1, cx),
+                false => cx.propagate(),
+            }),
+        )
+        .on_action(cx.listener(|this, _: &SelectEverything, _, cx| this.select_everything(cx)))
+        .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
+        .on_action(cx.listener(|this, _: &Activate, window, cx| this.activate(window, cx)))
+        .on_action(cx.listener(|this, _: &NextFacet, _, cx| this.cycle_facet(1, cx)))
+        .on_action(cx.listener(|this, _: &PreviousFacet, _, cx| this.cycle_facet(-1, cx)))
+        .on_key_down(
+            cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.type_ahead(event, window, cx)
-            }))
-            .child(chrome)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    // A held value that answers the previous filters is dimmed, never blanked.
-                    .when(dimmed, |body| body.opacity(0.55))
-                    .child(body),
-            )
-            .children(bar)
+            }),
+        )
+        .child(chrome)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                // A held value that answers the previous filters is dimmed, never blanked.
+                .when(dimmed, |body| body.opacity(0.55))
+                .when(picking, |body| body.pb(clearance))
+                .child(body)
+                .when(dimmed, |body| {
+                    body.child(div().absolute().inset_0().occlude())
+                }),
+        )
+        .children(bar)
     }
 }
 
@@ -1476,6 +1571,43 @@ fn compare(
 
 fn text(left: &str, right: &str) -> std::cmp::Ordering {
     left.to_lowercase().cmp(&right.to_lowercase())
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn an_unarranged_tracks_facet_reads_its_opening_order() {
+        let layout = store::layout::Layout::default();
+        assert_eq!(facet_layout(&layout, "tracks").sort.field, "added");
+        assert!(facet_layout(&layout, "tracks").sort.descending);
+        assert_eq!(facet_layout(&layout, "favorites").sort.field, "");
+    }
+
+    #[test]
+    fn the_first_edit_keeps_the_opening_order() {
+        let mut layout = store::layout::Layout::default();
+        seed_edit(&mut layout, "tracks", |facet| {
+            facet.density = Density::Compact
+        });
+        let held = &layout.library.0["tracks"];
+        assert_eq!(held.sort.field, "added");
+        assert!(held.sort.descending);
+        assert_eq!(held.density, Density::Compact);
+    }
+
+    #[test]
+    fn an_arranged_facet_keeps_its_own_order() {
+        let mut layout = store::layout::Layout::default();
+        layout.edit_library_facet("tracks", |facet| {
+            facet.sort = store::layout::Sort {
+                field: "title".into(),
+                descending: false,
+            }
+        });
+        assert_eq!(facet_layout(&layout, "tracks").sort.field, "title");
+    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,8 @@
 //! The tracks facet: the shared table with moveable, resizable, hideable columns, groups, and paging.
 
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,7 +21,7 @@ use gpui_kit::{
     SharedString, Styled as _, WeakEntity, Window, div, uniform_list,
 };
 use store::layout::{Column, Density};
-use store::{Target, actions};
+use store::{Link, Target, actions};
 
 use crate::columns::{self, MAX_WIDTH, MIN_WIDTH};
 use crate::filters;
@@ -27,6 +30,7 @@ use crate::{Library, Line};
 /// What every row of one frame shares.
 struct Frame {
     layout: Layout,
+    stacked: bool,
     covers: bool,
     picked: Arc<[String]>,
 }
@@ -83,6 +87,9 @@ impl Library {
     }
 
     pub(crate) fn play_from(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.stale(cx) {
+            return;
+        }
         if let Some(context) = self.filter_context() {
             let queue = store::QueueModel::global(cx);
             let key = self.track_at(index).map(|track| track.key.clone());
@@ -100,6 +107,30 @@ impl Library {
         actions::play_listing(keys, index, cx);
     }
 
+    /// Play the whole listing from the top, or shuffled from a random row; replacing the queue offers Undo.
+    pub(crate) fn play_whole(&mut self, shuffle: bool, cx: &mut Context<Self>) {
+        if self.stale(cx) || self.total() == 0 {
+            return;
+        }
+        let Some(context) = self.filter_context() else {
+            let keys: Vec<String> = self.rows.iter().map(|row| row.key.clone()).collect();
+            match shuffle {
+                true => commands::shuffle_play(&keys, cx),
+                false => actions::play_all(keys, cx),
+            }
+            return;
+        };
+        if shuffle {
+            commands::set_shuffle(true, cx);
+        }
+        let shuffled = shuffle || store::PlayerModel::global(cx).read(cx).shuffle();
+        let start = match shuffled {
+            true => random_below(self.total()),
+            false => 0,
+        };
+        actions::play_context(context, Some(start), cx);
+    }
+
     /// The table: its header and the rows under it, of which only a screenful is ever built.
     pub(crate) fn table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         components::scroll::smooth_list("library-table", &self.scroll, window, cx);
@@ -108,28 +139,47 @@ impl Library {
             true => self.lines.len(),
             false => self.total(),
         };
-        let height = style::density_row(self.density);
-        let height = match components::phone::is_compact(cx) && height < components::phone::ROW {
-            true => components::phone::ROW,
-            false => height,
-        };
         let sticky = grouped.then(|| self.sticky_group()).flatten();
+        let room = components::measure::width(("library-table-width", cx.entity_id()), window, cx);
+        let available = room.get(cx);
+        let visible = table::visible(&self.columns);
+        let layout = table::fit(
+            &visible,
+            available.unwrap_or(gpui_kit::px(f32::MAX)),
+            window.rem_size(),
+        );
+        let stacked =
+            available.is_some_and(|width| table::should_stack(&visible, width, window.rem_size()));
+        let height = table_row_height(
+            style::density_row(self.density),
+            stacked,
+            components::phone::is_compact(cx),
+        );
         v_flex()
+            .relative()
             .size_full()
             .gap_2()
-            .child(self.header(table::visible(&self.columns), cx))
-            .children(sticky.map(|name| {
-                h_flex()
+            .when(!stacked, |column| {
+                column.child(self.header(layout.clone(), cx))
+            })
+            .when(grouped, |column| {
+                // The slot is always there, so the list does not jump when the first heading scrolls off.
+                let slot = h_flex()
                     .w_full()
+                    .h(style::list_row())
+                    .flex_shrink_0()
                     .px_2()
-                    .py_1()
+                    .items_center()
                     .rounded(style::radius_lg())
-                    .bg(style::white(style::RAISED, cx))
+                    .when(sticky.is_some(), |slot| {
+                        slot.bg(style::white(style::RAISED, cx))
+                    })
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::white(style::TEXT_SECONDARY, cx))
-                    .child(name)
-            }))
+                    .children(sticky);
+                column.child(slot)
+            })
             .child(
                 div().flex_1().min_h_0().child(
                     uniform_list(
@@ -138,7 +188,7 @@ impl Library {
                         cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                             this.note_visible(&range, cx);
                             this.ensure_window(&range, window, cx);
-                            let frame = this.frame(cx);
+                            let frame = this.frame(layout.clone(), stacked, cx);
                             range
                                 .map(|index| this.line(index, grouped, height, &frame, cx))
                                 .collect()
@@ -149,6 +199,7 @@ impl Library {
                     .when_some(crate::phone_clearance(cx), |list, inset| list.pb(inset)),
                 ),
             )
+            .child(room.probe())
             .into_any_element()
     }
 
@@ -203,9 +254,10 @@ impl Library {
     }
 
     /// What every row of one frame shares, read once rather than once per row.
-    fn frame(&self, cx: &App) -> Frame {
+    fn frame(&self, layout: Layout, stacked: bool, cx: &App) -> Frame {
         Frame {
-            layout: table::visible(&self.columns),
+            layout,
+            stacked,
             covers: self.density == Density::Comfortable
                 && store::ConfigModel::global(cx).read(cx).row_images(),
             picked: self.selection.picked_shared(),
@@ -252,6 +304,7 @@ impl Library {
         };
         TrackRow::new(track, slot)
             .columns(frame.layout.clone())
+            .stacked(frame.stacked)
             .height(height)
             .lead(Some(SharedString::from((index + 1).to_string())))
             .cover(covers)
@@ -263,9 +316,22 @@ impl Library {
             .selected(selected)
             .picking(self.selection.is_active())
             .cursor(self.selection.cursor() == Some(index))
+            .on_play({
+                let page = cx.weak_entity();
+                move |window, cx| {
+                    page.update(cx, |this, cx| {
+                        window.focus(&this.focus, cx);
+                        this.selection.set_cursor(Some(index));
+                        this.play_from(index, cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
             .drag(TrackDrag {
                 keys: drag_keys,
                 label: drag_label,
+                origin: None,
             })
             .on_click(cx.listener({
                 let key = key.clone();
@@ -278,18 +344,29 @@ impl Library {
                         let offset = this.pager.offset();
                         let whole = this.whole;
                         let rows = this.rows.clone();
-                        this.selection.extend_to(index, move |slot| {
+                        let missing = Cell::new(None::<(usize, usize)>);
+                        this.selection.extend_to(index, |slot| {
                             let at = match whole {
                                 true => Some(slot),
                                 false => slot.checked_sub(offset),
-                            }?;
-                            rows.get(at).map(|row| row.key.clone())
+                            };
+                            let key = at.and_then(|at| rows.get(at)).map(|row| row.key.clone());
+                            if key.is_none() {
+                                let (low, high) = missing.get().unwrap_or((slot, slot));
+                                missing.set(Some((low.min(slot), high.max(slot))));
+                            }
+                            key
                         });
+                        if let Some((low, high)) = missing.get() {
+                            this.fetch_range(low..high + 1, index, cx);
+                        }
                     } else if this.selection.is_active() {
                         this.selection.toggle(&key, index);
-                    } else {
+                    } else if components::phone::is_touch(cx) || event.click_count() >= 2 {
                         this.selection.set_cursor(Some(index));
                         this.play_from(index, cx);
+                    } else {
+                        this.selection.set_cursor(Some(index));
                     }
                     cx.notify();
                 }
@@ -312,6 +389,58 @@ impl Library {
             }))
             .menu(menu)
             .into_any_element()
+    }
+
+    /// A shift-click reached rows no page holds yet: read them, then extend again with their keys in hand.
+    fn fetch_range(&mut self, range: Range<usize>, index: usize, cx: &mut Context<Self>) {
+        let page = store::paging::page(range.start, range.len());
+        let filter = self.filters.track_filter(&self.sort);
+        let folder = self.filters.folder.clone();
+        let call = Link::global(cx).call(move |api| {
+            let (filter, folder) = (filter.clone(), folder.clone());
+            async move {
+                match folder {
+                    Some(prefix) => api.folder_tracks(prefix, page).await,
+                    None => api.tracks(filter, page).await,
+                }
+            }
+        });
+        let start = range.start;
+        cx.spawn(async move |this, cx| {
+            let reply = call.await;
+            this.update(cx, |this, cx| match reply {
+                Ok(read) => {
+                    if !this.selection.is_active() {
+                        return;
+                    }
+                    let fetched: HashMap<usize, String> = read
+                        .items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(at, track)| (start + at, track.key))
+                        .collect();
+                    let (offset, whole) = (this.pager.offset(), this.whole);
+                    let rows = this.rows.clone();
+                    this.selection.extend_to(index, |slot| {
+                        let at = match whole {
+                            true => Some(slot),
+                            false => slot.checked_sub(offset),
+                        };
+                        at.and_then(|at| rows.get(at))
+                            .map(|row| row.key.clone())
+                            .or_else(|| fetched.get(&slot).cloned())
+                    });
+                    cx.notify();
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the rows a range selection spans");
+                    store::Notices::failed(&error, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The header: a sort control per column, a grip between them, and a menu to hide them.
@@ -405,9 +534,65 @@ pub(crate) fn columns_menu(
     table::hide_menu(held, Rc::new(toggle), menu)
 }
 
+/// A start row for a shuffled listing; store's own helper is private.
+fn random_below(len: usize) -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let value = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    (value % len.max(1) as u64) as u32
+}
+
 fn non_empty(value: &str) -> String {
     match value.trim().is_empty() {
         true => t("library_group_unknown").to_string(),
         false => value.trim().to_string(),
+    }
+}
+
+/// One listing row: the density's height, a phone's touch row at the least, and the media row once rows go two-line.
+fn table_row_height(density: Pixels, stacked: bool, compact: bool) -> Pixels {
+    let base = match compact {
+        true => density.max(components::phone::ROW),
+        false => density,
+    };
+    match stacked {
+        true => base.max(style::media_row()),
+        false => base,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::px;
+
+    use super::*;
+
+    #[test]
+    fn a_shuffled_start_lands_inside_the_listing() {
+        assert_eq!(random_below(1), 0);
+        assert_eq!(random_below(0), 0);
+        assert!((0..200).all(|_| random_below(7) < 7));
+    }
+
+    #[test]
+    fn a_stacked_row_is_never_shorter_than_the_media_row() {
+        assert_eq!(
+            table_row_height(px(32.), true, false),
+            style::media_row().max(px(32.))
+        );
+    }
+
+    #[test]
+    fn a_phone_row_keeps_its_touch_height() {
+        assert_eq!(
+            table_row_height(px(32.), false, true),
+            components::phone::ROW
+        );
+    }
+
+    #[test]
+    fn a_one_line_desktop_row_keeps_its_density() {
+        assert_eq!(table_row_height(px(44.), false, false), px(44.));
     }
 }

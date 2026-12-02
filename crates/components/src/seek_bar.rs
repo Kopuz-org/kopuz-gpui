@@ -7,12 +7,12 @@ use gpui_kit::base::slider::SliderState;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Entity, FontFeatures, Hsla, InteractiveElement as _, IntoElement, MouseMoveEvent,
-    ParentElement as _, Pixels, Rems, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, rems,
+    App, Entity, FontFeatures, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseMoveEvent, ParentElement as _, Pixels, Rems, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
 };
 
-use crate::format::duration;
+use crate::format::{duration, t};
 use crate::thin_slider::ThinSlider;
 use crate::{motion, style};
 
@@ -21,7 +21,7 @@ const REMAINING: u64 = 2;
 
 // The paint, and the hit area around it: a 3px target is not a target.
 const BAR: Pixels = px(3.);
-const HIT: Pixels = px(18.);
+const HIT: Pixels = px(24.);
 const KNOB: Pixels = px(12.);
 // The floating time that follows the pointer, and how far above the bar it sits.
 const PREVIEW_LIFT: Pixels = px(26.);
@@ -34,8 +34,8 @@ const PLAYHEAD_SNAP_PERCENT: f32 = 5.0;
 
 const HOUR_MS: u64 = 3_600_000;
 // `4:33` and `1:04:33` at the sizes the clocks are drawn.
-const SHORT: f32 = 2.5;
-const LONG: f32 = 4.;
+const SHORT: f32 = 2.75;
+const LONG: f32 = 4.4;
 
 /// Buffered byte ranges as `(left, right)` percentages, merged and snapped the way the bar draws them.
 pub fn visual_ranges(ranges: &[BufferedRange], played_percent: f32) -> Vec<(f32, f32)> {
@@ -222,6 +222,11 @@ impl RenderOnce for SeekBar {
                 ThinSlider::new(self.id.clone(), &self.state)
                     .filled(self.played)
                     .metrics(HIT * scale, BAR * scale, KNOB * scale)
+                    .label(t("seek_position"))
+                    .key_step(match self.total_ms {
+                        Some(total) if total > 0 => (5_000. / total as f32).min(1.),
+                        _ => 0.05,
+                    })
                     .knob(held && live)
                     .disabled(!live)
                     .buffered(bars)
@@ -246,7 +251,7 @@ fn preview_label(at: SharedString, x: Pixels, scale: f32, cx: &App) -> impl Into
         .ml(-PREVIEW_WIDTH * scale / 2.)
         .w(PREVIEW_WIDTH * scale)
         .text_center()
-        .text_size(style::text_10() * scale)
+        .text_size(style::text_11() * scale)
         .font_features(tabular())
         .px_1()
         .py_0p5()
@@ -344,29 +349,39 @@ impl RenderOnce for TrackClock {
         let summary = self.side == Side::Summary;
         let scale = self.scale;
         let tint = self.tint.unwrap_or(match summary {
-            true => style::white(style::TEXT_MUTED, cx),
+            true => style::slate_400(cx),
             false => style::slate_500(cx),
         });
+        let toggling = self.side == Side::Trailing && self.toggle;
+        let flip = remaining.clone();
         let clock = div()
             .id(motion::channel(&self.id, REMAINING))
-            .text_size(if summary {
-                style::text_9() * scale
-            } else {
-                style::text_10() * scale
-            })
+            .text_size(style::text_11() * scale)
             .font_features(tabular())
             .text_color(tint)
             .when(!summary, |clock| {
                 clock.w(rems(clock_width(total).0 * scale)).flex_shrink_0()
             })
             .when(self.side == Side::Elapsed, |clock| clock.text_right())
-            .when(self.side == Side::Trailing && self.toggle, |clock| {
-                clock.cursor_pointer().on_click(move |_, _, cx| {
-                    remaining.update(cx, |remaining, cx| {
-                        *remaining = !*remaining;
-                        cx.notify();
+            .when(toggling, |clock| {
+                let by_key = flip.clone();
+                clock
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            by_key.update(cx, |remaining, cx| {
+                                *remaining = !*remaining;
+                                cx.notify();
+                            });
+                        }
                     })
-                })
+                    .on_click(move |_, _, cx| {
+                        flip.update(cx, |remaining, cx| {
+                            *remaining = !*remaining;
+                            cx.notify();
+                        })
+                    })
             });
         clock.child(reading)
     }

@@ -215,6 +215,14 @@ impl SheetSettings {
     }
 }
 
+/// A stored Related tab has no strip entry any more, so the choice shows the queue.
+fn stored_tab(tab: SheetTab) -> SheetTab {
+    match tab {
+        SheetTab::Related => SheetTab::Queue,
+        tab => tab,
+    }
+}
+
 impl Render for SheetSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sheet = store::layout(cx).sheet.clone();
@@ -227,11 +235,10 @@ impl Render for SheetSettings {
                             .description(t("interface_sheet_tab_description"))
                             .control(choice(
                                 "sheet-tab",
-                                &sheet.tab,
+                                &stored_tab(sheet.tab),
                                 vec![
                                     (SheetTab::Queue, t("up_next")),
                                     (SheetTab::Lyrics, t("lyrics")),
-                                    (SheetTab::Related, t("related")),
                                 ],
                                 |value, cx| {
                                     LayoutModel::edit(cx, |layout| layout.sheet.tab = value)

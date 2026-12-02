@@ -9,9 +9,11 @@ use gpui_kit::{
     RenderOnce, Stateful, Styled as _, Window, div,
 };
 
-type Wire = Rc<dyn Fn(Stateful<Div>, usize) -> Stateful<Div>>;
+gpui_kit::actions!(reorder, [MoveRowUp, MoveRowDown]);
 
-/// Half a row that accepts each drag type given to it, handing the drop the insertion point it landed on.
+type Wire = Rc<dyn Fn(Stateful<Div>, usize, bool) -> Stateful<Div>>;
+
+/// Half a row that accepts each drag type given to it, drawing an insertion line where the drop lands.
 #[derive(IntoElement)]
 pub struct ReorderDropZones {
     id: ElementId,
@@ -45,10 +47,16 @@ impl ReorderDropZones {
         handler: impl Fn(&D, usize, &mut Window, &mut App) + 'static,
     ) -> Self {
         let handler = Rc::new(handler);
-        self.wires.push(Rc::new(move |zone, at| {
+        self.wires.push(Rc::new(move |zone, at, before| {
             let handler = handler.clone();
             zone.on_drop::<D>(move |drag, window, cx| handler(drag, at, window, cx))
-                .drag_over::<D>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+                .drag_over::<D>(move |style, _, _, cx| {
+                    let line = cx.theme().primary;
+                    match before {
+                        true => style.border_t_2().border_color(line),
+                        false => style.border_b_2().border_color(line),
+                    }
+                })
         }));
         self
     }
@@ -57,21 +65,23 @@ impl ReorderDropZones {
 impl RenderOnce for ReorderDropZones {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let key = Arc::new(self.id);
-        let strip = |name: &'static str, at: usize| {
+        let strip = |name: &'static str, at: usize, before: bool| {
             let zone = div()
                 .id(ElementId::NamedChild(key.clone(), name.into()))
                 .absolute()
                 .left_0()
                 .right_0();
-            self.wires.iter().fold(zone, |zone, wire| wire(zone, at))
+            self.wires
+                .iter()
+                .fold(zone, |zone, wire| wire(zone, at, before))
         };
 
         div()
             .absolute()
             .inset_0()
-            .child(strip("before", self.index).top_0().h(self.split))
+            .child(strip("before", self.index, true).top_0().h(self.split))
             .child(
-                strip("after", self.index + 1)
+                strip("after", self.index + 1, false)
                     .bottom_0()
                     .h(self.height - self.split),
             )

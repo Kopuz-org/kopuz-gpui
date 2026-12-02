@@ -15,7 +15,9 @@ use api::{
     SearchResults, SearchSuggestion, Table,
 };
 use components::format::{t, t_with};
-use components::{Badge, CommandRow, EmptyState, KeyHint, SearchField, icons, motion, style};
+use components::{
+    Badge, CommandRow, EmptyState, KeyHint, Loading, SearchField, icons, motion, style,
+};
 use gpui_kit::component::input::{Escape, IndentInline, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -40,6 +42,9 @@ const PANEL_WIDTH: Pixels = px(620.);
 const ROW: Pixels = px(40.);
 /// How many rows the list shows before it scrolls.
 const SHOWN: usize = 11;
+const SHOWN_MAX: usize = 20;
+/// The share of the room the list may fill before it scrolls.
+const SHOWN_SHARE: f32 = 0.6;
 /// Where the panel's top edge sits, as a share of the window: fixed, so the input never moves.
 const TOP: f32 = 0.15;
 /// What the panel leaves under itself at its tallest, as a share of the window.
@@ -111,6 +116,8 @@ enum Act {
     },
     /// Put a remembered query back in the box.
     Recall(SharedString),
+    /// Ask the daemon for the tracks again after a failed search.
+    Retry,
     /// Hand the query to Discover, which shows every match rather than the best few.
     Browse(SharedString),
     /// One of a plugin's actions, run on what the palette was opened for.
@@ -119,6 +126,10 @@ enum Act {
 
 /// One drawn row, already ranked.
 struct Item {
+    /// Names the row across rebuilds, so the highlight follows it when results land above it.
+    key: SharedString,
+    /// A destructive command, painted in the danger colour.
+    danger: bool,
     title: SharedString,
     subtitle: Option<SharedString>,
     icon: &'static str,
@@ -134,6 +145,8 @@ struct Item {
 enum Line {
     Head(SharedString),
     Row(usize),
+    /// Tracks are still being asked for; drawn as a spinner row under their heading.
+    Busy,
 }
 
 type Answer = Pin<Box<dyn Future<Output = Result<SearchResults, ApiError>> + Send>>;
@@ -183,6 +196,10 @@ pub struct Palette {
     /// The track keys behind the track rows, in the order they are drawn.
     keys: Vec<String>,
     selected: usize,
+    /// The highlight was moved by hand, so a rebuild keeps it on its row rather than resetting it.
+    moved: bool,
+    /// The keyboard is scrolling, so a pointer resting over the list must not take the highlight.
+    pointer_parked: bool,
     open: bool,
     // Its own fade, so it can fold away after the shell stops asking for it.
     fade: motion::Fade,
@@ -241,6 +258,8 @@ impl Palette {
             lines: Vec::new(),
             keys: Vec::new(),
             selected: 0,
+            moved: false,
+            pointer_parked: false,
             open,
             fade: motion::Fade::hidden(),
             scroll: UniformListScrollHandle::new(),
@@ -258,6 +277,7 @@ impl Palette {
         self.mode = Mode::default();
         self.drill = None;
         self.selected = 0;
+        self.moved = false;
         self.debounce.cancel();
         self.was_focused = window.focused(cx);
         self.load(cx);
@@ -336,6 +356,7 @@ impl Palette {
         self.mode = mode;
         self.query = query.to_string();
         self.selected = 0;
+        self.moved = false;
         self.schedule(cx);
         self.rebuild(cx);
     }
@@ -387,6 +408,8 @@ impl Palette {
 
     fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.selected = mode::step(self.selected, self.items.len(), forward);
+        self.moved = true;
+        self.pointer_parked = true;
         self.reveal();
         cx.notify();
     }
@@ -414,6 +437,7 @@ impl Palette {
         };
         self.drill = Some(target);
         self.selected = 0;
+        self.moved = false;
         self.input
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.typed.clear();
@@ -430,6 +454,7 @@ impl Palette {
             return;
         }
         self.selected = 0;
+        self.moved = false;
         self.input
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.typed.clear();
@@ -452,6 +477,12 @@ impl Palette {
             self.input
                 .update(cx, |state, cx| state.set_value(query, window, cx));
             self.typed(cx);
+            return;
+        }
+        if let Act::Retry = act {
+            if let Some(tracks) = self.tracks.clone() {
+                tracks.update(cx, |query, cx| query.refresh(cx));
+            }
             return;
         }
         self.remember_search(cx);
@@ -505,7 +536,7 @@ impl Palette {
                 Chrome::global(cx).update(cx, |chrome, cx| chrome.set_search(query, cx));
                 Navigator::global(cx).update(cx, |navigator, cx| navigator.go(Route::Discover, cx));
             }
-            Act::Recall(_) => {}
+            Act::Recall(_) | Act::Retry => {}
         }
     }
 
@@ -580,7 +611,7 @@ impl Palette {
         self.keys.clear();
         if let Some(target) = self.drill.clone() {
             let found = self.command_items(&target, cx);
-            section(&mut lines, &mut items, target.label(), found);
+            section(&mut lines, &mut items, target.label(), found, false);
         } else {
             let playing = self.now_playing(cx);
             let leads = store::layout(cx).palette.current_track_first;
@@ -590,7 +621,12 @@ impl Palette {
                 playing.is_some() && leads,
             );
             for part in parts {
-                let found = self.part_items(part, playing.as_ref(), cx);
+                let mut found = self.part_items(part, playing.as_ref(), cx);
+                let retry = (part == Part::Tracks)
+                    .then(|| self.retry_item(cx))
+                    .flatten();
+                let busy = part == Part::Tracks && retry.is_none() && self.searching(cx);
+                found.extend(retry);
                 let title = match (part, playing.as_ref()) {
                     // The block names the track once, so its rows do not each repeat it.
                     (Part::CurrentTrack, Some(target)) => t_with(
@@ -599,16 +635,26 @@ impl Palette {
                     ),
                     _ => t(part.label()),
                 };
-                section(&mut lines, &mut items, title, found);
+                section(&mut lines, &mut items, title, found, busy);
             }
             // Last, because enter belongs to the best hit: the way out of the best few and into all of them.
-            section(&mut lines, &mut items, t("discover"), self.browse_item());
+            section(
+                &mut lines,
+                &mut items,
+                t("discover"),
+                self.browse_item(),
+                false,
+            );
         }
+        let held = self
+            .moved
+            .then(|| self.items.get(self.selected).map(|item| item.key.clone()));
         self.items = items;
         self.lines = lines;
-        if self.selected >= self.items.len() {
-            self.selected = 0;
-        }
+        self.selected = held
+            .flatten()
+            .and_then(|key| self.items.iter().position(|item| item.key == key))
+            .unwrap_or(0);
         self.reveal();
         cx.notify();
     }
@@ -631,7 +677,18 @@ impl Palette {
                 Some(target) => self.command_items(target, cx),
                 None => Vec::new(),
             },
-            Part::Commands => self.command_items(&Target::None, cx),
+            Part::Commands => {
+                let mut items = self.command_items(&Target::None, cx);
+                let sources = SourcesModel::global(cx).read(cx).sources().to_vec();
+                for source in sources {
+                    let target = Target::Source {
+                        id: source.id.clone().into(),
+                        name: source.name.clone().into(),
+                    };
+                    items.extend(self.command_items(&target, cx));
+                }
+                items
+            }
             Part::RecentCommands => self.recent_command_items(cx),
             Part::RecentSearches => self.recent_search_items(cx),
             Part::Suggestions => self.suggestion_items(cx),
@@ -684,6 +741,8 @@ impl Palette {
                 let title = SharedString::from(action.label.clone());
                 let score = fuzzy::score(&title, &self.query)?;
                 let item = Item {
+                    key: SharedString::from(format!("plugin:{}:{title}", action.plugin)),
+                    danger: false,
                     title,
                     subtitle: Some(SharedString::from(action.plugin.clone())),
                     icon: icons::GEARS,
@@ -705,6 +764,8 @@ impl Palette {
         cx: &gpui_kit::App,
     ) -> Item {
         Item {
+            key: SharedString::from(format!("cmd:{}:{}", command.id, target.label())),
+            danger: command.danger,
             title,
             subtitle: None,
             icon: command.icon.unwrap_or(icons::MORE),
@@ -718,12 +779,42 @@ impl Palette {
         }
     }
 
+    /// Whether the track search is out for the text now in the box.
+    fn searching(&self, cx: &gpui_kit::App) -> bool {
+        self.drill.is_none()
+            && self.mode == Mode::Everything
+            && !self.query.is_empty()
+            && (self.answered != self.asked
+                || self
+                    .tracks
+                    .as_ref()
+                    .is_some_and(|tracks| tracks.read(cx).is_loading()))
+    }
+
+    /// The row a failed track search leaves under Tracks, which Enter retries.
+    fn retry_item(&self, cx: &gpui_kit::App) -> Option<Item> {
+        let failed = !self.query.is_empty() && self.tracks.as_ref()?.read(cx).error().is_some();
+        failed.then(|| Item {
+            key: SharedString::new_static("retry:tracks"),
+            danger: false,
+            title: t("palette_search_failed"),
+            subtitle: Some(t("retry")),
+            icon: icons::WARNING,
+            hint: None,
+            act: Act::Retry,
+            target: None,
+            faded: false,
+        })
+    }
+
     /// The row that hands the query on to Discover; a blank box has nothing to hand over.
     fn browse_item(&self) -> Vec<Item> {
         if self.query.is_empty() {
             return Vec::new();
         }
         vec![Item {
+            key: SharedString::from(format!("browse:{}", self.query)),
+            danger: false,
             title: t_with(
                 "palette_all_results",
                 &[("query", self.query.clone().into())],
@@ -763,6 +854,8 @@ impl Palette {
             .iter()
             .take(held.recents)
             .map(|query| Item {
+                key: SharedString::from(format!("recall:{query}")),
+                danger: false,
                 title: SharedString::from(query.clone()),
                 subtitle: None,
                 icon: icons::SEARCH,
@@ -789,6 +882,8 @@ impl Palette {
             .take(MANY)
             .enumerate()
             .map(|(at, track)| Item {
+                key: SharedString::from(format!("track:{}", track.key)),
+                danger: false,
                 title: SharedString::from(track.title.clone()),
                 subtitle: Some(SharedString::from(track.artist.clone())),
                 icon: icons::MUSIC,
@@ -822,6 +917,8 @@ impl Palette {
             .filter_map(|suggestion| match &suggestion.item {
                 Some(item) => suggested_item(item, cx),
                 None => Some(Item {
+                    key: SharedString::from(format!("suggest:{}", suggestion.text)),
+                    danger: false,
                     title: SharedString::from(suggestion.text.clone()),
                     subtitle: None,
                     icon: match suggestion.from_history {
@@ -863,6 +960,8 @@ impl Palette {
             scored.push((
                 score,
                 Item {
+                    key: SharedString::from(format!("album:{}", album.id)),
+                    danger: false,
                     title: SharedString::from(album.title.clone()),
                     subtitle: Some(SharedString::from(album.artist.clone())),
                     icon: icons::DISC,
@@ -895,6 +994,8 @@ impl Palette {
                 Some((
                     score,
                     Item {
+                        key: SharedString::from(format!("artist:{}", artist.key)),
+                        danger: false,
                         title: SharedString::from(artist.name.clone()),
                         subtitle: Some(t_with(
                             "track_count",
@@ -926,6 +1027,8 @@ impl Palette {
                 Some((
                     score,
                     Item {
+                        key: SharedString::from(format!("playlist:{}", playlist.id)),
+                        danger: false,
                         title: SharedString::from(playlist.name.clone()),
                         subtitle: Some(t_with(
                             "track_count",
@@ -956,6 +1059,8 @@ impl Palette {
                 Some((
                     score,
                     Item {
+                        key: SharedString::from(format!("go:{}", place.name)),
+                        danger: false,
                         title,
                         subtitle: None,
                         icon: place.icon,
@@ -980,6 +1085,8 @@ impl Palette {
                 Some((
                     score,
                     Item {
+                        key: SharedString::from(format!("setting:{}:{title}", entry.slug)),
+                        danger: false,
                         title: title.clone(),
                         subtitle: Some(t("settings")),
                         icon: icons::SETTINGS,
@@ -1000,6 +1107,10 @@ impl Palette {
 
 /// A direct hit the source suggested: a song plays, anything else opens where its tile would.
 fn suggested_item(item: &CatalogItem, cx: &gpui_kit::App) -> Option<Item> {
+    let key = match &item.track {
+        Some(track) => format!("song:{}", track.key),
+        None => format!("catalog:{}", item.title),
+    };
     let (act, icon, target) = match &item.track {
         Some(track) => (
             Act::Song(track.key.clone()),
@@ -1019,6 +1130,8 @@ fn suggested_item(item: &CatalogItem, cx: &gpui_kit::App) -> Option<Item> {
         }
     };
     Some(Item {
+        key: SharedString::from(key),
+        danger: false,
         title: SharedString::from(item.title.clone()),
         subtitle: item.subtitle.clone().map(SharedString::from),
         icon,
@@ -1030,8 +1143,14 @@ fn suggested_item(item: &CatalogItem, cx: &gpui_kit::App) -> Option<Item> {
 }
 
 /// Add one block under its heading; a block that matched nothing is not drawn at all.
-fn section(lines: &mut Vec<Line>, items: &mut Vec<Item>, title: SharedString, found: Vec<Item>) {
-    if found.is_empty() {
+fn section(
+    lines: &mut Vec<Line>,
+    items: &mut Vec<Item>,
+    title: SharedString,
+    found: Vec<Item>,
+    busy: bool,
+) {
+    if found.is_empty() && !busy {
         return;
     }
     lines.push(Line::Head(title));
@@ -1039,15 +1158,19 @@ fn section(lines: &mut Vec<Line>, items: &mut Vec<Item>, title: SharedString, fo
         lines.push(Line::Row(items.len()));
         items.push(item);
     }
+    if busy {
+        lines.push(Line::Busy);
+    }
 }
 
 /// A `uniform_list` needs a definite height: the rows it has, capped by the panel and the window.
 fn list_height(count: usize, row: Pixels, room: Pixels) -> Pixels {
+    let shown = (((room * SHOWN_SHARE) / row).floor() as usize).clamp(SHOWN, SHOWN_MAX);
     let wanted = row * count as f32;
-    let capped = if wanted < row * SHOWN as f32 {
+    let capped = if wanted < row * shown as f32 {
         wanted
     } else {
-        row * SHOWN as f32
+        row * shown as f32
     };
     let floor = row * 4.;
     if room < floor {
@@ -1089,9 +1212,11 @@ impl Palette {
             .hint(item.hint.clone())
             .chosen(index == self.selected)
             .faded(item.faded)
+            .danger(item.danger)
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                if *over && this.selected != index {
+                if *over && !this.pointer_parked && this.selected != index {
                     this.selected = index;
+                    this.moved = true;
                     cx.notify();
                 }
             }))
@@ -1128,13 +1253,14 @@ impl Palette {
             )
     }
 
-    fn empty(&self) -> EmptyState {
+    fn empty(&self) -> AnyElement {
         EmptyState::new(match self.query.is_empty() {
             true => t("palette_empty"),
             false => t_with("no_results_found", &[("query", self.query.clone().into())]),
         })
         .icon(icons::SEARCH)
         .compact()
+        .into_any_element()
     }
 }
 
@@ -1238,26 +1364,45 @@ impl Render for Palette {
                     .when(count == 0, |panel| panel.child(self.empty()))
                     .when(count > 0, |panel| {
                         panel.child(
-                            div().w_full().h(height).py_1().child(
-                                uniform_list(
-                                    "palette-list",
-                                    count,
-                                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                        range
-                                            .map(|at| match &this.lines[at] {
-                                                Line::Head(title) => {
-                                                    this.head(title.clone(), cx).into_any_element()
-                                                }
-                                                Line::Row(index) => {
-                                                    this.row(*index, cx).into_any_element()
-                                                }
-                                            })
-                                            .collect()
-                                    }),
-                                )
-                                .track_scroll(&self.scroll)
-                                .size_full(),
-                            ),
+                            div()
+                                .w_full()
+                                .h(height)
+                                .py_1()
+                                .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                    if this.pointer_parked {
+                                        this.pointer_parked = false;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(
+                                    uniform_list(
+                                        "palette-list",
+                                        count,
+                                        cx.processor(
+                                            |this, range: std::ops::Range<usize>, _, cx| {
+                                                range
+                                                    .map(|at| match &this.lines[at] {
+                                                        Line::Head(title) => this
+                                                            .head(title.clone(), cx)
+                                                            .into_any_element(),
+                                                        Line::Row(index) => {
+                                                            this.row(*index, cx).into_any_element()
+                                                        }
+                                                        Line::Busy => h_flex()
+                                                            .h(row_height(cx))
+                                                            .w_full()
+                                                            .px_5()
+                                                            .items_center()
+                                                            .child(Loading::new().compact())
+                                                            .into_any_element(),
+                                                    })
+                                                    .collect()
+                                            },
+                                        ),
+                                    )
+                                    .track_scroll(&self.scroll)
+                                    .size_full(),
+                                ),
                         )
                     })
                     .when(!touch, |panel| panel.child(self.footer(cx))),
@@ -1292,5 +1437,22 @@ mod tests {
     #[test]
     fn nothing_held_offers_nothing() {
         assert!(Suggested::default().for_query("portishead").is_empty());
+    }
+
+    #[test]
+    fn the_list_grows_with_the_room_but_never_under_its_floor() {
+        assert_eq!(list_height(30, px(40.), px(744.)), px(440.));
+        assert_eq!(list_height(30, px(40.), px(1390.)), px(800.));
+        assert_eq!(list_height(3, px(40.), px(1390.)), px(120.));
+    }
+
+    #[test]
+    fn a_search_still_out_draws_a_spinner_row_under_its_heading() {
+        let (mut lines, mut items) = (Vec::new(), Vec::new());
+        section(&mut lines, &mut items, "Tracks".into(), Vec::new(), true);
+        assert!(matches!(lines.as_slice(), [Line::Head(_), Line::Busy]));
+        let (mut lines, mut items) = (Vec::new(), Vec::new());
+        section(&mut lines, &mut items, "Tracks".into(), Vec::new(), false);
+        assert!(lines.is_empty());
     }
 }

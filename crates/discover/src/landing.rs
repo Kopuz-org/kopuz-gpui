@@ -1,7 +1,6 @@
 //! The Discover landing: the source's mixes, a row per page it declares, and the library's forgotten corners.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use api::{
     AlbumInfo, AlbumPage, ArtworkRef, CatalogShelf, DiscoverRows, PageEntry, SourceCapabilities,
@@ -9,17 +8,16 @@ use api::{
 };
 use components::format::{t, text};
 use components::{
-    Carousel, EmptyState, GENRE_TILE_GAP, GenreCard, PageHeader, PlayState, SearchTrigger,
-    SectionHeading, Tile, TriggerSize, icons, motion, skeleton, style,
+    Carousel, EmptyState, GenreCard, PageHeader, PlayState, SearchTrigger, SectionHeading, Slot,
+    Tile, TriggerSize, icons, motion, skeleton, style,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Sizable as _, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
-    pulsating_between,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    Keystroke, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
 };
 use store::{
     Chrome, Invalidation, Link, Pictured, Query, Route, SourcesModel, TablesChanged, Target,
@@ -35,6 +33,8 @@ use crate::states;
 /// Enough placeholders to fill a wide window.
 const PLACEHOLDERS: usize = 8;
 const MIXES: &str = "mixes";
+/// Rows held from before a refresh, dimmed while the new answer is out.
+const REFRESHING: f32 = 0.55;
 
 pub struct Landing {
     pages: Vec<PageEntry>,
@@ -42,6 +42,9 @@ pub struct Landing {
     page_rows: Vec<Fetch<Option<CatalogShelf>>>,
     // Bumped per ask; an answer from before a refresh or a source change is dropped.
     generation: u64,
+    // Reads still out, while the rows held from before stay drawn.
+    rows_out: bool,
+    pages_out: usize,
     started: bool,
     // Each row's fade over its placeholder, by row name.
     reveals: HashMap<String, motion::Fade>,
@@ -80,6 +83,8 @@ impl Landing {
             rows: Fetch::Loading,
             page_rows: Vec::new(),
             generation: 0,
+            rows_out: false,
+            pages_out: 0,
             started: false,
             reveals: HashMap::new(),
             shelves: cx.new(Shelves::new),
@@ -121,6 +126,17 @@ impl Landing {
             self.pages = pages;
             self.ask(false, cx);
         } else if pages != self.pages {
+            // A slot is kept only where the same page still sits at its index.
+            self.page_rows = pages
+                .iter()
+                .enumerate()
+                .map(|(index, page)| match self.pages.get(index) {
+                    Some(held) if held.id == page.id => {
+                        self.page_rows.get(index).cloned().unwrap_or_default()
+                    }
+                    _ => Fetch::Loading,
+                })
+                .collect();
             self.pages = pages;
             self.ask_pages(cx);
         }
@@ -155,25 +171,29 @@ impl Landing {
     }
 
     /// "Browse genres": a card per genre the library's albums are filed under, once the albums are in.
-    fn genre_grid(&self, cx: &App) -> Option<AnyElement> {
-        let albums = self.albums.as_ref()?.read(cx);
-        albums.value()?;
+    fn genre_grid(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let ready = self
+            .albums
+            .as_ref()
+            .is_some_and(|albums| albums.read(cx).value().is_some());
+        if !ready {
+            return None;
+        }
         let body = match self.genres.is_empty() {
             true => div()
                 .text_sm()
-                .text_color(style::white(style::TEXT_MUTED, cx))
+                .text_color(style::ink(style::TEXT_MUTED, cx))
                 .child(t("no_genres_found"))
                 .into_any_element(),
-            false => div()
-                .flex()
-                .flex_wrap()
-                .gap(GENRE_TILE_GAP)
-                .children(
-                    self.genres
-                        .iter()
-                        .map(|(name, cover)| GenreCard::new(name.clone(), cover.clone())),
-                )
-                .into_any_element(),
+            false => components::genre_grid(
+                "discover-genres",
+                self.genres
+                    .iter()
+                    .map(|(name, cover)| GenreCard::new(name.clone(), cover.clone()))
+                    .collect(),
+                window,
+                cx,
+            ),
         };
         Some(
             v_flex()
@@ -192,9 +212,18 @@ impl Landing {
         self.ask_pages(cx);
     }
 
+    /// Whether an answer is on its way while rows held from before stay drawn.
+    fn refreshing(&self) -> bool {
+        self.rows_out || self.pages_out > 0
+    }
+
     fn ask_rows(&mut self, fresh: bool, cx: &mut Context<Self>) {
         let generation = self.generation;
-        self.rows = Fetch::Loading;
+        // Rows already in stay up, dimmed, until the new answer replaces them.
+        if !matches!(self.rows, Fetch::Ready(_)) {
+            self.rows = Fetch::Loading;
+        }
+        self.rows_out = true;
         cx.notify();
         let call = Link::global(cx).call(move |api| async move {
             match fresh {
@@ -210,6 +239,7 @@ impl Landing {
                 if this.generation != generation {
                     return;
                 }
+                this.rows_out = false;
                 this.rows = match result {
                     Ok(rows) => {
                         let mixes = CatalogShelf {
@@ -234,7 +264,9 @@ impl Landing {
 
     fn ask_pages(&mut self, cx: &mut Context<Self>) {
         let generation = self.generation;
-        self.page_rows = vec![Fetch::Loading; self.pages.len()];
+        // Slots already answered stay as they are; only new indices wait.
+        self.page_rows.resize(self.pages.len(), Fetch::Loading);
+        self.pages_out = self.pages.len();
         cx.notify();
         self._pages = self
             .pages
@@ -254,6 +286,7 @@ impl Landing {
                         if this.generation != generation {
                             return;
                         }
+                        this.pages_out = this.pages_out.saturating_sub(1);
                         let fetched = match result {
                             Ok(detail) => Fetch::Ready(rows::first_shelf(&detail.shelves)),
                             Err(error) => {
@@ -312,6 +345,10 @@ impl Landing {
             fade.snap(false);
             return placeholder_row(&name, self.title(row));
         }
+        if fill == Fill::Failed {
+            fade.snap(false);
+            return self.failed_row(row, cx);
+        }
         let shown = fade.sample(true, motion::MEDIUM, window, cx);
         let content = match (row, &self.rows) {
             (Row::Mixes, _) => self
@@ -338,6 +375,27 @@ impl Landing {
         skeleton::reveal(div().w_full().children(content), placeholder, shown)
     }
 
+    /// A page row whose read failed: its title over the reason, with the way to ask again.
+    fn failed_row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let failure = match row {
+            Row::Page(index) => match self.page_rows.get(index) {
+                Some(Fetch::Failed(error)) => Some(states::Failure::of(error, cx)),
+                _ => None,
+            },
+            _ => None,
+        };
+        v_flex()
+            .w_full()
+            .gap_4()
+            .child(SectionHeading::new(self.title(row)))
+            .children(failure.map(|failure| {
+                failure
+                    .state(cx.listener(|this, _, _, cx| this.ask(false, cx)))
+                    .compact()
+            }))
+            .into_any_element()
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let shortcut = commands::keystroke_for("app.palette", cx)
             .and_then(|held| Keystroke::parse(&held).ok());
@@ -356,6 +414,8 @@ impl Landing {
             .border_color(style::white(style::BORDER, cx))
             .icon(icons::icon(icons::REFRESH))
             .label(t("refresh"))
+            .loading(self.refreshing())
+            .disabled(self.refreshing())
             .on_click(cx.listener(|this, _, _, cx| this.ask(true, cx)));
         if ::theme::mobile::is_compact(cx) {
             return v_flex()
@@ -385,10 +445,12 @@ impl Render for Landing {
             Some(caps) => rows::landing(caps, &self.rows, &self.page_rows),
             None => rows::Landing::Waiting,
         };
+        let refreshing = self.refreshing();
         let body = match landing {
             rows::Landing::Rows(planned) => v_flex()
                 .w_full()
                 .gap_10()
+                .when(refreshing, |rows| rows.opacity(REFRESHING))
                 .children(
                     planned
                         .into_iter()
@@ -408,12 +470,13 @@ impl Render for Landing {
                 .into_any_element(),
             rows::Landing::Failed(error) => div()
                 .pt_16()
-                .child(EmptyState::failed(
-                    states::catalog_failure(&error),
-                    cx.listener(|this, _, _, cx| this.ask(true, cx)),
-                ))
+                .child(
+                    states::Failure::of(&error, cx)
+                        .state(cx.listener(|this, _, _, cx| this.ask(true, cx))),
+                )
                 .into_any_element(),
         };
+        let genres = self.genre_grid(window, cx);
         div()
             .id("discover")
             .size_full()
@@ -431,7 +494,7 @@ impl Render for Landing {
                     })
                     .child(self.header(cx))
                     .child(body)
-                    .children(self.genre_grid(cx)),
+                    .children(genres),
             )
     }
 }
@@ -458,23 +521,18 @@ fn placeholder_row(name: &str, title: SharedString) -> AnyElement {
         title,
         PLACEHOLDERS,
         TILE,
-        move |slot, _, cx| pulsing(&prefix, slot, cx),
+        move |slot, _, _, cx| pulsing(&prefix, slot, cx),
     )
     .gap(GAP)
     .into_any_element()
 }
 
 fn pulsing(prefix: &SharedString, slot: usize, cx: &App) -> AnyElement {
-    div()
-        .child(skeleton::shelf_tile(TILE, cx))
-        .with_animation(
-            SharedString::from(format!("{prefix}-{slot}")),
-            Animation::new(Duration::from_millis(1100))
-                .repeat()
-                .with_easing(pulsating_between(0.4, 1.)),
-            |tile, delta| tile.opacity(delta),
-        )
-        .into_any_element()
+    motion::pulse(
+        div().child(skeleton::shelf_tile(TILE, cx)),
+        SharedString::from(format!("{prefix}-{slot}")),
+        cx,
+    )
 }
 
 /// Albums nobody has played: each tile opens its album.
@@ -485,9 +543,12 @@ fn albums_row(title: SharedString, albums: &[AlbumInfo], handle: &ScrollHandle) 
         title,
         albums.len(),
         TILE,
-        move |index, _, _| {
+        move |index, slot, _, _| {
             let album = &albums[index];
-            components::album_tile(album).size(TILE).into_any_element()
+            components::album_tile(album)
+                .size(TILE)
+                .slot(slot)
+                .into_any_element()
         },
     )
     .gap(GAP)
@@ -503,20 +564,21 @@ fn tracks_row(title: SharedString, tracks: &[TrackInfo], handle: &ScrollHandle) 
         title,
         tracks.len(),
         TILE,
-        move |index, _, _| track_tile(&tracks[index]),
+        move |index, slot, _, _| track_tile(&tracks[index], slot),
     )
     .gap(GAP)
     .handle(handle.clone())
     .into_any_element()
 }
 
-fn track_tile(track: &TrackInfo) -> AnyElement {
+fn track_tile(track: &TrackInfo, slot: Slot) -> AnyElement {
     let key = track.key.clone();
     let press = key.clone();
     Tile::new(
         SharedString::from(format!("forgotten-{}", track.uid)),
         track.title.clone(),
     )
+    .slot(slot)
     .subtitle(track.artist.clone())
     .artwork(track.artwork.as_ref())
     .size(TILE)
@@ -555,10 +617,12 @@ mod tests {
         let pages = [
             PageEntry {
                 id: "FEmusic_charts".into(),
+                landing: true,
                 ..PageEntry::default()
             },
             PageEntry {
                 id: "FEmusic_new_releases".into(),
+                landing: true,
                 ..PageEntry::default()
             },
         ];

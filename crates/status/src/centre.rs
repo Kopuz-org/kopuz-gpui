@@ -54,7 +54,7 @@ impl NoticeCentre {
 }
 
 impl Render for NoticeCentre {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let notices = Notices::global(cx);
         let entries: Vec<AnyElement> = notices
             .read(cx)
@@ -83,7 +83,7 @@ impl Render for NoticeCentre {
                         .id("notice-rows")
                         .w_full()
                         .py_1()
-                        .max_h(crate::LIST_HEIGHT)
+                        .max_h(crate::list_height(window, cx))
                         .overflow_y_scroll()
                         .children(entries),
                 )

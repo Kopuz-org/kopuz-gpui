@@ -7,15 +7,17 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable,
+    AnyElement, Bounds, ClickEvent, Context, EntityId, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled,
     UniformListScrollHandle, WeakEntity, Window, actions, canvas, div, px, uniform_list,
 };
 use store::{RowEdit, RowScope, Target};
 
 use crate::columns::{self, Layout};
+use crate::focus;
 use crate::format::t;
 use crate::menus;
+use crate::reorder::{MoveRowDown, MoveRowUp, ReorderDropZones};
 use crate::selection::Selection;
 use crate::style;
 use crate::track_row::TrackRow;
@@ -46,6 +48,8 @@ pub struct TrackListOptions {
     pub show_index: bool,
     pub show_cover: bool,
     pub show_album: bool,
+    /// False on an artist's own page when no row credits anyone else.
+    pub show_artist: bool,
     pub track_numbers: bool,
     pub selectable: bool,
     pub now_playing: NowPlaying,
@@ -57,6 +61,7 @@ impl Default for TrackListOptions {
             show_index: true,
             show_cover: true,
             show_album: true,
+            show_artist: true,
             track_numbers: false,
             selectable: true,
             now_playing: NowPlaying::ByKey,
@@ -66,12 +71,51 @@ impl Default for TrackListOptions {
 
 pub use store::TrackActions;
 
+/// The columns a list draws for `options`; the artist column goes when the page has no use for it.
+pub(crate) fn page_layout(options: TrackListOptions) -> Layout {
+    columns::standard(options.show_album)
+        .iter()
+        .filter(|shown| options.show_artist || shown.spec.id != "artist")
+        .cloned()
+        .collect()
+}
+
+/// A row as its artist's own page bills it: the other credited artists only, the page artist dropped by key.
+pub fn beside(mut row: TrackInfo, artist: &str) -> TrackInfo {
+    let kept: Vec<_> = row
+        .credits
+        .iter()
+        .filter(|credit| credit.key.as_deref() != Some(artist))
+        .cloned()
+        .collect();
+    if kept.len() == row.credits.len() {
+        return row;
+    }
+    row.artist = kept
+        .iter()
+        .map(|credit| credit.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    row.credits = kept;
+    row
+}
+
+/// A two-line row is never shorter than the media row, whatever the density.
+pub fn row_height(stacked: bool, window: &Window) -> Pixels {
+    let base = style::to_px(style::row_height(), window);
+    match stacked {
+        true => base.max(style::media_row()),
+        false => base,
+    }
+}
+
 /// What the page has to answer for; the list owns selection and the cursor, nothing else.
 #[derive(Debug, Clone)]
 pub enum TrackListEvent {
     /// A row was activated; the page decides what queue that starts.
     Play(usize),
-    RemoveFromPlaylist(usize),
+    /// Row indices, ascending; the page removes them highest first.
+    RemoveFromPlaylist(Vec<usize>),
     Delete(Vec<String>),
     PlayNext(Vec<String>),
     Queue(Vec<String>),
@@ -88,6 +132,8 @@ pub enum TrackListEvent {
 pub struct TrackDrag {
     pub keys: std::sync::Arc<[String]>,
     pub label: SharedString,
+    /// The list and row the drag left, which only that list's own reorder drops accept.
+    pub origin: Option<(EntityId, usize)>,
 }
 
 impl Render for TrackDrag {
@@ -115,6 +161,9 @@ pub struct TrackList {
     row_images: bool,
     stored: HashSet<String>,
     bound: Vec<gpui_kit::Subscription>,
+    /// The list's own width as last measured; `None` until its first layout.
+    available: Option<Pixels>,
+    rem: Pixels,
 }
 
 actions!(
@@ -158,6 +207,8 @@ impl TrackList {
             row_images: true,
             stored: HashSet::new(),
             bound: Vec::new(),
+            available: None,
+            rem: px(16.),
         }
     }
 
@@ -274,13 +325,71 @@ impl TrackList {
         self.selection.is_active()
     }
 
+    /// The indices of the selected rows, ascending.
+    fn selected_indices(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.selection.contains(&row.key))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// What taking `index` out of a playlist removes: the whole selection when the row is in it.
+    fn removal(&self, index: usize) -> Vec<usize> {
+        match self
+            .rows
+            .get(index)
+            .is_some_and(|row| self.selection.contains(&row.key))
+        {
+            true => self.selected_indices(),
+            false => vec![index],
+        }
+    }
+
+    fn event_for(&self, edit: RowEdit) -> TrackListEvent {
+        match edit {
+            RowEdit::Reorder { from, to } => TrackListEvent::Reorder { from, to },
+            RowEdit::RemoveFromPlaylist(index) => {
+                TrackListEvent::RemoveFromPlaylist(self.removal(index))
+            }
+            RowEdit::Delete(keys) => TrackListEvent::Delete(keys),
+        }
+    }
+
     /// What a row's menu acts on: the whole selection when the row is in it, else the row alone.
     fn scope(&self, index: usize) -> RowScope {
         let list = self.me.clone();
         RowScope::new(index, self.rows.len(), self.row_actions, move |edit, cx| {
-            list.update(cx, |_, cx| cx.emit(TrackListEvent::from(edit)))
-                .ok();
+            list.update(cx, |list, cx| {
+                let event = list.event_for(edit);
+                cx.emit(event);
+            })
+            .ok();
         })
+    }
+
+    /// Alt+arrow: move the cursor row one place, keeping the cursor on it.
+    fn move_row(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(from) = self
+            .selection
+            .cursor()
+            .filter(|_| self.row_actions.reorder && self.selection.count(self.rows.len()) <= 1)
+        else {
+            cx.propagate();
+            return;
+        };
+        let Some(to) = from
+            .checked_add_signed(step)
+            .filter(|to| *to < self.rows.len())
+        else {
+            return;
+        };
+        self.selection.set_cursor(Some(to));
+        self.scroll_to(to);
+        self.reveal_on_page(to);
+        cx.notify();
+        cx.emit(TrackListEvent::Reorder { from, to });
     }
 
     fn row_target(&self, index: usize) -> Target {
@@ -335,8 +444,15 @@ impl TrackList {
             return;
         }
         if self.row_actions.remove_from_playlist {
-            if let Some(index) = self.selection.cursor() {
-                cx.emit(TrackListEvent::RemoveFromPlaylist(index));
+            let indices = match self.selection.is_active() {
+                true => self.selected_indices(),
+                false => self.selection.cursor().into_iter().collect(),
+            };
+            if !indices.is_empty() {
+                cx.emit(TrackListEvent::RemoveFromPlaylist(indices));
+                if self.selection.is_active() {
+                    self.clear_selection(cx);
+                }
             }
             return;
         }
@@ -345,11 +461,22 @@ impl TrackList {
             return;
         }
         let label = self.focus_target().label();
+        let from_disk = store::SourcesModel::global(cx)
+            .read(cx)
+            .capabilities()
+            .delete_from_disk;
+        let (title, body) = (
+            match from_disk {
+                true => t("delete_from_disk"),
+                false => t("remove_from_library"),
+            },
+            crate::dialogs::delete_tracks_body(&label, keys.len(), from_disk),
+        );
         let list = cx.entity().downgrade();
         crate::dialogs::confirm(
             crate::dialogs::ConfirmKind::Delete,
-            t("delete"),
-            label,
+            title,
+            body,
             move |_, cx| {
                 list.update(cx, |_, cx| cx.emit(TrackListEvent::Delete(keys.clone())))
                     .ok();
@@ -465,10 +592,26 @@ impl TrackList {
 
     /// The columns the rows draw, for a page's header to sit over them.
     pub fn layout(&self) -> Layout {
-        columns::standard(self.options.show_album)
+        let standard = page_layout(self.options);
+        match self.available {
+            Some(available) => columns::fit(&standard, available, self.rem),
+            None => standard,
+        }
     }
 
-    fn row(&self, index: usize, columns: &Layout, cx: &mut Context<Self>) -> AnyElement {
+    /// Whether the list is too narrow for columns and draws two-line rows instead.
+    pub fn stacked(&self) -> bool {
+        self.available
+            .is_some_and(|width| columns::should_stack(&page_layout(self.options), width, self.rem))
+    }
+
+    fn row(
+        &self,
+        index: usize,
+        columns: &Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(track) = self.rows.get(index) else {
             return div().into_any_element();
         };
@@ -483,6 +626,7 @@ impl TrackList {
             };
             SharedString::from(number.to_string())
         });
+        let height = row_height(self.stacked(), window);
         let target = self.row_target(index);
         // A row inside a selection drags the selection; the queue is where it lands.
         let keys: Vec<String> = match selected {
@@ -497,7 +641,7 @@ impl TrackList {
         );
         TrackRow::new(track, index)
             .columns(columns.clone())
-            .height(style::row_height())
+            .height(height)
             .lead(lead)
             .cover(self.options.show_cover && self.row_images)
             .playing(playing)
@@ -505,9 +649,29 @@ impl TrackList {
             .selected(selected)
             .picking(self.options.selectable && self.selection.is_active())
             .cursor(self.selection.cursor() == Some(index))
+            .stacked(self.stacked())
             .drag(TrackDrag {
                 keys: keys.into(),
                 label,
+                origin: Some((cx.entity_id(), index)),
+            })
+            .when(self.row_actions.reorder, |row| {
+                let (list, id) = (self.me.clone(), cx.entity_id());
+                row.drop_zones(
+                    ReorderDropZones::new(("track-row-drop", index), height, index)
+                        .on_drop::<TrackDrag>(move |drag, at, _, cx| {
+                            let Some((origin, from)) = drag.origin else {
+                                return;
+                            };
+                            let to = if at > from { at - 1 } else { at };
+                            if origin == id && to != from {
+                                list.update(cx, |_, cx| {
+                                    cx.emit(TrackListEvent::Reorder { from, to })
+                                })
+                                .ok();
+                            }
+                        }),
+                )
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 // A click is also where the arrows should carry on from.
@@ -521,10 +685,19 @@ impl TrackList {
                     this.select_through(index, cx);
                 } else if this.selection.is_active() {
                     this.toggle_selected(index, cx);
-                } else {
+                } else if crate::phone::is_touch(cx) || event.click_count() >= 2 {
                     cx.emit(TrackListEvent::Play(index));
+                } else {
+                    cx.notify();
                 }
             }))
+            .on_play({
+                let list = self.me.clone();
+                move |_, cx| {
+                    list.update(cx, |_, cx| cx.emit(TrackListEvent::Play(index)))
+                        .ok();
+                }
+            })
             .on_pick(cx.listener(move |this, _: &bool, _, cx| this.toggle_selected(index, cx)))
             .when(self.options.selectable, |row| {
                 let list = self.me.clone();
@@ -541,10 +714,21 @@ impl Render for TrackList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.len();
         crate::scroll::smooth_list("track-list", &self.scroll, window, cx);
-        v_flex()
+        let measured = crate::measure::width(("track-list-width", cx.entity_id()), window, cx);
+        let width = measured.get(cx);
+        let rem = window.rem_size();
+        if width != self.available || rem != self.rem {
+            self.available = width;
+            self.rem = rem;
+            cx.notify();
+        }
+        let root = v_flex()
+            .relative()
             .size_full()
+            .child(measured.probe())
             // Without a handle here no list took arrows, Enter, select-all or Escape.
-            .track_focus(&self.focus)
+            .track_focus(&self.focus);
+        focus::space_plays(root, &self.focus)
             .key_context("TrackList")
             .on_action(cx.listener(|this, _: &CursorDown, _, cx| this.move_cursor(1, cx)))
             .on_action(cx.listener(|this, _: &CursorUp, _, cx| this.move_cursor(-1, cx)))
@@ -562,6 +746,8 @@ impl Render for TrackList {
             .on_action(cx.listener(|this, _: &RemoveSelection, window, cx| {
                 this.remove_selection(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &MoveRowUp, _, cx| this.move_row(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveRowDown, _, cx| this.move_row(1, cx)))
             .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
                 if this.selection.is_active() {
                     this.clear_selection(cx);
@@ -589,7 +775,9 @@ impl Render for TrackList {
                             }
                         }
                         let columns = this.layout();
-                        range.map(|index| this.row(index, &columns, cx)).collect()
+                        range
+                            .map(|index| this.row(index, &columns, window, cx))
+                            .collect()
                     }),
                 )
                 .track_scroll(&self.scroll)
@@ -610,19 +798,73 @@ impl Render for TrackList {
     }
 }
 
-impl From<RowEdit> for TrackListEvent {
-    fn from(edit: RowEdit) -> Self {
-        match edit {
-            RowEdit::Reorder { from, to } => TrackListEvent::Reorder { from, to },
-            RowEdit::RemoveFromPlaylist(index) => TrackListEvent::RemoveFromPlaylist(index),
-            RowEdit::Delete(keys) => TrackListEvent::Delete(keys),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::NowPlaying;
+    use super::{NowPlaying, TrackListOptions, beside, page_layout};
+    use crate::columns;
+    use api::{ArtistCredit, TrackInfo};
+
+    fn credit(name: &str, key: Option<&str>) -> ArtistCredit {
+        ArtistCredit {
+            name: name.into(),
+            key: key.map(Into::into),
+        }
+    }
+
+    fn row(credits: Vec<ArtistCredit>) -> TrackInfo {
+        let artist = credits
+            .iter()
+            .map(|credit| credit.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        TrackInfo {
+            artist,
+            credits,
+            ..TrackInfo::default()
+        }
+    }
+
+    fn ids(layout: &columns::Layout) -> Vec<&'static str> {
+        layout.iter().map(|shown| shown.spec.id).collect()
+    }
+
+    #[test]
+    fn beside_drops_the_page_artist_by_key() {
+        let row = beside(
+            row(vec![credit("A", Some("a")), credit("B", Some("b"))]),
+            "a",
+        );
+        assert_eq!(row.artist, "B");
+        assert_eq!(row.credits, vec![credit("B", Some("b"))]);
+    }
+
+    #[test]
+    fn beside_leaves_a_sole_artist_row_blank() {
+        let row = beside(row(vec![credit("A", Some("a"))]), "a");
+        assert_eq!(row.artist, "");
+        assert!(row.credits.is_empty());
+    }
+
+    #[test]
+    fn beside_never_matches_by_name() {
+        let before = row(vec![credit("a", None)]);
+        let after = beside(before.clone(), "a");
+        assert_eq!(after.artist, before.artist);
+        assert_eq!(after.credits, before.credits);
+    }
+
+    #[test]
+    fn page_layout_hides_artist_only_when_asked() {
+        let hidden = TrackListOptions {
+            show_artist: false,
+            ..TrackListOptions::default()
+        };
+        assert_eq!(ids(&page_layout(hidden)), ["title", "album", "duration"]);
+        assert_eq!(
+            ids(&page_layout(TrackListOptions::default())),
+            ids(&columns::standard(true))
+        );
+    }
 
     #[test]
     fn a_listing_waiting_for_its_queue_stays_dark_until_it_plays() {

@@ -1,5 +1,6 @@
 //! The window: the top bar, the routed page, the panels, the player bar, and everything over them.
 
+use components::focus::Escape;
 use components::motion;
 use gpui_kit::component::{ActiveTheme as _, Root, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,10 +35,36 @@ fn playlists_fit(
     width - queue.unwrap_or_default() - playlists >= PAGE_FLOOR
 }
 
+/// What a paned body loses to its gaps: one between each pair of columns, and the padding at its edges.
+fn pane_gaps(gap: Pixels, columns: usize, nav_left: bool) -> Pixels {
+    let edges = match nav_left {
+        true => 1.5,
+        false => 3.,
+    };
+    gap * (columns.saturating_sub(1) as f32 + edges)
+}
+
 /// How dark the scrim under a dialog gets.
 const MODAL_SCRIM: f32 = 0.8;
 
-/// Toasts rise from the bottom edge, so they clear the player bar only while it sits there.
+/// Where toasts rise from: above the bottom bar, or from the top while the sheet holds its transport low.
+fn toast_spot(
+    sheet: bool,
+    bar_on_top: bool,
+    sheet_bar: bool,
+    bar: Pixels,
+    pane_gap: Pixels,
+) -> (gpui_kit::Anchor, Pixels) {
+    let clear_bar = bar + pane_gap * 2. + TOAST_GAP;
+    match (sheet, bar_on_top) {
+        (true, true) if sheet_bar => (gpui_kit::Anchor::TopCenter, clear_bar),
+        (true, _) => (gpui_kit::Anchor::TopCenter, TOAST_GAP),
+        (false, true) => (gpui_kit::Anchor::BottomCenter, TOAST_GAP),
+        (false, false) => (gpui_kit::Anchor::BottomCenter, clear_bar),
+    }
+}
+
+/// Toasts rise from the bottom edge, or the top while the desktop sheet is open.
 fn place_toasts(cx: &mut gpui_kit::App) {
     if theme::mobile::is_compact(cx) {
         let player = match now_playing::has_content(cx) {
@@ -49,22 +76,25 @@ fn place_toasts(cx: &mut gpui_kit::App) {
             true => keyboard + TOAST_GAP,
             false => player + theme::mobile::bottom_chrome(cx) + TOAST_GAP,
         };
-        theme::place_toasts(clearance, cx);
+        theme::place_toasts(gpui_kit::Anchor::BottomCenter, clearance, cx);
         return;
     }
-    let at_top = ConfigModel::global(cx)
-        .read(cx)
-        .config()
-        .ui
-        .player_bar_position
-        == config::PlayerBarPosition::Top;
-    let clearance = match at_top {
-        true => TOAST_GAP,
-        false => {
-            now_playing::bar_height(cx) + components::style::chrome().pane_gap * 2. + TOAST_GAP
-        }
+    let (bar_on_top, sheet_bar) = {
+        let ui = &ConfigModel::global(cx).read(cx).config().ui;
+        (
+            ui.player_bar_position == config::PlayerBarPosition::Top,
+            ui.fullscreen_use_player_bar,
+        )
     };
-    theme::place_toasts(clearance, cx);
+    let sheet = Chrome::global(cx).read(cx).is_sheet_open();
+    let (anchor, offset) = toast_spot(
+        sheet,
+        bar_on_top,
+        sheet_bar,
+        now_playing::bar_height(cx),
+        components::style::chrome().pane_gap,
+    );
+    theme::place_toasts(anchor, offset, cx);
 }
 
 type AppliedTheme = (String, Option<config::CustomTheme>);
@@ -112,7 +142,6 @@ actions!(
     [
         TogglePlayback,
         QuickSearch,
-        Escape,
         Back,
         Forward,
         TogglePlaylistsPanel
@@ -144,6 +173,7 @@ pub struct Shell {
     frame_mode: config::TitlebarMode,
     shown_artwork: Option<api::ArtworkRef>,
     system_ease: crate::system_ease::SystemEase,
+    accent_ease: crate::accent_ease::AccentEase,
     // The route last drawn and the incoming page's fade, kept here so a cached page fades like a new one.
     page_key: String,
     page_fade: motion::Fade,
@@ -157,6 +187,8 @@ pub struct Shell {
     shown: Option<gpui_kit::AnyView>,
     handover: Option<crate::handover::Handover>,
     phone_bar: bool,
+    // The bar height and sheet state the toasts were last placed for.
+    toasts_at: (Pixels, bool),
     // On its own timer: GPUI only renders on a change, and an idle app is when covers want releasing.
     _heartbeat: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -202,7 +234,10 @@ impl Shell {
         let booted = connection.read(cx).is_connected()
             && store::SetupModel::global(cx).read(cx).is_decided();
 
+        let overlays = cx.new(|cx| overlays::Overlays::new(window, cx));
         let subscriptions = vec![
+            // The banners are drawn in the shell's flow, so a change in them has to redraw it.
+            cx.observe(&overlays, |_, _, cx| cx.notify()),
             // The panels size their own slots, so a drag or a toggle has to redraw the shell around them.
             cx.observe(&playlists_panel, |this, panel, cx| {
                 let slot = {
@@ -334,7 +369,7 @@ impl Shell {
             fullscreen: cx.new(|cx| now_playing::NowPlaying::sheet(window, cx)),
             quick_search: cx.new(|cx| palette::Palette::new(window, cx)),
             mini_player: cx.new(|cx| now_playing::NowPlaying::mini(window, cx)),
-            overlays: cx.new(|cx| overlays::Overlays::new(window, cx)),
+            overlays,
             first_run,
             // The window often opens after both answers are in, when no observer would fire again.
             loader: (!booted).then(|| cx.new(|cx| status::Loader::new(started, cx))),
@@ -343,6 +378,7 @@ impl Shell {
             frame_mode,
             shown_artwork: None,
             system_ease: Default::default(),
+            accent_ease: Default::default(),
             page_key: String::new(),
             page_fade: motion::Fade::hidden(),
             page_leaving: None,
@@ -352,6 +388,7 @@ impl Shell {
             shown: None,
             handover: None,
             phone_bar: now_playing::has_content(cx),
+            toasts_at: (px(0.), false),
             _heartbeat: Self::heartbeat(window, cx),
             _subscriptions: subscriptions,
         }
@@ -425,9 +462,8 @@ impl Shell {
         });
     }
 
-    /// The tail of one chain: the palette, a menu, a dialog and a selection all stop Escape first.
-    /// A phone's back arrives as Escape: with nothing left to close it walks back, then leaves the app.
-    pub fn escape(&mut self, cx: &mut Context<Self>) {
+    /// The tail of one Escape chain: close the innermost layer, else hand focus back to the Shell, and on a phone walk back.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The mini window is the innermost thing the Shell can see, and it is a window, not a flag.
         if now_playing::mini_is_open(cx) {
             now_playing::close_mini(cx);
@@ -447,7 +483,11 @@ impl Shell {
             }
             true
         });
-        if closed || !theme::mobile::is_touch(cx) {
+        if closed {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        if !theme::mobile::is_touch(cx) {
             return;
         }
         if Navigator::global(cx).read(cx).can_go_back() {
@@ -574,6 +614,7 @@ impl Shell {
     fn phone_body(
         &mut self,
         page: gpui_kit::AnyElement,
+        banners: gpui_kit::AnyElement,
         show_player_bar: bool,
         panel_open: bool,
         cx: &mut Context<Self>,
@@ -594,6 +635,7 @@ impl Shell {
             .min_w_0()
             .h_full()
             .child(self.topbar.clone())
+            .child(banners)
             .child(
                 div()
                     .w_full()
@@ -649,6 +691,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let banners = self
+            .overlays
+            .update(cx, |overlays, cx| overlays.banners(window, cx));
         components::focus::watch(div())
             .size_full()
             .track_focus(&self.focus)
@@ -656,10 +701,25 @@ impl Shell {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
-                safe_area(div(), cx)
+                safe_area(v_flex(), cx)
                     .size_full()
                     .relative()
-                    .child(self.first_run.clone())
+                    .child(banners)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.first_run.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .h((theme::mobile::keyboard(cx)
+                                - theme::mobile::safe_insets(cx).bottom)
+                                .max(px(0.))),
+                    )
                     .child(self.overlays.clone()),
             )
             .children(self.dialog_scrim(window, cx))
@@ -673,6 +733,14 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _rebuild = profile::Rebuild::new();
+        let spot = (
+            now_playing::bar_height(cx),
+            Chrome::global(cx).read(cx).is_sheet_open() && !theme::mobile::is_compact(cx),
+        );
+        if spot != self.toasts_at {
+            self.toasts_at = spot;
+            place_toasts(cx);
+        }
         // System colors follows the playing cover, which changes without the config changing.
         if self.applied_theme.0 == theme::SYSTEM {
             self.system_ease.follow(window, cx);
@@ -680,6 +748,7 @@ impl Render for Shell {
             // Picking System again snaps to its scheme, as picking any theme does.
             self.system_ease = Default::default();
         }
+        self.accent_ease.follow(window, cx);
         if let Some(loader) = self.loader.clone() {
             let loader = safe_area(div(), cx)
                 .size_full()
@@ -750,10 +819,21 @@ impl Render for Shell {
             .player_bar_position
             == config::PlayerBarPosition::Top;
         let route = Navigator::global(cx).read(cx).current().clone();
+        let route_key = route.key();
+        // A leaving cached page keeps its focus handle alive off-screen, starving Shell shortcuts until focus returns.
+        if !self.page_key.is_empty() && route_key != self.page_key {
+            window.focus(&self.focus, cx);
+        }
         let page = self.router.page(&route, window, cx);
         let previous = self.shown.replace(page.clone());
-        let page = self.page_layer(route.key(), page, previous, window, cx);
+        let page = self.page_layer(route_key, page, previous, window, cx);
         let page = self.handover_layer(page, window, cx);
+        let banners = match compact {
+            true => div().into_any_element(),
+            false => self
+                .overlays
+                .update(cx, |overlays, cx| overlays.banners(window, cx)),
+        };
         // A skin with rounded panes sets the page and the side panel apart as tonal cards.
         let skin = components::style::chrome();
         let paned = skin.pane_radius > px(0.);
@@ -770,14 +850,22 @@ impl Render for Shell {
             true => chrome_metrics.rail_width,
             false => gpui_kit::px(0.),
         };
-        let gaps = match paned {
-            true => skin.pane_gap * 4.,
+        let gaps = |columns: usize| match paned {
+            true => pane_gaps(skin.pane_gap, columns, nav_left),
             false => gpui_kit::px(0.),
         };
+        let rail_column = usize::from(nav_left && !rail_hidden);
+        // Docked beside a page that would fall under its floor, the queue floats over the page edge instead.
+        let queue_floats =
+            window.viewport_size().width - rail_room - gaps(rail_column + 2) - panel_width
+                < PAGE_FLOOR;
+        let queue_docked = panel_open && connected && !queue_floats;
         let playlists_fit = playlists_fit(
-            window.viewport_size().width - rail_room - gaps,
+            window.viewport_size().width
+                - rail_room
+                - gaps(rail_column + 2 + usize::from(queue_docked)),
             playlists_width,
-            (panel_open && connected).then_some(panel_width),
+            queue_docked.then_some(panel_width),
         );
         let playlists_side = store::layout(cx).panel.side;
         let queue_side = store::layout(cx).interface.queue_side;
@@ -791,13 +879,47 @@ impl Render for Shell {
                 )
                 .into_any_element()
         });
-        let queue_column = (dock > 0.).then(|| {
+        let queue_column = (dock > 0. && !queue_floats).then(|| {
             card(div())
                 .flex_shrink_0()
                 .overflow_hidden()
                 .w(panel_width * dock)
                 .opacity(dock)
                 .child(div().w(panel_width).h_full().child(self.side_panel.clone()))
+                .into_any_element()
+        });
+        let queue_overlay = (dock > 0. && queue_floats).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                            Chrome::global(cx).update(cx, |chrome, cx| chrome.set_panel(None, cx));
+                        })
+                        .bg(components::style::black(MODAL_SCRIM * dock, cx)),
+                )
+                .child(
+                    card(div())
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .occlude()
+                        .map(|panel| match queue_side {
+                            Side::Left => panel.left_0(),
+                            Side::Right => panel.right_0(),
+                        })
+                        .w(panel_width)
+                        .max_w_full()
+                        .overflow_hidden()
+                        .opacity(dock)
+                        .bg(cx.theme().background)
+                        .child(self.side_panel.clone()),
+                )
                 .into_any_element()
         });
         let (playlists_left, playlists_right) = match playlists_side {
@@ -815,7 +937,7 @@ impl Render for Shell {
         let body = if compact {
             self.mini_player.clone().into_any_element()
         } else if theme::mobile::is_compact(cx) {
-            self.phone_body(page, show_player_bar, panel_open && connected, cx)
+            self.phone_body(page, banners, show_player_bar, panel_open && connected, cx)
         } else {
             v_flex()
                 .size_full()
@@ -852,14 +974,22 @@ impl Render for Shell {
                         .children(playlists_left)
                         .children(queue_left)
                         .child(
-                            card(div())
+                            card(v_flex())
                                 .h_full()
                                 .flex_1()
                                 .min_w_0()
                                 .relative()
-                                // A disconnect dims the page and banners over it rather than
+                                // The banners push the page down; a disconnect dims it rather than
                                 // replacing the window, so what was on screen stays on screen.
-                                .child(topbar::content_frame(cx).h_full().child(page))
+                                .child(banners)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .child(topbar::content_frame(cx).h_full().child(page)),
+                                )
+                                .children(queue_overlay)
                                 .child(self.overlays.clone())
                                 .child(self.debug_overlay.clone()),
                         )
@@ -877,21 +1007,18 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .key_context("Shell")
             .on_action(cx.listener(|this, _: &TogglePlayback, window, cx| {
-                // Space belongs to whatever has focus. A binding is dispatched before the key
-                // listeners that turn space into a click, so without this a focused button, switch
-                // or checkbox would toggle playback instead of activating. Declining the action
-                // lets the keystroke carry on to those listeners.
-                if window
+                // In keyboard mode a focused control keeps its own Space; a pointer user always gets play/pause.
+                let elsewhere = window
                     .focused(cx)
-                    .is_some_and(|focused| focused != this.focus)
-                {
+                    .is_some_and(|focused| focused != this.focus);
+                if elsewhere && components::focus::keyboard(cx) {
                     cx.propagate();
                     return;
                 }
                 this.toggle_playback(cx);
             }))
             .on_action(cx.listener(|this, _: &QuickSearch, _, cx| this.toggle_quick_search(cx)))
-            .on_action(cx.listener(|this, _: &Escape, _, cx| this.escape(cx)))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
             .on_action(cx.listener(|this, _: &Back, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|_, _: &Forward, _, cx| {
                 Navigator::global(cx).update(cx, |navigator, cx| navigator.go_forward(cx));
@@ -1000,5 +1127,43 @@ mod tests {
     #[test]
     fn a_narrower_playlists_column_holds_on_longer() {
         assert!(playlists_fit(px(960.), px(200.), Some(px(320.))));
+    }
+
+    #[test]
+    fn toasts_clear_a_bottom_bar() {
+        assert_eq!(
+            toast_spot(false, false, false, px(64.), px(8.)),
+            (gpui_kit::Anchor::BottomCenter, px(96.))
+        );
+    }
+
+    #[test]
+    fn toasts_sit_low_when_the_bar_is_on_top() {
+        assert_eq!(
+            toast_spot(false, true, false, px(64.), px(8.)),
+            (gpui_kit::Anchor::BottomCenter, TOAST_GAP)
+        );
+    }
+
+    #[test]
+    fn the_sheet_sends_toasts_to_the_top() {
+        let top = (gpui_kit::Anchor::TopCenter, TOAST_GAP);
+        assert_eq!(toast_spot(true, false, false, px(64.), px(8.)), top);
+        assert_eq!(toast_spot(true, false, true, px(64.), px(8.)), top);
+    }
+
+    #[test]
+    fn a_sheet_bar_on_top_pushes_toasts_below_it() {
+        assert_eq!(
+            toast_spot(true, true, true, px(64.), px(8.)),
+            (gpui_kit::Anchor::TopCenter, px(96.))
+        );
+    }
+
+    #[test]
+    fn pane_gaps_count_the_columns_and_the_edges() {
+        assert_eq!(pane_gaps(px(16.), 3, true), px(56.));
+        assert_eq!(pane_gaps(px(16.), 3, false), px(80.));
+        assert_eq!(pane_gaps(px(0.), 4, false), px(0.));
     }
 }

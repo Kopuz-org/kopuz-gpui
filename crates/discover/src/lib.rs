@@ -234,7 +234,7 @@ impl Discover {
     /// What one query turned up: the strips over the list of matching tracks.
     fn results_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.is_catalog() {
-            return self.page(self.catalog.clone().into_any_element(), cx);
+            return self.page(self.catalog.clone().into_any_element(), false, cx);
         }
         let (failure, settled, stale) = {
             let held = self.results.read(cx);
@@ -276,31 +276,45 @@ impl Discover {
             components::scroll::smooth_revealing(RESULTS_SCROLL, &self.reveal, window, cx);
             let heading_gap = rems(1.).to_pixels(window.rem_size());
             div()
-                .id("discover-results")
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                // The held rows answer the previous query: dim them rather than blanking the page.
-                .when(stale, |body| body.opacity(FADED))
-                .children(albums)
-                .children(artists)
-                .when(found > 0, |body| {
-                    body.child(
-                        div().pb_8().child(
-                            TrackSection::new("discover-result-tracks", self.tracks.clone())
-                                .heading(SectionHeading::new(t("tracks")).heading(Heading::Band))
-                                .gap(heading_gap),
-                        ),
-                    )
+                .child(
+                    div()
+                        .id("discover-results")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        // The held rows answer the previous query: dim them rather than blanking the page.
+                        .when(stale, |body| body.opacity(FADED))
+                        .children(albums)
+                        .children(artists)
+                        .when(found > 0, |body| {
+                            body.child(
+                                div().pb_8().child(
+                                    TrackSection::new(
+                                        "discover-result-tracks",
+                                        self.tracks.clone(),
+                                    )
+                                    .heading(
+                                        SectionHeading::new(t("tracks")).heading(Heading::Band),
+                                    )
+                                    .gap(heading_gap),
+                                ),
+                            )
+                        }),
+                )
+                // The held rows are for a query since left, so they take no clicks.
+                .when(stale, |body| {
+                    body.child(div().absolute().inset_0().occlude())
                 })
                 .into_any_element()
         };
 
-        self.page(body, cx)
+        self.page(body, stale, cx)
     }
 
-    fn page(&self, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    fn page(&self, body: AnyElement, stale: bool, cx: &mut Context<Self>) -> AnyElement {
         components::page()
             .when(::theme::mobile::is_compact(cx), |page| page.px_4().pt_4())
             .child(
@@ -308,6 +322,7 @@ impl Discover {
                     "discover_results_for",
                     &[("query", self.query.to_string().into())],
                 ))
+                .when(stale, |header| header.action(Loading::new().compact()))
                 .action(self.clear_chip(cx)),
             )
             .child(body)

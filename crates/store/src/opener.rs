@@ -56,11 +56,26 @@ impl<A: 'static> Opener<A> {
 /// What a rename prompt does with the new name.
 pub type SaveName = Rc<dyn Fn(String, &mut App)>;
 
-/// A rename prompt: its title, the current name, and what to do with the new one.
+/// What a name prompt is for, which decides whether submitting the starting value is a no-op.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum NameIntent {
+    /// The value is the current name: submitting it unchanged only closes.
+    #[default]
+    Rename,
+    /// The value is a suggested default: submitting it unchanged creates with it.
+    Create,
+    /// A free answer, such as a plugin's question or a link: whatever is typed is sent.
+    Answer,
+}
+
+/// A name prompt: its title, the starting value, what to do with the new one, and its empty-submit error.
 pub struct Rename {
     pub title: SharedString,
     pub value: SharedString,
     pub save: SaveName,
+    pub intent: NameIntent,
+    /// The empty-submit error, already translated.
+    pub required: SharedString,
 }
 
 /// A track's tags: its key, and whether the source lets them be written.

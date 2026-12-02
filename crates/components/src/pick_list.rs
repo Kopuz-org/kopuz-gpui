@@ -106,7 +106,6 @@ impl RenderOnce for PickList {
             );
             let pick = self.on_pick.clone();
             let picked = item.id.clone();
-            let (keyed, keyed_id) = (self.on_pick.clone(), item.id.clone());
             let row = h_flex()
                 .id(motion::channel(&item.id, ROW))
                 .gap_2()
@@ -127,12 +126,8 @@ impl RenderOnce for PickList {
                         pick(&picked, window, cx);
                     }
                 });
-            // Tab walks the rows and Enter picks, as a click would.
-            crate::focus::stop(row, &focus, move |window, cx| {
-                if let Some(pick) = keyed.as_ref() {
-                    pick(&keyed_id, window, cx);
-                }
-            })
+            // Tab walks the rows, and GPUI clicks the focused one on Enter.
+            crate::focus::tab_stop(row, &focus)
         });
         v_flex()
             .id(motion::channel(&self.id, LIST))

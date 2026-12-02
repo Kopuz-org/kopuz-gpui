@@ -13,11 +13,10 @@ use gpui_kit::{
     StyledImage as _, Window, div, img, linear_color_stop, linear_gradient, px, relative,
 };
 
+use crate::format::t;
 use crate::icon_button::{IconButton, IconTone};
-use crate::icons;
 use crate::menus::Spot;
-use crate::motion;
-use crate::style;
+use crate::{dialogs, focus, icons, motion, style};
 
 /// A black wash rising from a cover's foot, so the text laid over it stays legible.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -401,9 +400,15 @@ impl RenderOnce for EditableCover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
         let (over, pointer) = motion::hovered(motion::channel(&id, EDIT_HOVER), window, cx);
+        let focus = focus::handle(format!("{id}-focus"), window, cx);
+        let has_focus = focus.is_focused(window);
         let veil = motion::amount(
             motion::channel(&id, EDIT_VEIL),
-            if over { 1. } else { 0. },
+            if over || focus::visible(has_focus, cx) {
+                1.
+            } else {
+                0.
+            },
             motion::FAST,
             window,
             cx,
@@ -424,53 +429,67 @@ impl RenderOnce for EditableCover {
                 .spot(self.spot)
                 .into_any_element(),
         };
-        div()
+        let frame = div()
             .id(motion::channel(&id, EDIT_FRAME))
             .relative()
             .flex_shrink_0()
             .on_hover(motion::track(pointer))
-            .child(picture)
-            .when_some(self.pick, |frame, pick| {
-                frame
-                    .cursor_pointer()
-                    .when_some(self.tooltip, |frame, tip| {
-                        frame.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    })
-                    .on_click(move |_, window, cx| pick(window, cx))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(radius)
-                            .bg(style::black(EDIT_SCRIM, cx))
-                            .opacity(veil)
-                            .child(
-                                icons::icon(icons::EDIT)
-                                    .size(EDIT_GLYPH)
-                                    .text_color(cx.theme().foreground),
-                            ),
-                    )
-            })
-            .when_some(
-                self.remove.filter(|_| has_artwork),
-                |frame, (tip, remove)| {
-                    frame.child(
-                        div().absolute().bottom_1().right_1().child(
-                            IconButton::new(
-                                SharedString::from(format!("{id}-remove")),
-                                icons::TRASH,
-                            )
+            .child(picture);
+        let tooltip = self.tooltip;
+        let frame = match self.pick {
+            Some(pick) => focus::tab_stop(frame, &focus)
+                .cursor_pointer()
+                .when_some(tooltip, |frame, tip| {
+                    let tipped = tip.clone();
+                    frame
+                        .aria_label(tip)
+                        .tooltip(move |window, cx| Tooltip::new(tipped.clone()).build(window, cx))
+                })
+                .on_click(move |_, window, cx| pick(window, cx))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius)
+                        .bg(style::black(EDIT_SCRIM, cx))
+                        .opacity(veil)
+                        .child(
+                            icons::icon(icons::EDIT)
+                                .size(EDIT_GLYPH)
+                                .text_color(cx.theme().foreground),
+                        ),
+                ),
+            None => frame,
+        };
+        let within = focus.contains_focused(window, cx);
+        let reveal = focus::reveal(over || within);
+        frame.when_some(
+            self.remove.filter(|_| has_artwork),
+            |frame, (tip, remove)| {
+                frame.child(
+                    div().absolute().bottom_1().right_1().opacity(reveal).child(
+                        IconButton::new(SharedString::from(format!("{id}-remove")), icons::TRASH)
                             .size(REMOVE_BUTTON)
                             .tone(IconTone::Scrim)
                             .tooltip(tip)
                             .stop_propagation(true)
-                            .on_click(move |_, window, cx| remove(window, cx)),
-                        ),
-                    )
-                },
-            )
+                            .on_click(move |_, window, cx| {
+                                let remove = remove.clone();
+                                dialogs::confirm(
+                                    dialogs::ConfirmKind::Delete,
+                                    t("remove_cover"),
+                                    t("remove_cover_body"),
+                                    move |window, cx| remove(window, cx),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+                )
+            },
+        )
     }
 }

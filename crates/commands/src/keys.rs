@@ -38,7 +38,15 @@ const SUPPRESS_IN_INPUT: &[&str] = &["m", "l", "q", "f", "/", "?", "left", "righ
 /// Seeking with the arrows is wrong while a group is being walked with them.
 const SUPPRESS_IN_LIST: &[&str] = &["left", "right"];
 /// Every key context whose own arrows walk a roving group.
-const ARROW_GROUPS: &[&str] = &["TrackList", "NavBar", "SettingsRail", "ShortcutList"];
+const ARROW_GROUPS: &[&str] = &[
+    "TrackList",
+    "NavBar",
+    "SettingsRail",
+    "ShortcutList",
+    "Carousel",
+    "TileGrid",
+    "Slider",
+];
 
 /// Run a command from a keystroke, through whichever window is in front.
 fn fire(id: &'static str, cx: &mut App) {
@@ -134,7 +142,7 @@ fn install(cx: &mut App) {
             let Some(first) = get(id).and_then(|command| command.keys.first()) else {
                 continue;
             };
-            if overrides.get(id) != Some(keystroke) {
+            if !keystroke.is_empty() && overrides.get(id) != Some(keystroke) {
                 dead.extend(bind(keystroke, Box::new(NoAction), first.context));
             }
         }
@@ -152,7 +160,9 @@ fn install(cx: &mut App) {
                 for binding in command.keys.iter().filter(|b| b.keystroke != keystroke) {
                     dead.extend(bind(binding.keystroke, Box::new(NoAction), binding.context));
                 }
-                bindings.extend(bind(keystroke, action(), first.context));
+                if !keystroke.is_empty() {
+                    bindings.extend(bind(keystroke, action(), first.context));
+                }
             }
             None => {
                 for binding in command.keys {
@@ -177,7 +187,7 @@ fn install(cx: &mut App) {
 /// The keystroke a command answers to now, for a row that shows its shortcut.
 pub fn keystroke_for(id: &str, cx: &App) -> Option<String> {
     if let Some(keystroke) = store::layout(cx).shortcuts.get(id) {
-        return Some(keystroke.clone());
+        return (!keystroke.is_empty()).then(|| keystroke.clone());
     }
     get(id)
         .and_then(|command| command.keys.first())
@@ -198,13 +208,23 @@ pub fn context_for(id: &str) -> Option<&'static str> {
         .map(|binding| binding.context)
 }
 
-/// The command `keystroke` would take over from inside `id`'s own context, overrides included.
+/// Every other key context sits inside this one, so a binding here is shadowed by a nested one.
+const ROOT: &str = "Shell";
+
+fn overlaps(a: &str, b: &str) -> bool {
+    a == b || a == ROOT || b == ROOT
+}
+
+/// The command `keystroke` would take over in `id`'s context or one nested in or around it, overrides included.
 pub fn conflict(id: &str, keystroke: &str, cx: &App) -> Option<&'static crate::Command> {
+    if keystroke.is_empty() {
+        return None;
+    }
     let context = context_for(id)?;
     let overrides = &store::layout(cx).shortcuts;
     all().iter().find(|held| {
         held.id != id
-            && context_for(held.id) == Some(context)
+            && context_for(held.id).is_some_and(|held| overlaps(context, held))
             && match overrides.get(held.id) {
                 Some(custom) => custom == keystroke,
                 None => held
@@ -213,6 +233,11 @@ pub fn conflict(id: &str, keystroke: &str, cx: &App) -> Option<&'static crate::C
                     .any(|binding| binding.keystroke == keystroke),
             }
     })
+}
+
+/// Leave `id` with no key at all, which is not the same as its default.
+pub fn unbind(id: &str, cx: &mut App) {
+    rebind(id, Some(String::new()), cx);
 }
 
 /// Point `id` at `keystroke`, or back at its default when `None`; the keymap follows the layout.
@@ -245,4 +270,36 @@ pub fn written(keystroke: &gpui_kit::Keystroke) -> String {
     }
     said.push_str(&keystroke.key);
     said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shell_overlaps_every_context_and_siblings_do_not() {
+        assert!(overlaps("Shell", "TrackList"));
+        assert!(overlaps("PlaylistsPanel", "Shell"));
+        assert!(overlaps("TrackList", "TrackList"));
+        assert!(!overlaps("TrackList", "PlaylistsPanel"));
+    }
+
+    #[test]
+    fn no_default_shadows_another_across_contexts() {
+        for first in all() {
+            for second in all().iter().filter(|second| second.id > first.id) {
+                for a in first.keys {
+                    for b in second.keys {
+                        assert!(
+                            a.keystroke != b.keystroke || !overlaps(a.context, b.context),
+                            "{} and {} both take {} in overlapping contexts",
+                            first.id,
+                            second.id,
+                            a.keystroke
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1,10 +1,11 @@
 //! A shelf: the shared carousel, titled by its name and filled with its cards.
 
 use components::format::t;
-use components::{Carousel, Heading, SectionHeading};
+use components::{Arrows, Carousel, Heading, SectionHeading};
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement as _, Pixels, ScrollHandle, Styled as _, div, px,
+    AnyElement, App, IntoElement, ParentElement as _, Pixels, ScrollHandle, Styled as _, Window,
+    div, px,
 };
 
 use crate::cards::{GAP, Now, card, row};
@@ -14,15 +15,30 @@ pub(crate) fn shelf(shelf: &Shelf, handle: &ScrollHandle, now: &Now, size: Pixel
     carousel(shelf, handle, now, size).into_any_element()
 }
 
-/// Listen Now as `ListenNowStyle::List` draws it: a two-column grid of album rows, one column on a phone.
-pub(crate) fn rows(shelf: &Shelf, now: &Now, cx: &App) -> AnyElement {
-    let columns = match components::phone::is_compact(cx) {
-        true => 1,
-        false => 2,
+/// A Listen Now row's least width before another column is worth it.
+const ROW_MIN: Pixels = px(300.);
+/// The grid's `gap_4`.
+const ROW_GAP: Pixels = px(16.);
+
+/// Listen Now as `ListenNowStyle::List` draws it: a grid of album rows, one to three columns by the room it has.
+pub(crate) fn rows(shelf: &Shelf, now: &Now, window: &mut Window, cx: &mut App) -> AnyElement {
+    let room = components::measure::width("home-listen-now-width", window, cx);
+    let columns: u16 = match (components::phone::is_compact(cx), room.get(cx)) {
+        (true, _) => 1,
+        (false, Some(width)) => {
+            (((width + ROW_GAP) / (ROW_MIN + ROW_GAP)).floor() as u16).clamp(1, 3)
+        }
+        (false, None) => match window.viewport_size().width {
+            width if width >= px(1400.) => 3,
+            width if width >= px(900.) => 2,
+            _ => 1,
+        },
     };
     v_flex()
+        .relative()
         .w_full()
         .gap_6()
+        .child(room.probe())
         .child(SectionHeading::new(t(title(shelf.name))).heading(Heading::Shelf))
         .child(
             div().grid().grid_cols(columns).gap_4().children(
@@ -44,9 +60,11 @@ pub(crate) fn carousel(shelf: &Shelf, handle: &ScrollHandle, now: &Now, size: Pi
         t(title(shelf.name)),
         tiles.len(),
         size,
-        move |index, _, _| card(&tiles[index], &now, size),
+        move |index, slot, _, _| card(&tiles[index], &now, size, slot),
     )
     .gap(px(GAP))
+    .arrows(Arrows::Always)
+    .grow_arrows(true)
     .heading(match shelf.form {
         Form::Mosaic => Heading::Lead,
         _ => Heading::Shelf,

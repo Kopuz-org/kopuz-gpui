@@ -16,7 +16,6 @@ pub struct TrackSection {
     heading: Option<SectionHeading>,
     trailing: Vec<AnyElement>,
     gap: Pixels,
-    wash: bool,
 }
 
 impl TrackSection {
@@ -27,7 +26,6 @@ impl TrackSection {
             heading: None,
             trailing: Vec::new(),
             gap: px(24.),
-            wash: false,
         }
     }
 
@@ -47,37 +45,19 @@ impl TrackSection {
         self.gap = gap;
         self
     }
-
-    /// Wash the heading under the pointer, the way a disc's does.
-    pub fn wash(mut self, wash: bool) -> Self {
-        self.wash = wash;
-        self
-    }
 }
 
 impl RenderOnce for TrackSection {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let rows = self.list.read(cx).rows().len();
-        let hover = style::white(style::RAISED, cx);
         let heading = self.heading.map(|heading| {
-            let heading = self
-                .trailing
+            self.trailing
                 .into_iter()
-                .fold(heading, SectionHeading::trailing);
-            match self.wash {
-                true => div()
-                    .id(SharedString::from(format!("{}-heading", self.id)))
-                    .w_full()
-                    .p_2()
-                    .rounded(style::radius_lg())
-                    .hover(move |heading| heading.bg(hover))
-                    .child(heading)
-                    .into_any_element(),
-                false => heading.into_any_element(),
-            }
+                .fold(heading, SectionHeading::trailing)
         });
         v_flex().w_full().gap(self.gap).children(heading).child(
             div()
+                .id(SharedString::from(format!("{}-rows", self.id)))
                 .w_full()
                 .h(style::media_row() * rows as f32)
                 .child(self.list),

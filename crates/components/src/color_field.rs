@@ -2,12 +2,15 @@
 
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Colorize as _, Sizable as _, h_flex};
+use gpui_kit::component::{Colorize as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Hsla, IntoElement, ParentElement as _, Render,
     SharedString, Styled, Subscription, Window, div, rems,
 };
 
+use crate::format::t;
+use crate::states::FieldProblem;
 use crate::style;
 
 /// `text-white/70`, what a colour's name reads in.
@@ -62,6 +65,7 @@ pub struct ColorField {
     value: String,
     picker: Entity<ColorPickerState>,
     hex: Entity<InputState>,
+    problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -107,10 +111,13 @@ impl ColorField {
                     }
                     InputEvent::Blur | InputEvent::PressEnter { .. } => {
                         let typed = input.read(cx).value().to_string();
+                        let invalid = !typed.trim().is_empty() && normalize_hex(&typed).is_none();
+                        this.problem = invalid.then(|| t("color_invalid"));
                         if let Some(hex) = normalize_hex(&typed) {
                             this.apply(hex, true, window, cx);
                         }
                         this.show_hex(window, cx);
+                        cx.notify();
                     }
                     _ => {}
                 },
@@ -121,12 +128,18 @@ impl ColorField {
             value: value.to_string(),
             picker,
             hex,
+            problem: None,
             _subscriptions: subscriptions,
         }
     }
 
     pub fn value(&self) -> &str {
         &self.value
+    }
+
+    /// What is wrong with the typed colour, if it was left unfinished.
+    pub fn problem(&self) -> Option<&SharedString> {
+        self.problem.as_ref()
     }
 
     /// Put a colour in from outside, rewriting both controls and saying nothing about it.
@@ -142,6 +155,7 @@ impl ColorField {
 
     /// `from_hex` says the hex box is the one that changed, so it is left alone while typing.
     fn apply(&mut self, hex: String, from_hex: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.problem = None;
         if self.value == hex {
             return;
         }
@@ -166,26 +180,34 @@ impl ColorField {
 
 impl Render for ColorField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
+        v_flex()
             .w_full()
-            .gap_4()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .min_w_0()
-                    .text_sm()
-                    .text_color(style::white(LABEL, cx))
-                    .child(self.label.clone()),
-            )
+            .gap_1()
             .child(
                 h_flex()
-                    .flex_shrink_0()
-                    .gap_2()
+                    .w_full()
+                    .gap_4()
                     .items_center()
-                    .child(ColorPicker::new(&self.picker).small())
-                    .child(div().w(rems(6.)).child(Input::new(&self.hex).small())),
+                    .justify_between()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(style::white(LABEL, cx))
+                            .child(self.label.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_2()
+                            .items_center()
+                            .child(ColorPicker::new(&self.picker).small())
+                            .child(div().w(rems(6.)).child(Input::new(&self.hex).small())),
+                    ),
             )
+            .when_some(self.problem.clone(), |column, problem| {
+                column.child(FieldProblem::new(problem))
+            })
     }
 }
 

@@ -4,7 +4,9 @@ use std::rc::Rc;
 
 use api::RadioStationInfo;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -12,8 +14,11 @@ use gpui_kit::{
     rems,
 };
 
-use crate::format::t;
-use crate::{Badge, BadgeTone, Chip, ChipSize, ChipTone, Cover, icons, motion, style};
+use crate::format::{t, t_with};
+use crate::icon_button::{IconButton, IconTone};
+use crate::{
+    Badge, BadgeTone, Chip, ChipSize, ChipTone, Cover, icons, measure, motion, phone, style,
+};
 
 // `w-11 h-11` station art, and `rounded-md` on it; `Cover` only takes pixels.
 const ART: Pixels = px(44.);
@@ -48,11 +53,30 @@ fn stream_chip(station: &str, stream: &str, label: SharedString, play: OnStream)
         .on_click(move |_, window, cx| play(&stream_id, window, cx))
 }
 
+/// The full text of a line the card's width cuts short.
+fn tip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
+    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+}
+
+/// `chip` named by a tooltip, which a chip cannot carry itself.
+fn tipped(id: SharedString, text: SharedString, chip: Chip) -> AnyElement {
+    div()
+        .id(id)
+        .tooltip(tip(text))
+        .child(chip)
+        .into_any_element()
+}
+
 fn play_button(station: &RadioStationInfo, play: OnStream) -> Button {
     let first = first_stream(station);
     Button::new(SharedString::from(format!("play-{}", station.id)))
         .ghost()
         .icon(icons::icon(icons::PLAY))
+        .tooltip(match station.streams.is_empty() {
+            true => t("radio_no_streams"),
+            false => t("play"),
+        })
+        .disabled(station.streams.is_empty())
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             play(&first, window, cx);
@@ -125,16 +149,17 @@ impl RenderOnce for StreamPicker {
                         .into_any_element()
                 })
                 .collect(),
-            _ if self.expanded => vec![
+            _ if self.expanded => vec![tipped(
+                SharedString::from(format!("less-tip-{}", station.id)),
+                t("radio_fewer_streams"),
                 chip(SharedString::from(format!("less-{}", station.id)))
                     .icon(icons::CHEVRON_UP)
                     .on_click(move |_, window, cx| {
                         if let Some(expand) = &expand {
                             expand(false, window, cx);
                         }
-                    })
-                    .into_any_element(),
-            ],
+                    }),
+            )],
             count => {
                 let mut buttons = Vec::new();
                 if let Some(first) = streams.first() {
@@ -143,16 +168,17 @@ impl RenderOnce for StreamPicker {
                             .into_any_element(),
                     );
                 }
-                buttons.push(
+                buttons.push(tipped(
+                    SharedString::from(format!("more-tip-{}", station.id)),
+                    t_with("radio_more_streams", &[("count", count.into())]),
                     chip(SharedString::from(format!("more-{}", station.id)))
                         .label(format!("+{}", count - 1))
                         .on_click(move |_, window, cx| {
                             if let Some(expand) = &expand {
                                 expand(true, window, cx);
                             }
-                        })
-                        .into_any_element(),
-                );
+                        }),
+                ));
                 buttons
             }
         };
@@ -170,14 +196,23 @@ pub enum StationVariant {
     Directory,
 }
 
+/// Whether a station is being listened to, or only being reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StationPlayback {
+    Connecting,
+    Live,
+}
+
 /// A station card; the whole card plays the first stream.
 #[derive(IntoElement)]
 pub struct StationRow {
     station: RadioStationInfo,
     variant: StationVariant,
     pinned: bool,
+    playback: Option<StationPlayback>,
     on_play: Option<OnStream>,
     on_pin: Option<OnAct>,
+    on_unpin: Option<OnAct>,
     on_resize: Option<OnAct>,
 }
 
@@ -187,10 +222,24 @@ impl StationRow {
             station: station.clone(),
             variant: StationVariant::Pinned,
             pinned: false,
+            playback: None,
             on_play: None,
             on_pin: None,
+            on_unpin: None,
             on_resize: None,
         }
+    }
+
+    /// Whether this station is the one playing, or still connecting.
+    pub fn playing(mut self, state: Option<StationPlayback>) -> Self {
+        self.playback = state;
+        self
+    }
+
+    /// Takes the station out of the selected list; a pinned row shows the button for it.
+    pub fn on_unpin(mut self, unpin: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_unpin = Some(Rc::new(unpin));
+        self
     }
 
     pub fn variant(mut self, variant: StationVariant) -> Self {
@@ -230,6 +279,19 @@ impl RenderOnce for StationRow {
             StationVariant::Pinned => SharedString::from(station.id.clone()),
             StationVariant::Directory => SharedString::from(format!("directory-{}", station.id)),
         };
+        let live = self.playback == Some(StationPlayback::Live);
+        let measured = measure::width(
+            SharedString::from(format!("station-width-{id}")),
+            window,
+            cx,
+        );
+        let narrow = measured.below(style::to_px(rems(36.), window), cx);
+        let expanded: Entity<bool> = window.use_keyed_state(
+            SharedString::from(format!("streams-expanded-{id}")),
+            cx,
+            |_, _| false,
+        );
+        let open = *expanded.read(cx);
         // `p-4 rounded-xl border border-white/8 transition-colors hover:bg-white/10`.
         let (hovered, pointer) = motion::hovered(motion::channel(&id, CARD_HOVER), window, cx);
         let wash = motion::color(
@@ -238,8 +300,30 @@ impl RenderOnce for StationRow {
             window,
             cx,
         );
+        let name_ink = match live {
+            true => cx.theme().primary,
+            false => cx.theme().foreground,
+        };
+        let status = match self.playback {
+            Some(StationPlayback::Live) => Some(
+                Badge::new(t("radio_live"))
+                    .tone(BadgeTone::Accent)
+                    .size(ChipSize::Medium)
+                    .into_any_element(),
+            ),
+            Some(StationPlayback::Connecting) => Some(
+                div()
+                    .id(SharedString::from(format!("connecting-{id}")))
+                    .flex_shrink_0()
+                    .tooltip(tip(t("radio_connecting")))
+                    .child(Spinner::new().xsmall().color(cx.theme().warning))
+                    .into_any_element(),
+            ),
+            None => None,
+        };
         let card = div()
-            .id(id)
+            .id(id.clone())
+            .relative()
             .w_full()
             .p_4()
             .rounded(style::radius_xl())
@@ -247,92 +331,116 @@ impl RenderOnce for StationRow {
             .border_color(style::white(0.08, cx))
             .cursor_pointer()
             .bg(wash)
+            .aria_selected(live)
             .on_hover(motion::track(pointer))
             .on_click({
                 let (play, first) = (play.clone(), first_stream(&station));
                 move |_, window, cx| play(&first, window, cx)
-            });
+            })
+            .child(measured.probe());
+        let on_resize = self.on_resize;
+        let toggle = {
+            let expanded = expanded.clone();
+            move |open: bool, window: &mut Window, cx: &mut App| {
+                expanded.update(cx, |held, cx| {
+                    *held = open;
+                    cx.notify();
+                });
+                if let Some(resize) = &on_resize {
+                    resize(window, cx);
+                }
+            }
+        };
+        let picker = |expanded: bool| {
+            StreamPicker::new(&station)
+                .expanded(expanded)
+                .on_play({
+                    let play = play.clone();
+                    move |stream, window, cx| play(stream, window, cx)
+                })
+                .on_expand(toggle.clone())
+        };
+        let name = |ink: gpui_kit::Hsla| {
+            div()
+                .id(SharedString::from(format!("name-{id}")))
+                .min_w_0()
+                .truncate()
+                .tooltip(tip(t(&station.name)))
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink)
+                .child(t(&station.name))
+        };
+        let description = || {
+            div()
+                .id(SharedString::from(format!("description-{id}")))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .tooltip(tip(t(&station.description)))
+                .text_xs()
+                .text_color(muted)
+                .child(t(&station.description))
+        };
+        let more_streams = |row: gpui_kit::Stateful<gpui_kit::Div>| {
+            row.when(open && station.streams.len() > 2, |row| {
+                row.child(h_flex().w_full().flex_wrap().gap_2().mt_2p5().children(
+                    station.streams.iter().map(|stream| {
+                        stream_chip(&station.id, &stream.id, t(&stream.name), play.clone())
+                    }),
+                ))
+            })
+        };
         match self.variant {
             StationVariant::Pinned => {
-                let expanded: Entity<bool> = window.use_keyed_state(
-                    SharedString::from(format!("streams-expanded-{}", station.id)),
-                    cx,
-                    |_, _| false,
-                );
-                let open = *expanded.read(cx);
-                let on_resize = self.on_resize;
-                let toggle = {
-                    let expanded = expanded.clone();
-                    move |open: bool, window: &mut Window, cx: &mut App| {
-                        expanded.update(cx, |held, cx| {
-                            *held = open;
-                            cx.notify();
-                        });
-                        if let Some(resize) = &on_resize {
-                            resize(window, cx);
-                        }
-                    }
-                };
-                let picker = |expanded: bool| {
-                    StreamPicker::new(&station)
-                        .expanded(expanded)
-                        .on_play({
-                            let play = play.clone();
-                            move |stream, window, cx| play(stream, window, cx)
-                        })
-                        .on_expand(toggle.clone())
-                };
-                card.flex()
-                    .flex_col()
+                let unpin = self.on_unpin.map(|unpin| {
+                    IconButton::new(SharedString::from(format!("unpin-{id}")), icons::TRASH)
+                        .size(px(32.))
+                        .glyph(px(14.))
+                        .tone(IconTone::Quiet)
+                        .tooltip(t("radio_unpin"))
+                        .stop_propagation(true)
+                        .on_click(move |_, window, cx| unpin(window, cx))
+                });
+                let header = h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        Cover::new(station.artwork.as_ref())
+                            .size(ART)
+                            .rounded(style::thumb_radius())
+                            .placeholder(icons::RADIO),
+                    )
                     .child(
                         h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_4()
-                            .child(
-                                Cover::new(station.artwork.as_ref())
-                                    .size(ART)
-                                    .rounded(style::thumb_radius())
-                                    .placeholder(icons::RADIO),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(t(&station.name)),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(t(&station.description)),
-                                    )
-                                    .children(tags(&station)),
-                            )
-                            .child(
-                                // The width the streams column reserves on the right of a row.
-                                div().w(rems(13.75)).flex_shrink_0().child(picker(open)),
-                            ),
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(name(name_ink))
+                            .children(status),
                     )
-                    .when(open, |row| {
-                        row.child(h_flex().w_full().flex_wrap().gap_2().mt_2p5().children(
-                            station.streams.iter().map(|stream| {
-                                stream_chip(&station.id, &stream.id, t(&stream.name), play.clone())
-                            }),
-                        ))
+                    .when(!narrow, |row| {
+                        row.child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .child(description())
+                                .children(tags(&station)),
+                        )
+                        .child(
+                            // The width the streams column reserves on the right of a row.
+                            div().w(rems(13.75)).flex_shrink_0().child(picker(open)),
+                        )
                     })
-                    .into_any_element()
+                    .children(unpin);
+                let stacked = v_flex().w_full().gap_2().when(narrow, |column| {
+                    column
+                        .child(description())
+                        .child(div().w_full().child(picker(open)))
+                });
+                more_streams(card.flex().flex_col().child(header).child(stacked)).into_any_element()
             }
             StationVariant::Directory => {
                 let pinned = self.pinned;
@@ -348,7 +456,8 @@ impl RenderOnce for StationRow {
                     window,
                     cx,
                 );
-                card.flex()
+                let row = h_flex()
+                    .w_full()
                     .items_start()
                     .gap_4()
                     .child(
@@ -363,30 +472,34 @@ impl RenderOnce for StationRow {
                             .min_w_0()
                             .gap_0p5()
                             .child(
-                                div()
-                                    .truncate()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(t(&station.name)),
+                                h_flex()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(name(name_ink))
+                                    .children(status),
                             )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(t(&station.description)),
-                            )
-                            .child(h_flex().gap_2().mt_2().children(tags(&station))),
+                            .child(description())
+                            .when(!narrow, |column| {
+                                column.child(h_flex().gap_2().mt_2().children(tags(&station)))
+                            })
+                            .when(narrow, |column| {
+                                column.child(div().w_full().mt_2().child(picker(open)))
+                            }),
                     )
                     .child(
                         Button::new(SharedString::from(format!("pin-{}", station.id)))
                             .custom(style::quiet_button(pin_tint, cx))
                             .rounded(px(999.))
                             .with_size(px(36.))
+                            .when(phone::is_touch(cx), |pin| pin.size(phone::TOUCH_TARGET))
                             .icon(
                                 icons::icon(if pinned { icons::CHECK } else { icons::PLUS })
                                     .xsmall(),
                             )
+                            .tooltip(match pinned {
+                                true => t("radio_unpin"),
+                                false => t("radio_pin"),
+                            })
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 if let Some(pin) = &on_pin {
@@ -394,8 +507,10 @@ impl RenderOnce for StationRow {
                                 }
                             }),
                     )
-                    .child(play_button(&station, play))
-                    .into_any_element()
+                    .when(!narrow, |row| {
+                        row.child(div().flex_shrink_0().child(picker(open)))
+                    });
+                more_streams(card.flex().flex_col().child(row)).into_any_element()
             }
         }
     }

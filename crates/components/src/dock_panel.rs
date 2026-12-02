@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use crate::icon_button::IconButton;
 use crate::resizer::{Edge, EdgeResizer};
-use crate::{format::t, icons, style};
+use crate::{format::t, icons, phone, style};
 
 // `bg-black/40`: the column darkens whatever the window paints behind it.
 const SCRIM: f32 = 0.4;
@@ -109,9 +109,15 @@ impl RenderOnce for DockPanel {
             ),
             DockSize::Compact => (px(12.), px(8.), style::BORDER_SOFT, px(24.), px(12.)),
         };
+        let compact = phone::is_compact(cx);
+        let pad_x = match compact {
+            true => phone::PAGE_PAD,
+            false => pad_x,
+        };
         let close = self.close;
         let edge = self.edge;
-        let width = self.width;
+        let width = self.width.filter(|_| !compact);
+        let resize = self.resize.filter(|_| !phone::is_touch(cx));
 
         v_flex()
             .relative()
@@ -150,7 +156,7 @@ impl RenderOnce for DockPanel {
                     ),
             )
             .child(div().flex_1().min_h_0().w_full().children(self.body))
-            .when_some(self.resize, |panel, (current, min, max, resize)| {
+            .when_some(resize, |panel, (current, min, max, resize)| {
                 panel.child(
                     EdgeResizer::new(SharedString::from(format!("{id}-resize")), edge, current)
                         .range(min, max)

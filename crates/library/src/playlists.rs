@@ -56,8 +56,10 @@ impl Library {
             tile.offline = self.playlist_offline.get(&playlist.id).cloned();
             // A server's playlists all come from it, which the Dioxus flat layout said on every card.
             if !capabilities.folders {
-                tile.subtitle =
-                    SharedString::from(format!("{} • {}", t("server_playlist"), tile.subtitle));
+                tile.subtitle = t_with(
+                    "server_playlist_detail",
+                    &[("detail", tile.subtitle.to_string().into())],
+                );
             }
             tile
         };
@@ -111,13 +113,12 @@ impl Library {
             IconButton::new("library-import-link", icons::LINK)
                 .tooltip(t("import_playlist_link"))
                 .on_click(|_, window, cx| {
-                    components::dialogs::open_rename(
+                    components::dialogs::NamePrompt::ask(
                         t("import_playlist_link"),
-                        "",
                         store::import_playlist_link,
-                        window,
-                        cx,
                     )
+                    .required(t("playlist_link_required"))
+                    .open(window, cx)
                 }),
         );
         buttons.push(
@@ -149,21 +150,17 @@ pub(crate) fn playlist_actions(cx: &App) -> Vec<crate::bar::MenuAction> {
 
 /// Ask for the new folder's name first; an empty answer makes nothing.
 pub(crate) fn new_folder(window: &mut Window, cx: &mut App) {
-    components::dialogs::open_rename(
-        t("new_folder"),
-        t("new_folder"),
-        |name, cx| {
-            let name = name.trim().to_string();
-            if name.is_empty() {
-                return;
-            }
-            actions::run(cx, move |api| async move {
-                api.create_playlist_folder(name).await
-            });
-        },
-        window,
-        cx,
-    );
+    components::dialogs::NamePrompt::create(t("new_folder"), t("new_folder"), |name, cx| {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        actions::run(cx, move |api| async move {
+            api.create_playlist_folder(name).await
+        });
+    })
+    .required(t("folder_name_required"))
+    .open(window, cx);
 }
 
 /// The keys of every playlist a folder holds, in the folder's order.

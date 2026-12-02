@@ -2,20 +2,9 @@
 
 use api::{ApiError, CatalogShelf, DiscoverRows, ErrorCode, PageEntry, SourceCapabilities};
 
-/// The declared pages that get a row each, by the ids the source declares them under.
-pub const ROW_PAGES: &[&str] = &[
-    "FEmusic_new_releases",
-    "FEmusic_charts",
-    "FEmusic_moods_and_genres",
-];
-
-/// The source's declared pages that get a row, in the order it declares them.
+/// The source's pages it marks for the landing, in the order it declares them.
 pub fn row_pages(pages: &[PageEntry]) -> Vec<PageEntry> {
-    pages
-        .iter()
-        .filter(|page| ROW_PAGES.contains(&page.id.as_str()))
-        .cloned()
-        .collect()
+    pages.iter().filter(|page| page.landing).cloned().collect()
 }
 
 /// The shelf a page's row previews: its first one that holds anything.
@@ -24,6 +13,11 @@ pub fn first_shelf(shelves: &[CatalogShelf]) -> Option<CatalogShelf> {
         .iter()
         .find(|shelf| !shelf.items.is_empty())
         .cloned()
+}
+
+/// Whether the source wants its user to sign in again, which a retry cannot fix.
+pub fn is_signed_out(error: &ApiError) -> bool {
+    error.code == ErrorCode::SourceAuthExpired
 }
 
 /// One read the landing waits on.
@@ -64,6 +58,8 @@ pub enum Row {
 pub enum Fill {
     Placeholder,
     Ready,
+    /// The page's read failed; the row says so and offers a retry.
+    Failed,
 }
 
 /// What the landing draws under its header.
@@ -95,6 +91,7 @@ pub fn plan(
         let fill = match page {
             Fetch::Loading => Some(Fill::Placeholder),
             Fetch::Ready(Some(shelf)) if !shelf.items.is_empty() => Some(Fill::Ready),
+            Fetch::Failed(_) if page.failure().is_some() => Some(Fill::Failed),
             Fetch::Ready(_) | Fetch::Failed(_) => None,
         };
         if let Some(fill) = fill {
@@ -117,6 +114,15 @@ pub fn landing(
     rows: &Fetch<DiscoverRows>,
     pages: &[Fetch<Option<CatalogShelf>>],
 ) -> Landing {
+    // A source signed out fails every row the same way, so the page says it once.
+    let signed_out = rows
+        .failure()
+        .into_iter()
+        .chain(pages.iter().filter_map(Fetch::failure))
+        .find(|error| is_signed_out(error));
+    if let Some(error) = signed_out {
+        return Landing::Failed(error.clone());
+    }
     let planned = plan(caps, rows, pages);
     if !planned.is_empty() {
         return Landing::Rows(planned);
@@ -142,6 +148,13 @@ mod tests {
         PageEntry {
             id: id.into(),
             ..PageEntry::default()
+        }
+    }
+
+    fn landing_page(id: &str) -> PageEntry {
+        PageEntry {
+            landing: true,
+            ..page(id)
         }
     }
 
@@ -180,13 +193,13 @@ mod tests {
     }
 
     #[test]
-    fn only_new_releases_charts_and_moods_get_a_row_in_declared_order() {
+    fn only_pages_marked_for_the_landing_get_a_row_in_declared_order() {
         let declared = [
             page("FEmusic_home"),
             page("FEmusic_explore"),
-            page("FEmusic_new_releases"),
-            page("FEmusic_charts"),
-            page("FEmusic_moods_and_genres"),
+            landing_page("FEmusic_new_releases"),
+            landing_page("FEmusic_charts"),
+            landing_page("FEmusic_moods_and_genres"),
             page("FEmusic_home?ggMGSgQIDBAD"),
         ];
         let ids: Vec<String> = row_pages(&declared).into_iter().map(|p| p.id).collect();
@@ -201,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_declares_none_of_them_gets_no_page_rows() {
+    fn a_source_that_marks_none_of_its_pages_gets_no_page_rows() {
         assert!(row_pages(&[page("FEmusic_home"), page("FEmusic_history")]).is_empty());
         assert!(row_pages(&[]).is_empty());
     }
@@ -249,16 +262,17 @@ mod tests {
     }
 
     #[test]
-    fn a_page_row_hides_when_its_page_is_empty_or_failed() {
+    fn a_page_row_hides_when_empty_and_says_so_when_failed() {
         let pages = [
             Fetch::Ready(Some(shelf("albums", 3))),
             Fetch::Ready(None),
             Fetch::Ready(Some(shelf("nothing", 0))),
             Fetch::Failed(failed()),
+            Fetch::Failed(ApiError::new(ErrorCode::Unsupported, "")),
         ];
         assert_eq!(
             plan(&youtube(), &rows(0, 0, 0), &pages),
-            [(Row::Page(0), Fill::Ready)]
+            [(Row::Page(0), Fill::Ready), (Row::Page(3), Fill::Failed)]
         );
     }
 
@@ -297,10 +311,43 @@ mod tests {
 
     #[test]
     fn nothing_but_a_failure_says_so() {
+        assert_eq!(
+            landing(&youtube(), &Fetch::Failed(failed()), &[]),
+            Landing::Failed(failed())
+        );
+    }
+
+    #[test]
+    fn a_failed_page_is_a_row_that_says_so() {
         let pages = [Fetch::Failed(failed())];
         assert_eq!(
             landing(&youtube(), &rows(0, 0, 0), &pages),
-            Landing::Failed(failed())
+            Landing::Rows(vec![(Row::Page(0), Fill::Failed)])
+        );
+    }
+
+    fn expired() -> ApiError {
+        ApiError::new(ErrorCode::SourceAuthExpired, "expired")
+    }
+
+    #[test]
+    fn a_signed_out_source_says_so_once_for_the_page() {
+        let pages = [
+            Fetch::Failed(expired()),
+            Fetch::Failed(expired()),
+            Fetch::Loading,
+        ];
+        assert_eq!(
+            landing(&youtube(), &rows(2, 0, 0), &pages),
+            Landing::Failed(expired())
+        );
+    }
+
+    #[test]
+    fn a_signed_out_discover_read_also_says_so_once() {
+        assert_eq!(
+            landing(&youtube(), &Fetch::Failed(expired()), &[]),
+            Landing::Failed(expired())
         );
     }
 

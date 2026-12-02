@@ -10,6 +10,7 @@ use gpui_kit::{
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
+use crate::settings::Lockable;
 use crate::{focus, icons, motion, phone, skin, style};
 
 const ROOT: u64 = 0;
@@ -21,6 +22,9 @@ const INK: u64 = 3;
 const IDLE: f32 = 0.40;
 /// `hover:text-white/80` on that same segment.
 const HOT: f32 = 0.80;
+
+/// `opacity-50` on a locked strip.
+const LOCKED: f32 = 0.5;
 
 /// Material's segmented button: 40dp, full shape, outlined.
 const M3_HEIGHT: Pixels = px(40.);
@@ -74,8 +78,16 @@ pub struct Segmented {
     segments: Vec<Segment>,
     pill: bool,
     fill: bool,
+    locked: bool,
     select: Option<OnSelect>,
     surface: Option<theme::Surface>,
+}
+
+impl Lockable for Segmented {
+    fn lock(mut self, locked: bool) -> Self {
+        self.locked |= locked;
+        self
+    }
 }
 
 impl Segmented {
@@ -86,6 +98,7 @@ impl Segmented {
             segments: Vec::new(),
             pill: false,
             fill: false,
+            locked: false,
             select: None,
             surface: None,
         }
@@ -144,7 +157,7 @@ impl Segmented {
         let active = self.selected == Some(index);
         let (hovered, pointer) = motion::hovered(motion::channel(&key, HOVER), window, cx);
         let focus = focus::handle(format!("segment-focus:{key}"), window, cx);
-        let ringed = focus.is_focused(window) && focus::keyboard(cx);
+        let ringed = focus::visible(focus.is_focused(window) && !self.locked, cx);
         let lit = hovered || ringed;
         let accent = match self.surface {
             Some(surface) => motion::accent(surface, cx.theme().primary, window, cx),
@@ -184,68 +197,64 @@ impl Segmented {
         let (first, last) = (index == 0, index + 1 == count);
         let checked = material && active && segment.label.is_some();
         let glyph_only = segment.label.is_none();
-        let activate = self.select.clone();
-        let click = self.select.clone();
-        focus::stop(
-            div().id(motion::channel(&key, ROOT)),
-            &focus,
-            move |window, cx| {
-                if let Some(select) = activate.as_ref() {
-                    select(&index, window, cx);
-                }
-            },
-        )
-        .relative()
-        .flex()
-        .map(|frame| match self.fill {
-            true => frame.flex_1().min_w_0(),
-            false => frame.flex_none(),
-        })
-        .items_center()
-        .justify_center()
-        .gap_1p5()
-        .h(height)
-        .map(|frame| match glyph_only {
-            true => frame.w(height),
-            false => frame.px_3(),
-        })
-        .map(|frame| match material {
-            // The outline is the container's; a segment rounds only the ends it owns.
-            true => frame
-                .when(first, |frame| frame.rounded_l(M3_HEIGHT / 2.))
-                .when(last, |frame| frame.rounded_r(M3_HEIGHT / 2.))
-                .when(!first, |frame| {
-                    frame
-                        .border_l_1()
-                        .border_color(style::white(M3_OUTLINE, cx))
-                })
-                .text_sm(),
-            false if self.pill => frame.rounded(cx.theme().radius_full()).text_xs(),
-            false => frame.rounded(style::thumb_radius()).text_xs(),
-        })
-        .when(compact, |frame| frame.text_size(phone::BODY))
-        .bg(wash)
-        .text_color(ink)
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .on_hover(motion::track(pointer))
-        .when_some(segment.tooltip, |frame, tip| {
-            frame.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        })
-        .when_some(click, |frame, select| {
-            frame.on_click(move |_, window, cx| select(&index, window, cx))
-        })
-        .when(checked, |frame| {
-            frame.child(icons::icon(icons::CHECK).size(px(14.)).flex_shrink_0())
-        })
-        .when_some(segment.icon, |frame, icon| {
-            frame.child(icons::icon(icon).size(px(14.)).flex_shrink_0())
-        })
-        .when_some(segment.label, |frame, label| frame.child(label))
-        .when(ringed, |frame| {
-            frame.child(focus::ring(style::radius_md(), cx))
-        })
-        .into_any_element()
+        let locked = self.locked;
+        let click = self.select.clone().filter(|_| !locked);
+        let frame = match locked {
+            true => div().id(motion::channel(&key, ROOT)),
+            false => focus::tab_stop(div().id(motion::channel(&key, ROOT)), &focus),
+        };
+        frame
+            .relative()
+            .flex()
+            .map(|frame| match self.fill {
+                true => frame.flex_1().min_w_0(),
+                false => frame.flex_none(),
+            })
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .h(height)
+            .map(|frame| match glyph_only {
+                true => frame.w(height),
+                false => frame.px_3(),
+            })
+            .map(|frame| match material {
+                // The outline is the container's; a segment rounds only the ends it owns.
+                true => frame
+                    .when(first, |frame| frame.rounded_l(M3_HEIGHT / 2.))
+                    .when(last, |frame| frame.rounded_r(M3_HEIGHT / 2.))
+                    .when(!first, |frame| {
+                        frame
+                            .border_l_1()
+                            .border_color(style::white(M3_OUTLINE, cx))
+                    })
+                    .text_sm(),
+                false if self.pill => frame.rounded(cx.theme().radius_full()).text_xs(),
+                false => frame.rounded(style::thumb_radius()).text_xs(),
+            })
+            .when(compact, |frame| frame.text_size(phone::BODY))
+            .bg(wash)
+            .text_color(ink)
+            .font_weight(FontWeight::MEDIUM)
+            .when(!locked, |frame| frame.cursor_pointer())
+            .on_hover(motion::track(pointer))
+            .when_some(segment.tooltip, |frame, tip| {
+                frame.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .when_some(click, |frame, select| {
+                frame.on_click(move |_, window, cx| select(&index, window, cx))
+            })
+            .when(checked, |frame| {
+                frame.child(icons::icon(icons::CHECK).size(px(14.)).flex_shrink_0())
+            })
+            .when_some(segment.icon, |frame, icon| {
+                frame.child(icons::icon(icon).size(px(14.)).flex_shrink_0())
+            })
+            .when_some(segment.label, |frame, label| frame.child(label))
+            .when(ringed, |frame| {
+                frame.child(focus::ring(style::radius_md(), cx))
+            })
+            .into_any_element()
     }
 }
 
@@ -296,6 +305,7 @@ impl RenderOnce for Segmented {
                 .rounded(height / 2.)
                 .border_1()
                 .border_color(style::white(M3_OUTLINE, cx))
+                .when(self.locked, |track| track.opacity(LOCKED))
                 .children(children)
                 .into_any_element();
         }
@@ -314,6 +324,7 @@ impl RenderOnce for Segmented {
             .bg(style::white(style::RAISED, cx))
             .border_1()
             .border_color(style::white(style::BORDER_SOFT, cx))
+            .when(self.locked, |track| track.opacity(LOCKED))
             .children(children)
             .into_any_element()
     }

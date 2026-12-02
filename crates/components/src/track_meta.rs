@@ -400,6 +400,8 @@ impl RenderOnce for NowPlayingMeta {
                 )
                 .child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
                         .max_w_full()
                         .gap_2()
                         .items_center()
@@ -408,9 +410,12 @@ impl RenderOnce for NowPlayingMeta {
                         .text_color(style::white(0.7, cx))
                         .child(leave(
                             Link::new(key("artist"))
-                                .label(artist)
+                                .label(artist.clone())
                                 .route(artist_route)
-                                .underline(true),
+                                .underline(true)
+                                .tooltip(Some(artist))
+                                .min_w_0()
+                                .max_w(relative(0.5)),
                             &before,
                         ))
                         .when(!album.is_empty(), |row| {
@@ -422,10 +427,12 @@ impl RenderOnce for NowPlayingMeta {
                             )
                             .child(leave(
                                 Link::new(key("album"))
-                                    .label(album)
+                                    .label(album.clone())
                                     .route(album_route)
                                     .tone(Tone::Faint)
-                                    .underline(true),
+                                    .underline(true)
+                                    .tooltip(Some(album))
+                                    .min_w_0(),
                                 &before,
                             ))
                         }),

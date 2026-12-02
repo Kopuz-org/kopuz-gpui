@@ -9,8 +9,12 @@ pub use components::settings::section;
 /// `text-white/60`, a card's secondary lines.
 const HINT: f32 = 0.60;
 
-pub fn card(_: &App) -> Div {
-    v_flex().w_full().gap_3().px_5().py_4()
+pub fn card(cx: &App) -> Div {
+    let card = v_flex().w_full().gap_3().py_4();
+    match components::phone::is_compact(cx) {
+        true => card.px(components::phone::PAGE_PAD),
+        false => card.px_5(),
+    }
 }
 
 /// `text-sm font-medium text-white`: the plugin's name.

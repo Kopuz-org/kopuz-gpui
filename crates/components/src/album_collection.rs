@@ -5,28 +5,54 @@ use std::rc::Rc;
 
 use api::AlbumInfo;
 use config::AlbumSortField;
-use gpui_kit::{AnyElement, Context, IntoElement as _, Pixels, SharedString, Window, px};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Context, IntoElement as _, Pixels, SharedString, Window, px,
+};
 
-use crate::cards::{Frame, album_row, album_tile};
+use crate::cards::{Frame, album_row, album_tile, album_tile_dated};
+use crate::cover_overlay::PlayState;
 use crate::format::t;
 use crate::grid::{GridMode, TileGrid};
 use crate::phone;
 
 // `grid-cols-[repeat(auto-fill,minmax(180px,1fr))]`: GPUI wraps flex children instead, at the column's minimum.
 const TILE: Pixels = px(180.);
-// The tile's cover fills it inside `p-4`.
-const TILE_COVER: Pixels = px(148.);
+// The framed tile's `p-4` on both sides, which its cover sits inside.
+const CARD_INSET: Pixels = px(32.);
+
+type Play = Rc<dyn Fn(&AlbumInfo, &mut Window, &mut App)>;
 
 /// Every album of a listing, drawn in bands of tiles or as rows, built only once on screen.
 pub struct AlbumCollection {
     grid: TileGrid,
+    playing: Option<SharedString>,
+    on_play: Option<Play>,
+    dated: bool,
 }
 
 impl AlbumCollection {
     pub fn new(id: &'static str) -> Self {
         Self {
-            grid: TileGrid::new(id),
+            grid: TileGrid::new(id).stretch(true),
+            playing: None,
+            on_play: None,
+            dated: false,
         }
+    }
+
+    /// The album whose tracks are playing now, which its tile marks.
+    pub fn set_playing(&mut self, album_id: Option<SharedString>) {
+        self.playing = album_id;
+    }
+
+    /// What the play button on a tile or row does; without one the tiles carry no button.
+    pub fn set_on_play(&mut self, play: impl Fn(&AlbumInfo, &mut Window, &mut App) + 'static) {
+        self.on_play = Some(Rc::new(play));
+    }
+
+    /// Put the year under each title, for a listing that is not read by artist.
+    pub fn set_dated(&mut self, dated: bool) {
+        self.dated = dated;
     }
 
     /// The albums as the page's own scroller; `albums` is shared so a band never clones the listing.
@@ -39,24 +65,62 @@ impl AlbumCollection {
     ) -> AnyElement {
         let compact = phone::is_compact(cx);
         let tile = self.grid.tile_width(TILE, cx);
+        let slots = self.grid.slots();
+        let live = store::PlayerModel::global(cx).read(cx).is_playing();
+        let (playing, on_play, dated) = (self.playing.clone(), self.on_play.clone(), self.dated);
         self.grid
             .bands(
                 albums.len(),
                 tile,
                 mode,
-                move |_: &mut V, index, _, cx| match mode {
-                    GridMode::Tiles if compact => {
-                        album_tile(&albums[index]).size(tile).into_any_element()
+                move |_: &mut V, index, window, cx| {
+                    let album = &albums[index];
+                    let here = playing.as_deref() == Some(album.id.as_str());
+                    let state = match here && live {
+                        true => PlayState::Playing,
+                        false => PlayState::Idle,
+                    };
+                    let slot = slots.slot(index, window);
+                    let press = on_play.clone().map(|play| {
+                        let album = album.clone();
+                        move |_: &ClickEvent, window: &mut Window, cx: &mut App| match here {
+                            true => store::PlayerModel::global(cx)
+                                .update(cx, |player, cx| player.toggle(cx)),
+                            false => play(&album, window, cx),
+                        }
+                    });
+                    match mode {
+                        GridMode::Tiles => {
+                            let base = match dated {
+                                true => album_tile_dated(album),
+                                false => album_tile(album),
+                            };
+                            let base = match compact {
+                                true => base.size(tile),
+                                false => base.size(tile - CARD_INSET).frame(Frame::Card),
+                            };
+                            let base = base.playing(here).slot(slot);
+                            let tile = match press {
+                                Some(press) => base.play(state, press),
+                                None => base,
+                            };
+                            tile.into_any_element()
+                        }
+                        GridMode::Rows => {
+                            let base = album_row(album)
+                                .thumb(store::ConfigModel::global(cx).read(cx).row_images())
+                                .playing(here)
+                                .slot(slot);
+                            let row = match press {
+                                Some(press) => base.play(state, press),
+                                None => base,
+                            };
+                            row.into_any_element()
+                        }
                     }
-                    GridMode::Tiles => album_tile(&albums[index])
-                        .size(TILE_COVER)
-                        .frame(Frame::Card)
-                        .into_any_element(),
-                    GridMode::Rows => album_row(&albums[index])
-                        .thumb(store::ConfigModel::global(cx).read(cx).row_images())
-                        .into_any_element(),
                 },
             )
+            .keyboard(true)
             .build(window, cx)
     }
 }

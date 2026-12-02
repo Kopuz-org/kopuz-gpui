@@ -25,11 +25,12 @@ use crate::{SCRIM, tabs};
 /// How many of the nav's destinations take a tab; Settings always takes the one after them.
 const DESTINATION_TABS: usize = 4;
 const TAB_GLYPH: Pixels = px(22.);
-const TAB_LABEL: Pixels = px(11.);
+const TAB_LABEL: Pixels = px(12.);
 /// Material's active indicator: a pill behind the lit tab's glyph.
 const PILL_WIDTH: Pixels = px(56.);
 const PILL_HEIGHT: Pixels = px(28.);
 const PILL_TINT: f32 = 0.18;
+const PILL_PRESSED: f32 = 0.30;
 const HEADER_GLYPH: Pixels = px(20.);
 const MENU_GLYPH: Pixels = px(16.);
 const MENU_WIDTH: Pixels = px(220.);
@@ -73,14 +74,19 @@ fn split(cx: &App) -> (Vec<&'static str>, Vec<&'static str>) {
     (tabs, rest)
 }
 
+fn artists_remote(cx: &App) -> bool {
+    SourcesModel::global(cx).read(cx).capabilities().artists == api::ArtistPresentation::Remote
+}
+
 /// The destination the current route lights, and whether it is Settings, which has none.
 fn current(cx: &App) -> (Option<&'static str>, bool) {
-    let artists_remote =
-        SourcesModel::global(cx).read(cx).capabilities().artists == api::ArtistPresentation::Remote;
-    let route = Navigator::global(cx).read(cx).current();
+    let artists_remote = artists_remote(cx);
+    let (tabs, rest) = split(cx);
+    let shown: Vec<&'static str> = tabs.into_iter().chain(rest).collect();
+    let navigator = Navigator::global(cx).read(cx);
     (
-        route.destination_of(artists_remote),
-        matches!(route, Route::Settings { .. }),
+        navigator.lit(artists_remote, &shown),
+        matches!(navigator.current(), Route::Settings { .. }),
     )
 }
 
@@ -96,8 +102,19 @@ fn at_root(route: &Route, roots: &[&'static str]) -> bool {
     }
 }
 
-/// The slim header: back below a tab's top, the page's name, search and the overflow menu, which
-/// also holds the status cluster's lists and wears its badge.
+/// The destination a header names: a top page names itself, a detail names the tab it was opened from.
+fn title_key(
+    route: &Route,
+    lit: Option<&'static str>,
+    artists_remote: bool,
+) -> Option<&'static str> {
+    match route.is_detail() {
+        true => lit,
+        false => route.destination_of(artists_remote).or(lit),
+    }
+}
+
+/// The slim header: back below a tab's top, the page's name, search and the overflow menu with the status lists.
 pub(crate) fn header(
     activity: Option<AnyView>,
     entries: Option<MenuEntries>,
@@ -106,7 +123,12 @@ pub(crate) fn header(
     let insets = theme::mobile::safe_insets(cx);
     let (tab_names, rest) = split(cx);
     let (lit, settings) = current(cx);
-    let title: SharedString = match (settings, lit) {
+    let named = title_key(
+        Navigator::global(cx).read(cx).current(),
+        lit,
+        artists_remote(cx),
+    );
+    let title: SharedString = match (settings, named) {
         (true, _) => t("settings"),
         (false, Some(name)) => t(tabs::label(name)),
         (false, None) => config::flavor::Flavor::current().display_name().into(),
@@ -366,7 +388,13 @@ fn tab(
         true => cx.theme().primary,
         false => ink,
     };
+    let press = match lit {
+        true => cx.theme().primary.opacity(PILL_PRESSED),
+        false => style::white(style::HOVER, cx),
+    };
+    let group = SharedString::from(format!("phone-tab-group-{name}"));
     let pill = div()
+        .id(SharedString::from(format!("phone-tab-pill-{name}")))
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -375,6 +403,7 @@ fn tab(
         .h(PILL_HEIGHT)
         .rounded_full()
         .when(lit, |pill| pill.bg(cx.theme().primary.opacity(PILL_TINT)))
+        .group_active(group.clone(), move |pill| pill.bg(press))
         .child(icons::icon(glyph).size(TAB_GLYPH).text_color(glyph_ink));
     let label = div()
         .text_color(ink)
@@ -391,6 +420,7 @@ fn tab(
             .items_center()
             .justify_center()
             .gap_1()
+            .group(group)
             .child(pill)
             .child(label.text_size(TAB_LABEL)),
         Place::Rail => v_flex()
@@ -402,6 +432,7 @@ fn tab(
             .items_center()
             .justify_center()
             .gap_1()
+            .group(group)
             .child(pill)
             .child(label.max_w_full().text_size(TAB_LABEL)),
         // The pill keeps its place at the left, so the glyphs line up as they do upright.
@@ -413,6 +444,8 @@ fn tab(
             .px_3()
             .items_center()
             .gap_3()
+            .rounded(style::radius_lg())
+            .active(move |row| row.bg(press))
             .child(pill)
             .child(label.flex_1().min_w_0().text_sm()),
     };
@@ -428,4 +461,29 @@ fn header_button(id: &'static str, glyph: &'static str, cx: &App) -> Button {
         .size(TOUCH_TARGET)
         .rounded(style::icon_corner(TOUCH_TARGET))
         .icon(icons::icon(glyph))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_top_page_is_titled_by_itself() {
+        assert_eq!(
+            title_key(&Route::Radio, Some("discover"), false),
+            Some("radio")
+        );
+        assert_eq!(
+            title_key(&Route::Favorites, Some("library"), false),
+            Some("favorites")
+        );
+    }
+
+    #[test]
+    fn a_detail_is_titled_by_its_tab() {
+        assert_eq!(
+            title_key(&Route::Album("x".into()), Some("library"), false),
+            Some("library")
+        );
+    }
 }

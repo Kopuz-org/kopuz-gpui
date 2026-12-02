@@ -7,14 +7,15 @@ use components::format::t;
 use components::{
     DetailActions, DetailHeader, EmptyState, HeaderLayout, Loading, Look, MenuButton, MenuVariant,
     PageHeader, SectionHeading, TrackActions, TrackList, TrackListEvent, TrackListOptions, icons,
-    menus, style,
+    menus, skin, style,
 };
-use gpui_kit::component::v_flex;
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled, Subscription, Task, Window, div, relative, rems,
+    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px, relative, rems,
 };
 use store::{Link, PlayerModel, Target, actions};
 
@@ -30,8 +31,10 @@ pub struct CatalogPlaylist {
     keys: Rc<[String]>,
     // The opened playlist's own menu: save, rate, edit details or delete at the source.
     target: Option<Target>,
+    // What the source said about the playlist, for the header over its rows.
+    detail: Option<CatalogDetail>,
     loading: bool,
-    error: Option<SharedString>,
+    error: Option<states::Failure>,
     // Bumped per load; a slow answer for one id must not land after the user moved to another.
     generation: u64,
     _load: Option<Task<()>>,
@@ -70,6 +73,7 @@ impl CatalogPlaylist {
             list,
             keys: Rc::from([]),
             target: None,
+            detail: None,
             loading: false,
             error: None,
             generation: 0,
@@ -87,6 +91,7 @@ impl CatalogPlaylist {
         self.loading = true;
         self.error = None;
         self.target = None;
+        self.detail = None;
         cx.notify();
         let call = Link::global(cx).call(move |api| async move {
             let request = CatalogDetailRequest::new(CatalogItemKind::Playlist, id.clone());
@@ -107,18 +112,59 @@ impl CatalogPlaylist {
                 }
                 this.loading = false;
                 match result {
-                    Ok(detail) => {
+                    Ok(mut detail) => {
                         this.keys = detail.tracks.iter().map(|row| row.key.clone()).collect();
                         this.target = Some(Target::catalog_page(&detail));
-                        this.list
-                            .update(cx, |list, cx| list.set_rows(detail.tracks, cx));
+                        let tracks = std::mem::take(&mut detail.tracks);
+                        this.detail = Some(detail);
+                        this.list.update(cx, |list, cx| list.set_rows(tracks, cx));
                     }
-                    Err(error) => this.error = Some(states::catalog_failure(&error)),
+                    Err(error) => this.error = Some(states::Failure::of(&error, cx)),
                 }
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// The opened playlist's own header once it has answered, else the title it was opened under.
+    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let menu = self
+            .target
+            .clone()
+            .filter(|target| commands::has_menu(target, cx));
+        let actions = (!self.keys.is_empty()).then(|| {
+            DetailActions::new("catalog-playlist", self.keys.clone())
+                .look(Look::Compact)
+                .play(commands::play_all)
+                .shuffle_play(commands::shuffle_play)
+        });
+        let Some(detail) = self.detail.as_ref() else {
+            return PageHeader::new(self.title.clone()).into_any_element();
+        };
+        let title = match detail.title.is_empty() {
+            true => self.title.clone(),
+            false => detail.title.clone().into(),
+        };
+        let layout = match ::theme::mobile::is_compact(cx) {
+            true => HeaderLayout::Column,
+            false => HeaderLayout::Row,
+        };
+        DetailHeader::new(title)
+            .layout(layout)
+            .artwork(detail.artwork.as_ref())
+            .when_some(detail.subtitle.clone(), |header, subtitle| {
+                header.meta(subtitle)
+            })
+            .description(detail.description.clone())
+            .when_some(actions, |header, actions| header.action(actions))
+            .when_some(menu, |header, target| {
+                header.action(MenuButton::new(
+                    "catalog-playlist-menu",
+                    menus::menu_for(target),
+                ))
+            })
+            .into_any_element()
     }
 }
 
@@ -126,40 +172,18 @@ impl Render for CatalogPlaylist {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timing = profile::render("catalog-playlist");
         let empty = !self.loading && self.error.is_none() && self.keys.is_empty();
-        let menu = self
-            .target
-            .clone()
-            .filter(|target| commands::has_menu(target, cx));
+        let header = self.header(cx);
         components::page()
             .pb_8()
             .when(::theme::mobile::is_compact(cx), |page| page.px_4().pt_4())
-            .child(
-                PageHeader::new(self.title.clone())
-                    .when(!self.keys.is_empty(), |header| {
-                        header.action(
-                            DetailActions::new("catalog-playlist", self.keys.clone())
-                                .look(Look::Compact)
-                                .play(commands::play_all)
-                                .shuffle(commands::set_shuffle),
-                        )
-                    })
-                    .when_some(menu, |header, target| {
-                        header.action(MenuButton::new(
-                            "catalog-playlist-menu",
-                            menus::menu_for(target),
-                        ))
-                    }),
-            )
+            .child(header)
             .map(|page| {
                 if self.loading {
                     page.child(Loading::new())
-                } else if let Some(message) = self.error.clone() {
-                    page.child(EmptyState::failed(
-                        message,
-                        cx.listener(|this, _, _, cx| this.load(cx)),
-                    ))
+                } else if let Some(failure) = self.error.clone() {
+                    page.child(failure.state(cx.listener(|this, _, _, cx| this.load(cx))))
                 } else if empty {
-                    page.child(EmptyState::new(t("playlist_not_found")).icon(icons::LIST))
+                    page.child(EmptyState::new(t("catalog_page_empty")).icon(icons::LIST))
                 } else {
                     page.child(div().flex_1().min_h_0().child(self.list.clone()))
                 }
@@ -173,22 +197,26 @@ pub struct CatalogArtist {
     detail: Option<CatalogDetail>,
     shelves: Entity<Shelves>,
     loading: bool,
-    error: Option<SharedString>,
+    error: Option<states::Failure>,
     generation: u64,
     scroll: ScrollHandle,
+    banner_height: Option<Pixels>,
+    pinned: bool,
     _load: Option<Task<()>>,
 }
 
 impl CatalogArtist {
     pub fn new(key: String, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
+            shelves: cx.new(|cx| Shelves::new(cx).artist(key.clone())),
             key,
             detail: None,
-            shelves: cx.new(Shelves::new),
             loading: false,
             error: None,
             generation: 0,
             scroll: ScrollHandle::new(),
+            banner_height: None,
+            pinned: false,
             _load: None,
         };
         page.load(cx);
@@ -225,7 +253,7 @@ impl CatalogArtist {
                         this.shelves.update(cx, |held, cx| held.set(shelves, cx));
                         this.detail = Some(detail);
                     }
-                    Err(error) => this.error = Some(states::catalog_failure(&error)),
+                    Err(error) => this.error = Some(states::Failure::of(&error, cx)),
                 }
                 cx.notify();
             })
@@ -288,14 +316,59 @@ impl Render for CatalogArtist {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timing = profile::render("catalog-artist");
         components::scroll::smooth("catalog-artist-scroll", &self.scroll, window, cx);
+        let compact = ::theme::mobile::is_compact(cx);
+        let top = match compact {
+            true => px(16.),
+            false => style::to_px(skin::arrangement().pages.padding, window),
+        };
+        let owner = cx.entity().downgrade();
         let banner = self.detail.clone().map(|detail| self.banner(&detail, cx));
+        let banner = banner.map(|banner| {
+            let owner = owner.clone();
+            div()
+                .w_full()
+                .child(banner)
+                .on_prepaint(move |bounds, _, cx| {
+                    owner
+                        .update(cx, |this, cx| {
+                            if this.banner_height != Some(bounds.size.height) {
+                                this.banner_height = Some(bounds.size.height);
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                })
+        });
         let about = self
             .detail
             .as_ref()
             .and_then(|detail| detail.description.clone())
             .filter(|text| !text.trim().is_empty())
             .map(|text| about(text, cx));
-        div()
+        let top_keys = self.detail.as_ref().map(top_songs).unwrap_or_default();
+        let slim = (self.pinned && !top_keys.is_empty()).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .px(top)
+                .bg(cx.theme().background)
+                .border_b_1()
+                .border_color(style::white(style::BORDER_SOFT, cx))
+                .child(components::phone::slim_header(
+                    "catalog-artist-slim",
+                    self.name(),
+                    self.detail
+                        .as_ref()
+                        .and_then(|detail| detail.artwork.as_ref()),
+                    true,
+                    move |_, cx| actions::play_listing(top_keys.clone(), 0, cx),
+                    cx,
+                ))
+        });
+        let scroll = self.scroll.clone();
+        let scroller = div()
             .id("catalog-artist")
             .size_full()
             .overflow_y_scroll()
@@ -303,29 +376,48 @@ impl Render for CatalogArtist {
             .child(
                 v_flex()
                     .w_full()
-                    .px_10()
-                    .pt_6()
+                    .px(skin::arrangement().pages.padding)
+                    .pt(skin::arrangement().pages.padding)
                     .pb_10()
                     .gap_8()
-                    .when(::theme::mobile::is_compact(cx), |column| {
-                        column.px_4().pt_4().gap_6()
-                    })
+                    .when(compact, |column| column.px_4().pt_4().gap_6())
                     .when(banner.is_none(), |page| {
                         page.child(PageHeader::new(self.name()))
                     })
-                    .when(self.loading, |page| page.child(Loading::new()))
-                    .when_some(self.error.clone(), |page, message| {
-                        page.child(EmptyState::failed(
-                            message,
-                            cx.listener(|this, _, _, cx| this.load(cx)),
-                        ))
+                    .when(self.loading, |page| {
+                        page.child(crate::page::placeholder_bands(cx))
+                    })
+                    .when_some(self.error.clone(), |page, failure| {
+                        page.child(failure.state(cx.listener(|this, _, _, cx| this.load(cx))))
                     })
                     .children(banner)
                     .child(self.shelves.clone())
                     .children(about),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(scroller)
+            .on_prepaint(move |_, _, cx| {
+                let scrolled = -scroll.offset().y;
+                owner
+                    .update(cx, |this, cx| {
+                        let pinned = pinned(scrolled, top, this.banner_height);
+                        if this.pinned != pinned {
+                            this.pinned = pinned;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            })
+            .children(slim)
             .into_any_element()
     }
+}
+
+/// Whether the banner has scrolled wholly out from under `top`, so the slim header stands in for it.
+fn pinned(scrolled: Pixels, top: Pixels, banner: Option<Pixels>) -> bool {
+    banner.is_some_and(|banner| banner > px(0.) && scrolled >= top + banner)
 }
 
 fn top_songs(detail: &CatalogDetail) -> Vec<String> {
@@ -365,4 +457,20 @@ fn about(text: String, cx: &App) -> AnyElement {
                 .child(SharedString::from(text.trim().to_string())),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slim_header_waits_for_the_whole_banner() {
+        assert!(!pinned(px(299.), px(32.), Some(px(268.))));
+        assert!(pinned(px(300.), px(32.), Some(px(268.))));
+    }
+
+    #[test]
+    fn an_unmeasured_banner_never_pins() {
+        assert!(!pinned(px(10_000.), px(32.), None));
+    }
 }
