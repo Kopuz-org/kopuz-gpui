@@ -107,6 +107,30 @@ impl Library {
         actions::play_listing(keys, index, cx);
     }
 
+    /// Play the whole listing from the top, or shuffled from a random row; replacing the queue offers Undo.
+    pub(crate) fn play_whole(&mut self, shuffle: bool, cx: &mut Context<Self>) {
+        if self.stale(cx) || self.total() == 0 {
+            return;
+        }
+        let Some(context) = self.filter_context() else {
+            let keys: Vec<String> = self.rows.iter().map(|row| row.key.clone()).collect();
+            match shuffle {
+                true => commands::shuffle_play(&keys, cx),
+                false => actions::play_all(keys, cx),
+            }
+            return;
+        };
+        if shuffle {
+            commands::set_shuffle(true, cx);
+        }
+        let shuffled = shuffle || store::PlayerModel::global(cx).read(cx).shuffle();
+        let start = match shuffled {
+            true => random_below(self.total()),
+            false => 0,
+        };
+        actions::play_context(context, Some(start), cx);
+    }
+
     /// The table: its header and the rows under it, of which only a screenful is ever built.
     pub(crate) fn table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         components::scroll::smooth_list("library-table", &self.scroll, window, cx);
@@ -510,6 +534,15 @@ pub(crate) fn columns_menu(
     table::hide_menu(held, Rc::new(toggle), menu)
 }
 
+/// A start row for a shuffled listing; store's own helper is private.
+fn random_below(len: usize) -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let value = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    (value % len.max(1) as u64) as u32
+}
+
 fn non_empty(value: &str) -> String {
     match value.trim().is_empty() {
         true => t("library_group_unknown").to_string(),
@@ -534,6 +567,13 @@ mod tests {
     use gpui_kit::px;
 
     use super::*;
+
+    #[test]
+    fn a_shuffled_start_lands_inside_the_listing() {
+        assert_eq!(random_below(1), 0);
+        assert_eq!(random_below(0), 0);
+        assert!((0..200).all(|_| random_below(7) < 7));
+    }
 
     #[test]
     fn a_stacked_row_is_never_shorter_than_the_media_row() {

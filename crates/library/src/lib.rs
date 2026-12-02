@@ -133,12 +133,38 @@ struct AlbumMeta {
     genre: String,
 }
 
-/// How much the library holds, for the stat cards; a count the source could not give is left out.
+/// How much the whole library holds, for the facet tabs; a count the source could not give is left out.
 #[derive(Clone, Copy, Default)]
 struct Counts {
     tracks: Option<u32>,
     albums: Option<u32>,
     artists: Option<u32>,
+}
+
+/// A facet as drawn: its stored layout, or its opening order until it has been arranged.
+pub(crate) fn facet_layout(layout: &store::layout::Layout, name: &str) -> store::layout::Facet {
+    let mut facet = layout.library_facet(name);
+    if !layout.library.0.contains_key(name)
+        && let Some(sort) = filters::opening_sort(name)
+    {
+        facet.sort = sort.to_layout();
+    }
+    facet
+}
+
+/// Edit a facet, writing its opening order along with the first edit so it never flips.
+pub(crate) fn seed_edit(
+    layout: &mut store::layout::Layout,
+    name: &str,
+    edit: impl FnOnce(&mut store::layout::Facet),
+) {
+    let fresh = !layout.library.0.contains_key(name);
+    layout.edit_library_facet(name, |facet| {
+        if fresh && let Some(sort) = filters::opening_sort(name) {
+            facet.sort = sort.to_layout();
+        }
+        edit(facet);
+    });
 }
 
 async fn counts(api: Arc<dyn KopuzApi>) -> Result<Counts, api::ApiError> {
@@ -507,7 +533,7 @@ impl Library {
 
     /// How this facet was left: its columns, its order, its density.
     fn read_layout(&mut self, cx: &App) {
-        let held = store::layout(cx).library_facet(self.layout_name());
+        let held = facet_layout(store::layout(cx), self.layout_name());
         self.columns = columns::resolve(&held.columns);
         self.sort = Sort::from_layout(&held.sort);
         self.group_by = held.group_by.clone();
@@ -620,7 +646,7 @@ impl Library {
     /// Edit this facet's remembered layout; everything the page draws follows from it.
     pub(crate) fn write_facet(&self, cx: &mut App, edit: impl FnOnce(&mut store::layout::Facet)) {
         let name = self.layout_name().to_string();
-        LayoutModel::edit(cx, move |layout| layout.edit_library_facet(&name, edit));
+        LayoutModel::edit(cx, move |layout| seed_edit(layout, &name, edit));
     }
 
     /// Where this page keeps its columns and order.
@@ -1545,6 +1571,43 @@ fn compare(
 
 fn text(left: &str, right: &str) -> std::cmp::Ordering {
     left.to_lowercase().cmp(&right.to_lowercase())
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn an_unarranged_tracks_facet_reads_its_opening_order() {
+        let layout = store::layout::Layout::default();
+        assert_eq!(facet_layout(&layout, "tracks").sort.field, "added");
+        assert!(facet_layout(&layout, "tracks").sort.descending);
+        assert_eq!(facet_layout(&layout, "favorites").sort.field, "");
+    }
+
+    #[test]
+    fn the_first_edit_keeps_the_opening_order() {
+        let mut layout = store::layout::Layout::default();
+        seed_edit(&mut layout, "tracks", |facet| {
+            facet.density = Density::Compact
+        });
+        let held = &layout.library.0["tracks"];
+        assert_eq!(held.sort.field, "added");
+        assert!(held.sort.descending);
+        assert_eq!(held.density, Density::Compact);
+    }
+
+    #[test]
+    fn an_arranged_facet_keeps_its_own_order() {
+        let mut layout = store::layout::Layout::default();
+        layout.edit_library_facet("tracks", |facet| {
+            facet.sort = store::layout::Sort {
+                field: "title".into(),
+                descending: false,
+            }
+        });
+        assert_eq!(facet_layout(&layout, "tracks").sort.field, "title");
+    }
 }
 
 #[cfg(test)]
