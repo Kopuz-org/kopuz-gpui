@@ -241,6 +241,7 @@ impl Route {
 pub fn parent_destination(name: &str) -> Option<&'static str> {
     match name {
         "playlists" | "favorites" => Some("library"),
+        "radio" => Some("discover"),
         _ => None,
     }
 }
@@ -440,8 +441,24 @@ mod tests {
     fn a_top_page_never_borrows_an_origin() {
         assert_eq!(
             Route::Radio.lit(Some("library"), false, PRIMARY),
-            Some("radio")
+            Some("discover")
         );
+    }
+
+    #[test]
+    fn a_hidden_radio_lights_discover_and_a_shown_one_lights_itself() {
+        assert_eq!(Route::Radio.lit(None, false, PRIMARY), Some("discover"));
+        assert_eq!(Route::Radio.lit(None, false, DESTINATIONS), Some("radio"));
+    }
+
+    #[test]
+    fn hidden_favorites_lights_the_library() {
+        assert_eq!(Route::Favorites.lit(None, false, PRIMARY), Some("library"));
+    }
+
+    #[test]
+    fn activity_has_no_parent() {
+        assert_eq!(Route::Activity.lit(None, false, PRIMARY), None);
     }
 
     #[test]

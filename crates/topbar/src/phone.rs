@@ -74,10 +74,13 @@ fn split(cx: &App) -> (Vec<&'static str>, Vec<&'static str>) {
     (tabs, rest)
 }
 
+fn artists_remote(cx: &App) -> bool {
+    SourcesModel::global(cx).read(cx).capabilities().artists == api::ArtistPresentation::Remote
+}
+
 /// The destination the current route lights, and whether it is Settings, which has none.
 fn current(cx: &App) -> (Option<&'static str>, bool) {
-    let artists_remote =
-        SourcesModel::global(cx).read(cx).capabilities().artists == api::ArtistPresentation::Remote;
+    let artists_remote = artists_remote(cx);
     let (tabs, rest) = split(cx);
     let shown: Vec<&'static str> = tabs.into_iter().chain(rest).collect();
     let navigator = Navigator::global(cx).read(cx);
@@ -99,8 +102,19 @@ fn at_root(route: &Route, roots: &[&'static str]) -> bool {
     }
 }
 
-/// The slim header: back below a tab's top, the page's name, search and the overflow menu, which
-/// also holds the status cluster's lists and wears its badge.
+/// The destination a header names: a top page names itself, a detail names the tab it was opened from.
+fn title_key(
+    route: &Route,
+    lit: Option<&'static str>,
+    artists_remote: bool,
+) -> Option<&'static str> {
+    match route.is_detail() {
+        true => lit,
+        false => route.destination_of(artists_remote).or(lit),
+    }
+}
+
+/// The slim header: back below a tab's top, the page's name, search and the overflow menu with the status lists.
 pub(crate) fn header(
     activity: Option<AnyView>,
     entries: Option<MenuEntries>,
@@ -109,7 +123,12 @@ pub(crate) fn header(
     let insets = theme::mobile::safe_insets(cx);
     let (tab_names, rest) = split(cx);
     let (lit, settings) = current(cx);
-    let title: SharedString = match (settings, lit) {
+    let named = title_key(
+        Navigator::global(cx).read(cx).current(),
+        lit,
+        artists_remote(cx),
+    );
+    let title: SharedString = match (settings, named) {
         (true, _) => t("settings"),
         (false, Some(name)) => t(tabs::label(name)),
         (false, None) => config::flavor::Flavor::current().display_name().into(),
@@ -442,4 +461,29 @@ fn header_button(id: &'static str, glyph: &'static str, cx: &App) -> Button {
         .size(TOUCH_TARGET)
         .rounded(style::icon_corner(TOUCH_TARGET))
         .icon(icons::icon(glyph))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_top_page_is_titled_by_itself() {
+        assert_eq!(
+            title_key(&Route::Radio, Some("discover"), false),
+            Some("radio")
+        );
+        assert_eq!(
+            title_key(&Route::Favorites, Some("library"), false),
+            Some("favorites")
+        );
+    }
+
+    #[test]
+    fn a_detail_is_titled_by_its_tab() {
+        assert_eq!(
+            title_key(&Route::Album("x".into()), Some("library"), false),
+            Some("library")
+        );
+    }
 }

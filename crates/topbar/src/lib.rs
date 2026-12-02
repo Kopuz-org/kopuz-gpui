@@ -40,17 +40,41 @@ const TAB_CHROME: f32 = 52.;
 /// An average `text_sm` glyph, wide enough that a label is never underestimated.
 const LABEL_GLYPH: f32 = 7.5;
 
-/// The window width below which labelled tabs no longer fit beside the rest of the bar.
-fn compact_below(label_chars: impl IntoIterator<Item = usize>, source: bool) -> Pixels {
-    let tabs: f32 = label_chars
+/// The search field below this reads as a sliver, so the bar swaps it for an icon button.
+const SEARCH_PILL_MIN: Pixels = px(180.);
+/// The search field's widest, as `SearchTrigger` caps it.
+const SEARCH_PILL_MAX: Pixels = px(440.);
+/// An icon-only tab's width and its gap, estimated.
+const ICON_TAB: f32 = 44.;
+
+/// The width the labelled tabs take, from each label's length.
+fn labelled_tabs(label_chars: impl IntoIterator<Item = usize>) -> f32 {
+    label_chars
         .into_iter()
         .map(|chars| TAB_CHROME + chars as f32 * LABEL_GLYPH)
-        .sum();
+        .sum()
+}
+
+/// The window width below which labelled tabs no longer fit beside the rest of the bar.
+fn compact_below(label_chars: impl IntoIterator<Item = usize>, source: bool) -> Pixels {
     let beside = match source {
         true => BESIDE_TABS + SOURCE_SLOT,
         false => BESIDE_TABS,
     };
-    COMPACT_BELOW.max(px(tabs) + beside)
+    COMPACT_BELOW.max(px(labelled_tabs(label_chars)) + beside)
+}
+
+/// What the top strip leaves the search field once the tabs and the cluster have theirs.
+fn search_room(width: Pixels, label_chars: &[usize], compact: bool, source: bool) -> Pixels {
+    let tabs = match compact {
+        true => label_chars.len() as f32 * ICON_TAB,
+        false => labelled_tabs(label_chars.iter().copied()),
+    };
+    let source = match source {
+        true => SOURCE_SLOT,
+        false => px(0.),
+    };
+    width - (BESIDE_TABS - SEARCH_FLOOR) - px(tabs) - source
 }
 const STANDARD_WIDTH: Pixels = px(1400.);
 const WIDE_WIDTH: Pixels = px(1920.);
@@ -109,6 +133,9 @@ pub struct TopBar {
     phone_entries: Option<phone::MenuEntries>,
     compact: bool,
     compact_below: Pixels,
+    label_chars: Vec<usize>,
+    source: bool,
+    search_collapsed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -117,8 +144,9 @@ impl TopBar {
         let layout = LayoutModel::global(cx);
         let subscriptions = vec![
             // Derived here rather than in render: the bar redraws on every notify in the app.
-            cx.observe(&layout, |this: &mut Self, _, cx| {
+            cx.observe_in(&layout, window, |this: &mut Self, _, window, cx| {
                 this.reread(cx);
+                this.fit(window);
                 cx.notify();
             }),
             cx.observe(&Navigator::global(cx), |_, _, cx| cx.notify()),
@@ -145,6 +173,9 @@ impl TopBar {
             rail: None,
             compact: false,
             compact_below: COMPACT_BELOW,
+            label_chars: Vec::new(),
+            source: false,
+            search_collapsed: false,
             phone_entries: None,
             _subscriptions: subscriptions,
         };
@@ -160,18 +191,24 @@ impl TopBar {
             .config()
             .ui
             .show_source_toggle;
-        let chars = self
+        self.label_chars = self
             .destinations
             .iter()
-            .map(|name| t(tabs::label(name)).chars().count());
-        self.compact_below = compact_below(chars, source);
+            .map(|name| t(tabs::label(name)).chars().count())
+            .collect();
+        self.source = source;
+        self.compact_below = compact_below(self.label_chars.iter().copied(), source);
     }
 
-    /// Drop or bring back the labels for the window's width; true when that changed.
+    /// Drop or bring back the labels, and the search field's pill, for the window's width; true when either changed.
     fn fit(&mut self, window: &Window) -> bool {
-        let compact = window.viewport_size().width < self.compact_below;
-        let changed = compact != self.compact;
+        let width = window.viewport_size().width;
+        let compact = width < self.compact_below;
+        let collapsed =
+            search_room(width, &self.label_chars, compact, self.source) < SEARCH_PILL_MIN;
+        let changed = compact != self.compact || collapsed != self.search_collapsed;
         self.compact = compact;
+        self.search_collapsed = collapsed;
         changed
     }
 
@@ -404,6 +441,14 @@ impl TopBar {
             .into_any_element()
     }
 
+    /// The search field's icon button, for a top strip with no room for the pill.
+    fn search_button(&self, cx: &App) -> AnyElement {
+        chrome_button("nav-search", icons::SEARCH, cx)
+            .tooltip(commands::tooltip("app.palette", t("search"), cx))
+            .on_click(|_, _, cx| store::Chrome::open_quick_search(cx))
+            .into_any_element()
+    }
+
     fn history(&self, cx: &mut Context<Self>) -> AnyElement {
         let navigator = Navigator::global(cx);
         let (back, forward) = {
@@ -501,7 +546,17 @@ impl Render for TopBar {
             return self.sidebar(window, cx);
         }
         let strip = self.strip(current, cx);
-        let search = self.search(cx);
+        let search = match (self.position() == NavPosition::Top, self.search_collapsed) {
+            (true, true) => self.search_button(cx),
+            // A mis-estimate clips the drag gap beside the pill instead of slivering it.
+            (true, false) => div()
+                .w_full()
+                .min_w(SEARCH_PILL_MIN)
+                .max_w(SEARCH_PILL_MAX)
+                .child(self.search(cx))
+                .into_any_element(),
+            (false, _) => self.search(cx),
+        };
         let history = self.history(cx);
         let cluster = self.cluster(cx);
 
@@ -855,6 +910,59 @@ mod tests {
         assert!(without > COMPACT_BELOW);
         assert_eq!(with, without + SOURCE_SLOT);
         assert!(compact_below([3, 10, 5, 5, 20], true) > with);
+    }
+
+    const L3: &[usize] = &[4, 7, 8];
+    const L5: &[usize] = &[4, 7, 8, 5, 9];
+
+    fn room(width: f32, labels: &[usize], source: bool) -> Pixels {
+        let compact = px(width) < compact_below(labels.iter().copied(), source);
+        search_room(px(width), labels, compact, source)
+    }
+
+    #[test]
+    fn the_search_room_matches_the_viewport_table() {
+        let table: [(f32, &[usize], bool, f32); 20] = [
+            (720., L3, true, 172.),
+            (900., L3, true, 185.5),
+            (1014., L3, true, 299.5),
+            (1080., L3, true, 365.5),
+            (1440., L3, true, 725.5),
+            (720., L3, false, 193.5),
+            (900., L3, false, 373.5),
+            (1014., L3, false, 487.5),
+            (1080., L3, false, 553.5),
+            (1440., L3, false, 913.5),
+            (720., L5, true, 84.),
+            (900., L5, true, 264.),
+            (1014., L5, true, 90.5),
+            (1080., L5, true, 156.5),
+            (1440., L5, true, 516.5),
+            (720., L5, false, 272.),
+            (900., L5, false, 164.5),
+            (1014., L5, false, 278.5),
+            (1080., L5, false, 344.5),
+            (1440., L5, false, 704.5),
+        ];
+        for (width, labels, source, expected) in table {
+            assert_eq!(
+                room(width, labels, source),
+                px(expected),
+                "{width} {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_screenshot_case_collapses_to_an_icon() {
+        assert!(room(1014., L5, true) < SEARCH_PILL_MIN);
+    }
+
+    #[test]
+    fn the_default_bar_keeps_a_readable_pill_from_900() {
+        for width in [900., 1014., 1080., 1440.] {
+            assert!(room(width, L3, true) >= SEARCH_PILL_MIN, "{width}");
+        }
     }
 
     #[test]

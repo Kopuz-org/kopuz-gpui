@@ -229,7 +229,7 @@ impl Default for Nav {
 }
 
 /// The destinations the bar shows until someone asks for more; the rest start hidden.
-pub const PRIMARY: &[&str] = &["home", "library", "discover", "radio", "favorites"];
+pub const PRIMARY: &[&str] = &["home", "library", "discover"];
 
 /// The destinations a nav bar can hold, in their designed order.
 pub const DESTINATIONS: &[&str] = &[
@@ -1496,8 +1496,8 @@ mod tests {
     #[test]
     fn hiding_a_destination_drops_it_from_the_bar() {
         let mut nav = Nav::default();
-        nav.hidden.push("radio".into());
-        assert!(!nav.visible().contains(&"radio"));
+        nav.hidden.push("discover".into());
+        assert!(!nav.visible().contains(&"discover"));
         assert!(nav.visible().contains(&"home"));
     }
 
@@ -1516,23 +1516,46 @@ mod tests {
     #[test]
     fn the_bar_ships_holding_the_primary_destinations() {
         assert_eq!(Nav::default().visible(), PRIMARY);
+        assert_eq!(PRIMARY, ["home", "library", "discover"]);
+    }
+
+    #[test]
+    fn a_layout_without_a_stored_nav_opens_on_three_tabs() {
+        let layout = overlay(&Layout::default(), &Fields::new());
+        assert_eq!(layout.nav.visible(), PRIMARY);
+    }
+
+    #[test]
+    fn a_stored_nav_keeps_the_tabs_it_was_saved_with() {
+        let saved = Nav {
+            hidden: vec!["playlists".into(), "downloader".into(), "activity".into()],
+            ..Nav::default()
+        };
+        let stored = Fields::from([(
+            "nav".to_string(),
+            serde_json::to_string(&saved).expect("serialise"),
+        )]);
+        let layout = overlay(&Layout::default(), &stored);
+        assert_eq!(
+            layout.nav.visible(),
+            &["home", "library", "discover", "radio", "favorites"]
+        );
+    }
+
+    #[test]
+    fn resetting_navigation_returns_to_three_tabs() {
+        let mut layout = Layout::default();
+        layout.nav.hidden = vec!["playlists".into(), "downloader".into(), "activity".into()];
+        assert_eq!(layout.nav.visible().len(), 5);
+        Section::Nav.reset(&mut layout);
+        assert_eq!(layout.nav.visible(), PRIMARY);
     }
 
     #[test]
     fn showing_a_destination_puts_it_back_in_its_designed_place() {
         let mut nav = Nav::default();
         nav.hidden.retain(|name| name != "playlists");
-        assert_eq!(
-            nav.visible(),
-            &[
-                "home",
-                "library",
-                "discover",
-                "radio",
-                "playlists",
-                "favorites"
-            ]
-        );
+        assert_eq!(nav.visible(), &["home", "library", "discover", "playlists"]);
     }
 
     #[test]
@@ -1541,20 +1564,14 @@ mod tests {
         nav.order.swap(0, 1);
         let text = toml::to_string_pretty(&nav).expect("serialise");
         let back: Nav = toml::from_str(&text).expect("deserialise");
-        assert_eq!(
-            back.visible(),
-            &["library", "home", "discover", "radio", "favorites"]
-        );
+        assert_eq!(back.visible(), &["library", "home", "discover"]);
     }
 
     #[test]
     fn moving_a_destination_changes_what_the_bar_draws() {
         let mut nav = Nav::default();
         nav.step("library", -1);
-        assert_eq!(
-            nav.visible(),
-            &["library", "home", "discover", "radio", "favorites"]
-        );
+        assert_eq!(nav.visible(), &["library", "home", "discover"]);
     }
 
     #[test]
