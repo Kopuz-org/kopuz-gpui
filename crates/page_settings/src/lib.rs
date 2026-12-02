@@ -382,7 +382,7 @@ impl Settings {
             }))
     }
 
-    /// The CD branch: the fan held beside the panel, centred on the window; the disc is rotated clip-paths GPUI cannot draw.
+    /// The CD branch: the fan held beside the panel from the top; the disc is rotated clip-paths GPUI cannot draw.
     fn disc(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id("settings-fan-disc")
@@ -390,7 +390,8 @@ impl Settings {
             .w(rems(15.))
             .h_full()
             .px_3()
-            .justify_center()
+            .pt_7()
+            .pb_7()
             .overflow_y_scroll()
             .border_r_1()
             .border_color(style::white(FAN_BORDER, cx))

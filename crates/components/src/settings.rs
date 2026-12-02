@@ -164,7 +164,17 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Choice<T> {
         let trigger = Button::new(self.id)
             .outline()
             .justify_between()
-            .label(label)
+            .accessibility_label(label.clone())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .map(|value| match compact {
+                        true => value.text_size(phone::BODY),
+                        false => value.text_sm(),
+                    })
+                    .child(label),
+            )
             .map(|trigger| match (self.fill, compact) {
                 (true, false) => trigger.flex_1(),
                 (false, false) => trigger.w(select_width()),
@@ -453,10 +463,14 @@ const DIVIDER: f32 = 0.07;
 const STRIPE: f32 = 0.025;
 /// `text-white/65` on the section heading.
 const HEADING: f32 = 0.65;
-/// `hover:text-slate-300` on a toggle's idle half, one step brighter than the muted token.
-const TOGGLE_IDLE_HOVER: f32 = 0.70;
 /// `opacity-50` on a locked row's control.
 const LOCKED_OPACITY: f32 = 0.50;
+/// The switch track, desktop: 40×24, the size R5 asks of a boolean.
+const TRACK: (f32, f32) = (40., 24.);
+/// The thumb's diameter.
+const THUMB: f32 = 18.;
+/// The gap the thumb keeps from the track's edge.
+const THUMB_GAP: f32 = 3.;
 /// The accent wash the palette leaves on the row it sent someone to.
 const MARKED: f32 = 0.14;
 
@@ -906,20 +920,28 @@ pub(crate) fn lock_note(cause: SharedString, cx: &App) -> impl IntoElement + use
         .child(cause)
 }
 
-/// What a toggle answers with; both halves share one handler, so it is counted, not moved.
+/// What a toggle answers with; the click and the arrow keys share one handler, so it is counted, not moved.
 type Answer = Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
-/// `w-48`, the track the thumb slides along.
-fn toggle_width() -> Rems {
-    rems(12.)
+/// Where the thumb rests: the leading edge when off, the trailing edge when on.
+fn thumb_left(on: bool) -> f32 {
+    if on {
+        TRACK.0 - THUMB - THUMB_GAP
+    } else {
+        THUMB_GAP
+    }
 }
 
-/// `inset-inline-start: 4px`, the gap the thumb keeps from the track's ends.
-const THUMB_INSET: f32 = 4.;
-/// `border`, which the thumb's `50%` resolves against the padding box without.
-const TOGGLE_BORDER: f32 = 1.;
+/// The answer an arrow key gives: right turns it on, left turns it off.
+fn arrow_answer(key: &str) -> Option<bool> {
+    match key {
+        "right" => Some(true),
+        "left" => Some(false),
+        _ => None,
+    }
+}
 
-/// `ToggleSetting`: the segmented Enabled/Disabled control every boolean setting answers with.
+/// `ToggleSetting`: the switch every boolean setting answers with.
 #[derive(IntoElement)]
 pub struct Toggle {
     id: SharedString,
@@ -930,7 +952,7 @@ pub struct Toggle {
 }
 
 impl Toggle {
-    /// `id` is the row's config key, so the two halves keep stable, domain-derived ids.
+    /// `id` is the row's config key, so the switch keeps a stable, domain-derived id.
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
@@ -961,49 +983,6 @@ impl Toggle {
         self.on_change = Some(Rc::new(handler));
         self
     }
-
-    /// One half of the segmented control: the thumb says which is the answer, so a half only colors.
-    fn half(
-        &self,
-        value: bool,
-        label: SharedString,
-        compact: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement + use<> {
-        let id = SharedString::from(format!("{}-{}", self.id, if value { "on" } else { "off" }));
-        let selected = value == self.enabled;
-        let (over, hovered) = motion::hovered(scoped("toggle-half-hover", &id), window, cx);
-        let target = if selected {
-            style::white(1., cx)
-        } else if !self.disabled && over {
-            style::white(TOGGLE_IDLE_HOVER, cx)
-        } else {
-            style::slate_500(cx)
-        };
-        let text = motion::color_over(scoped("toggle-half", &id), target, motion::SLOW, window, cx);
-        let half = h_flex()
-            .id(id)
-            .flex_1()
-            .map(|half| match compact {
-                true => half.h_full().text_size(phone::BODY),
-                false => half.h_8().text_xs(),
-            })
-            .items_center()
-            .justify_center()
-            .rounded(style::radius_lg())
-            .font_weight(FontWeight::BOLD)
-            .text_color(text)
-            .child(label);
-        if self.disabled {
-            return half;
-        }
-        let half = half.cursor_pointer().on_hover(motion::track(hovered));
-        match self.on_change.clone() {
-            Some(handler) => half.on_click(move |_, window, cx| handler(&value, window, cx)),
-            None => half,
-        }
-    }
 }
 
 impl Lockable for Toggle {
@@ -1015,53 +994,52 @@ impl Lockable for Toggle {
 
 impl RenderOnce for Toggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let half = (style::to_px(toggle_width(), window) - px(TOGGLE_BORDER * 2.)) / 2.;
-        let resting = if self.enabled {
-            px(THUMB_INSET)
-        } else {
-            half + px(THUMB_INSET / 2.)
-        };
-        let offset = motion::length(
+        let compact = phone::is_compact(cx);
+        let (enabled, disabled) = (self.enabled, self.disabled);
+        let left = motion::length(
             scoped("toggle-thumb", &self.id),
-            resting,
-            motion::SLOW,
+            px(thumb_left(enabled)),
+            motion::FAST,
             window,
             cx,
         );
-        let compact = phone::is_compact(cx);
+        let (over, hovered) = motion::hovered(scoped("toggle-hover", &self.id), window, cx);
+        let rest = match (enabled, over && !disabled) {
+            (true, _) => cx.theme().primary,
+            (false, true) => style::white(style::HOVER, cx),
+            (false, false) => cx.theme().switch,
+        };
+        let fill = motion::color(scoped("toggle-track", &self.id), rest, window, cx);
+        let handle = focus::handle(format!("toggle-focus:{}", self.id), window, cx);
+        let ringed = focus::visible(handle.is_focused(window), cx) && !disabled;
+        // The thumb sits in the padding box, so the 1px border is taken back on both axes.
         let thumb = div()
             .absolute()
-            .left(offset)
-            .map(|thumb| match compact {
-                true => thumb.top(px(2.)).bottom(px(2.)),
-                false => thumb.h_8(),
-            })
-            .w(half - px(THUMB_INSET))
-            .rounded(style::radius_lg())
-            .bg(style::white(style::HOVER, cx));
-        let on = self.half(true, t("enabled"), compact, window, cx);
-        let off = self.half(false, t("disabled"), compact, window, cx);
-        let handle = focus::handle(format!("toggle-focus:{}", self.id), window, cx);
-        let ringed = focus::visible(handle.is_focused(window), cx) && !self.disabled;
-        let (enabled, disabled) = (self.enabled, self.disabled);
-        let answer = self.on_change.clone();
+            .top(px((TRACK.1 - THUMB) / 2. - 1.))
+            .left(left - px(1.))
+            .size(px(THUMB))
+            .rounded_full()
+            .bg(cx.theme().switch_thumb)
+            .shadow_xs();
+        let track = div()
+            .relative()
+            .flex_none()
+            .w(px(TRACK.0))
+            .h(px(TRACK.1))
+            .rounded_full()
+            .border_1()
+            .border_color(style::white(style::BORDER_SOFT, cx))
+            .bg(fill)
+            .child(thumb)
+            .when(ringed, |track| track.child(focus::ring(rems(0.75), cx)));
         h_flex()
             .id(SharedString::from(format!("{}-switch", self.id)))
-            .when(!disabled, |switch| {
-                switch.track_focus(&handle).tab_index(0).on_key_down(
-                    move |event: &KeyDownEvent, window, cx| {
-                        let next = match event.keystroke.key.as_str() {
-                            "space" | "enter" => !enabled,
-                            "left" => true,
-                            "right" => false,
-                            _ => return,
-                        };
-                        if let Some(answer) = answer.as_ref() {
-                            answer(&next, window, cx);
-                        }
-                        cx.stop_propagation();
-                    },
-                )
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .map(|switch| match compact {
+                true => switch.h(phone::TOUCH_TARGET).min_w(phone::TOUCH_TARGET),
+                false => switch.h_10(),
             })
             .role(Role::Switch)
             .aria_toggled(if enabled {
@@ -1070,31 +1048,143 @@ impl RenderOnce for Toggle {
                 Toggled::False
             })
             .when_some(self.label, |switch, label| switch.aria_label(label))
-            .relative()
-            .w_48()
-            .map(|switch| match compact {
-                true => switch.h(phone::TOUCH_TARGET).p_0p5(),
-                false => switch.h_10().p_1(),
+            .when(disabled, |switch| switch.cursor_not_allowed())
+            .when(!disabled, |switch| {
+                let (click, keys) = (self.on_change.clone(), self.on_change.clone());
+                switch
+                    .track_focus(&handle)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .on_hover(motion::track(hovered))
+                    .when_some(click, |switch, answer| {
+                        switch.on_click(move |_, window, cx| answer(&!enabled, window, cx))
+                    })
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        let key = event.keystroke.key.as_str();
+                        let next = if !event.keystroke.modifiers.modified()
+                            && matches!(key, "enter" | "space")
+                        {
+                            Some(!enabled)
+                        } else {
+                            arrow_answer(key)
+                        };
+                        let Some(next) = next else {
+                            return;
+                        };
+                        if let Some(answer) = keys.as_ref() {
+                            answer(&next, window, cx);
+                        }
+                        cx.stop_propagation();
+                    })
             })
-            .items_center()
-            .rounded(style::radius_xl())
-            .border_1()
-            .border_color(style::white(style::BORDER_SOFT, cx))
-            .bg(style::white(style::RAISED, cx))
-            .child(thumb)
-            .child(on)
-            .child(off)
-            .when(ringed, |switch| {
-                switch.child(focus::ring(style::radius_xl(), cx))
-            })
+            .child(track)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::SharedString;
+    use std::cell::RefCell;
 
-    use super::{nearest, state_id};
+    use gpui_kit::{Context, Render, SharedString, TestAppContext, point};
+
+    use super::*;
+
+    struct Probe {
+        enabled: bool,
+        locked: bool,
+        calls: Rc<RefCell<Vec<bool>>>,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let calls = self.calls.clone();
+            h_flex().w(px(100.)).child(
+                Toggle::new("t")
+                    .enabled(self.enabled)
+                    .lock(self.locked)
+                    .on_change(move |next, _, _| calls.borrow_mut().push(*next)),
+            )
+        }
+    }
+
+    fn init(cx: &mut TestAppContext) {
+        // The link talks to its tokio runtime from another thread, which the test scheduler refuses by default.
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            i18n::init("en");
+            link::init(
+                link::Address::Socket("/nonexistent/kopuz.sock".into()),
+                false,
+                cx,
+            )
+            .expect("an unconnected link");
+            store::init(cx);
+            theme::apply_named("default", None, cx);
+        });
+    }
+
+    #[test]
+    fn thumb_rests_inside_the_track_on_both_ends() {
+        assert_eq!(thumb_left(false), THUMB_GAP);
+        assert_eq!(thumb_left(true) + THUMB + THUMB_GAP, TRACK.0);
+        assert!(THUMB + 2. * THUMB_GAP <= TRACK.1);
+    }
+
+    #[test]
+    fn arrows_answer_like_a_switch() {
+        assert_eq!(arrow_answer("right"), Some(true));
+        assert_eq!(arrow_answer("left"), Some(false));
+        for key in ["space", "enter", "a"] {
+            assert_eq!(
+                arrow_answer(key),
+                None,
+                "{key} is the click's, not the arrows'"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_locked_switch_is_inert(cx: &mut TestAppContext) {
+        init(cx);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Probe {
+            enabled: false,
+            locked: true,
+            calls: calls.clone(),
+        });
+        cx.run_until_parked();
+        cx.simulate_click(point(px(20.), px(20.)), Default::default());
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(
+                window.focused(cx).is_none(),
+                "a locked switch takes no focus"
+            );
+        });
+        cx.simulate_keystrokes("enter space right");
+        assert!(calls.borrow().is_empty(), "a locked switch answers nothing");
+    }
+
+    #[gpui_kit::test]
+    fn enter_and_space_each_flip_once(cx: &mut TestAppContext) {
+        init(cx);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Probe {
+            enabled: false,
+            locked: false,
+            calls: calls.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            assert!(window.focused(cx).is_some(), "the switch is a tab stop");
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("space");
+        assert_eq!(*calls.borrow(), vec![true, true]);
+    }
 
     #[test]
     fn rows_bound_to_one_key_keep_their_own_state() {
