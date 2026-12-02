@@ -38,12 +38,12 @@ use store::{
 
 use data::{RECENT_TRACKS_WINDOW, RECENTLY_ADDED_WINDOW, Shelf};
 
-/// A source's feed for Home; its chips are no longer drawn here.
+/// A source's feed for Home, and its chips, which Home draws over its first row rather than in the feed.
 #[derive(Clone)]
 pub struct CatalogViews {
     pub chips: AnyView,
     pub feed: AnyView,
-    /// Home claims the feed's opening line, an account name on some sources, and draws it nowhere.
+    /// Whether Home claims the feed's opening line; the feed draws it as its own heading's strapline when not.
     pub strapline_to_host: HandStrapline,
 }
 
@@ -471,7 +471,7 @@ impl Render for Home {
         {
             self.handed = Some(views.feed.entity_id());
             let hand = views.strapline_to_host.clone();
-            cx.defer(move |cx| hand(true, cx));
+            cx.defer(move |cx| hand(false, cx));
         }
         let layout = store::layout(cx);
         let (hero_height, listed) = (
@@ -484,12 +484,18 @@ impl Render for Home {
             _ => Vec::new(),
         };
         let mut rows: Vec<AnyElement> = Vec::with_capacity(arranged.len());
+        // The chips head For you, or the feed where For you is not shown, whichever comes first.
+        let mut chips = catalog.as_ref().map(|views| views.chips.clone());
+        let headed = |chips: &mut Option<AnyView>, row: AnyElement| match chips.take() {
+            Some(chips) => v_flex().child(chips).child(row).into_any_element(),
+            None => row,
+        };
         for row in &arranged {
             let drawn: Option<AnyElement> = match row.drawn {
                 None => None,
                 Some(Drawn::Catalog) => catalog
                     .as_ref()
-                    .map(|views| views.feed.clone().into_any_element()),
+                    .map(|views| headed(&mut chips, views.feed.clone().into_any_element())),
                 Some(Drawn::Shelf(index)) => {
                     let shelf = &self.shelves[index];
                     let handle = self.scroll.get(shelf.name).cloned().unwrap_or_default();
@@ -506,14 +512,17 @@ impl Render for Home {
                             cx,
                         ),
                         data::Form::Ranked => ranked::ranked(shelf, cx),
-                        _ if shelf.name == "for_you" => for_you::row(
-                            shelf,
-                            &shared,
-                            &self.for_you_last,
-                            &handle,
-                            &mut self.for_you,
-                            window,
-                            cx,
+                        _ if shelf.name == "for_you" => headed(
+                            &mut chips,
+                            for_you::row(
+                                shelf,
+                                &shared,
+                                &self.for_you_last,
+                                &handle,
+                                &mut self.for_you,
+                                window,
+                                cx,
+                            ),
                         ),
                         _ if shelf.name == "listen_now" && listed => {
                             shelf::rows(shelf, &shared.now, window, cx)

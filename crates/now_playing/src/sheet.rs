@@ -9,7 +9,7 @@ use std::rc::Rc;
 use components::format::{t, t_with};
 use components::{
     Cover, IconButton, IconTone, Menu, MenuButton, MenuVariant, MetaLayout, NowPlayingMeta,
-    Picture, TransportMetrics, WithContextMenu as _, icons, menus, motion, style,
+    Picture, TransportMetrics, WithContextMenu as _, icons, menu_item, menus, motion, style,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{ActiveTheme as _, FocusTrapElement as _, h_flex, v_flex};
@@ -671,6 +671,14 @@ fn sheet_menu(track: &api::TrackInfo) -> MenuButton {
     let target = track_target(track);
     let menu: Menu = Rc::new(move |popup, window, cx| {
         let popup = menus::build(target.clone(), popup, window, cx).separator();
+        #[cfg(not(target_os = "android"))]
+        let popup = popup
+            .item(
+                menu_item(t("mini_player"), Some(icons::COLLAPSE))
+                    .on_click(|_, _, cx| crate::open_mini(cx))
+                    .build(cx),
+            )
+            .separator();
         components::transport::playback_extras(popup, window, cx)
     });
     MenuButton::new("sheet-menu", menu)

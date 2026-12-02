@@ -16,7 +16,7 @@ use gpui_kit::{
     rems,
 };
 use store::layout::SheetTab;
-use store::{Chrome, ConfigModel, FavoritesModel, SidePanel, SourcesModel, actions};
+use store::{Chrome, ConfigModel, SidePanel, SourcesModel, actions};
 
 use crate::{BarRows, NowPlaying};
 
@@ -493,13 +493,11 @@ impl NowPlaying {
             true => t_with("more_actions_for", &[("name", track.title.clone().into())]),
             false => t("more_options"),
         };
-        // Don't recommend and the heart undo each other, so only an unlit heart offers it.
         let dislike = menu
             && SourcesModel::global(cx)
                 .read(cx)
                 .capabilities()
-                .dont_recommend
-            && !FavoritesModel::global(cx).read(cx).is_favorite(&key);
+                .dont_recommend;
         let menu_items: Menu = Rc::new(
             move |popup: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
                 let mut popup = popup;

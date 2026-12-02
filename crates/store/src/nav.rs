@@ -437,23 +437,35 @@ mod tests {
         );
     }
 
+    /// A bar someone trimmed to the three tabs the old default held.
+    const THREE: &[&str] = &["home", "library", "discover"];
+
     #[test]
     fn a_top_page_never_borrows_an_origin() {
         assert_eq!(
             Route::Radio.lit(Some("library"), false, PRIMARY),
+            Some("radio")
+        );
+        assert_eq!(
+            Route::Radio.lit(Some("library"), false, THREE),
             Some("discover")
         );
     }
 
     #[test]
     fn a_hidden_radio_lights_discover_and_a_shown_one_lights_itself() {
-        assert_eq!(Route::Radio.lit(None, false, PRIMARY), Some("discover"));
+        assert_eq!(Route::Radio.lit(None, false, THREE), Some("discover"));
+        assert_eq!(Route::Radio.lit(None, false, PRIMARY), Some("radio"));
         assert_eq!(Route::Radio.lit(None, false, DESTINATIONS), Some("radio"));
     }
 
     #[test]
-    fn hidden_favorites_lights_the_library() {
-        assert_eq!(Route::Favorites.lit(None, false, PRIMARY), Some("library"));
+    fn favorites_is_a_tab_by_default_and_lights_the_library_once_hidden() {
+        assert_eq!(
+            Route::Favorites.lit(None, false, PRIMARY),
+            Some("favorites")
+        );
+        assert_eq!(Route::Favorites.lit(None, false, THREE), Some("library"));
     }
 
     #[test]

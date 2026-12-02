@@ -55,11 +55,12 @@ fn labelled_tabs(label_chars: impl IntoIterator<Item = usize>) -> f32 {
         .sum()
 }
 
-/// The window width below which labelled tabs no longer fit beside the rest of the bar.
+/// The window width below which labelled tabs no longer fit beside the rest of the bar and a readable search pill.
 fn compact_below(label_chars: impl IntoIterator<Item = usize>, source: bool) -> Pixels {
+    let beside = BESIDE_TABS - SEARCH_FLOOR + SEARCH_PILL_MIN;
     let beside = match source {
-        true => BESIDE_TABS + SOURCE_SLOT,
-        false => BESIDE_TABS,
+        true => beside + SOURCE_SLOT,
+        false => beside,
     };
     COMPACT_BELOW.max(px(labelled_tabs(label_chars)) + beside)
 }
@@ -900,6 +901,7 @@ mod tests {
     #[test]
     fn a_short_bar_keeps_its_labels_down_to_the_old_floor() {
         assert_eq!(compact_below([4, 5], false), COMPACT_BELOW);
+        assert_eq!(compact_below([4, 5], true), px(171.5 + 408. + 188.));
     }
 
     #[test]
@@ -908,8 +910,19 @@ mod tests {
         let without = compact_below(labels, false);
         let with = compact_below(labels, true);
         assert!(without > COMPACT_BELOW);
+        assert_eq!(without, px(492.5 + 408.));
         assert_eq!(with, without + SOURCE_SLOT);
         assert!(compact_below([3, 10, 5, 5, 20], true) > with);
+    }
+
+    #[test]
+    fn labels_stay_only_while_a_readable_pill_fits_beside_them() {
+        assert_eq!(compact_below(L5.iter().copied(), true), px(1103.5));
+        assert_eq!(compact_below(L5.iter().copied(), false), px(915.5));
+        for source in [false, true] {
+            let edge = compact_below(L5.iter().copied(), source);
+            assert!(search_room(edge, L5, false, source) >= SEARCH_PILL_MIN);
+        }
     }
 
     const L3: &[usize] = &[4, 7, 8];
@@ -935,11 +948,11 @@ mod tests {
             (1440., L3, false, 913.5),
             (720., L5, true, 84.),
             (900., L5, true, 264.),
-            (1014., L5, true, 90.5),
-            (1080., L5, true, 156.5),
+            (1014., L5, true, 378.),
+            (1080., L5, true, 444.),
             (1440., L5, true, 516.5),
             (720., L5, false, 272.),
-            (900., L5, false, 164.5),
+            (900., L5, false, 452.),
             (1014., L5, false, 278.5),
             (1080., L5, false, 344.5),
             (1440., L5, false, 704.5),
@@ -953,9 +966,24 @@ mod tests {
         }
     }
 
+    fn is_compact(width: f32, labels: &[usize], source: bool) -> bool {
+        px(width) < compact_below(labels.iter().copied(), source)
+    }
+
     #[test]
-    fn the_screenshot_case_collapses_to_an_icon() {
-        assert!(room(1014., L5, true) < SEARCH_PILL_MIN);
+    fn five_tabs_go_icon_only_before_the_search_gives_up_its_pill() {
+        for width in [900., 1014., 1080.] {
+            assert!(is_compact(width, L5, true), "{width}");
+            assert!(room(width, L5, true) >= SEARCH_PILL_MIN, "{width}");
+        }
+        assert!(!is_compact(1440., L5, true));
+        assert!(room(1440., L5, true) >= SEARCH_PILL_MIN);
+    }
+
+    #[test]
+    fn only_icon_tabs_that_still_leave_no_pill_collapse_the_search() {
+        assert!(is_compact(720., L5, true));
+        assert!(room(720., L5, true) < SEARCH_PILL_MIN);
     }
 
     #[test]

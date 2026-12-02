@@ -431,6 +431,7 @@ impl RenderOnce for TrackRow {
                 selected: self.selected,
                 pick: self.pick,
                 playing: self.playing,
+                lead: self.lead,
                 lead_ink,
                 play: self.play.clone().filter(|_| !touch),
                 menu: self.menu.clone(),
@@ -566,6 +567,7 @@ struct TwoLine {
     selected: bool,
     pick: Option<OnPick>,
     playing: bool,
+    lead: Option<SharedString>,
     lead_ink: Hsla,
     play: Option<lead::OnPlay>,
     menu: Option<RowMenu>,
@@ -647,19 +649,20 @@ impl TwoLine {
         });
         let row = row
             .when(!compact && !has_cover, |row| {
-                row.child(
-                    columns::fixed(px(20.))
-                        .relative()
-                        .justify_center()
-                        .children(lead::lead_or_play(
-                            ("track-lead-play", slot),
-                            ROW_GROUP,
-                            self.playing,
-                            None,
-                            self.lead_ink,
-                            self.play.clone(),
-                        )),
-                )
+                let width = match self.lead.is_some() {
+                    true => columns::index(),
+                    false => px(20.),
+                };
+                row.child(columns::fixed(width).relative().justify_center().children(
+                    lead::lead_or_play(
+                        ("track-lead-play", slot),
+                        ROW_GROUP,
+                        self.playing,
+                        self.lead.clone(),
+                        self.lead_ink,
+                        self.play.clone(),
+                    ),
+                ))
             })
             .children(cover)
             .child(
