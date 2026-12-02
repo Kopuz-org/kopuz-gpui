@@ -8,8 +8,8 @@ use components::track_list::{
     NowPlaying, TrackActions, TrackList, TrackListEvent, TrackListOptions,
 };
 use components::{
-    DetailActions, DetailHeader, EmptyState, HeaderLayout, IconButton, IconTone, Picture,
-    TrackHeader, detail_header_skeleton, icons, menus,
+    DetailActions, DetailHeader, EmptyState, HeaderLayout, IconButton, IconTone, MenuButton,
+    MenuVariant, Picture, TrackHeader, detail_header_skeleton, icons, menus,
 };
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -19,8 +19,7 @@ use gpui_kit::{
 };
 use link::Link;
 use store::{
-    DownloadsModel, Navigator, Offline, Pictured, PlaylistsModel, Query, Route, SourcesModel,
-    Target, actions,
+    DownloadsModel, Offline, Pictured, PlaylistsModel, Query, SourcesModel, Target, actions,
 };
 
 /// The cover on a phone, where the header stacks into a column above the tracks.
@@ -267,26 +266,6 @@ impl PlaylistDetail {
             cx,
         );
     }
-
-    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>, name: SharedString) {
-        let id = self.id.to_string();
-        let body = t_with(
-            "playlist_delete_local_body",
-            &[("name", name.to_string().into())],
-        );
-        components::dialogs::confirm(
-            components::dialogs::ConfirmKind::Delete,
-            t("delete_playlist"),
-            body,
-            move |_, cx| {
-                let id = id.clone();
-                actions::run(cx, move |api| async move { api.delete_playlist(id).await });
-                Navigator::navigate(Route::Playlists, cx);
-            },
-            window,
-            cx,
-        );
-    }
 }
 
 impl Render for PlaylistDetail {
@@ -332,7 +311,14 @@ impl Render for PlaylistDetail {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.list.update(cx, |list, cx| list.select_all(cx));
             }));
-        let header = DetailHeader::new(name.clone())
+        let more = MenuButton::new("playlist-more", menu.clone())
+            .label(t("more_options"))
+            .variant(MenuVariant::Icon {
+                size: SELECT_ALL,
+                glyph: px(20.),
+                tone: IconTone::Outline,
+            });
+        let header = DetailHeader::new(name)
             .when(compact, |header| {
                 header.layout(HeaderLayout::Column).size(PHONE_COVER)
             })
@@ -354,9 +340,7 @@ impl Render for PlaylistDetail {
                     .radio(move |_, _, cx| actions::start_playlist_radio(radio_id.clone(), cx))
                     .download(commands::set_offline)
                     .extra(select_all)
-                    .delete(cx.listener(move |this, _, window, cx| {
-                        this.delete(window, cx, name.clone())
-                    })),
+                    .extra(more),
             );
 
         let body = self.body(self.keys.len(), window, cx);

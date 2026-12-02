@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use api::{CatalogDetailRequest, CatalogItem, CatalogItemKind, CatalogShelf, ShelfLayout};
 use components::format::t;
+use components::track_list::beside;
 use components::{
     Arrows, Carousel, Cover, Menu, Picture, PlayState, SectionHeading, Slot, Spot, Tile, TileRow,
     TrackActions, TrackList, TrackListEvent, TrackListOptions, TrackSection, WithContextMenu as _,
@@ -70,6 +71,8 @@ pub struct Shelves {
     offer_more: bool,
     // Search results: a song seeds a radio where the source asks for that, and "Show all" switches the filter.
     searching: bool,
+    // An artist's page bills its song rows without that artist, matched by credit key.
+    artist: Option<String>,
     topping_up: Option<usize>,
     playing: bool,
     // The player's track, so a song started from anywhere else moves the overlay here too.
@@ -93,6 +96,7 @@ impl Shelves {
             pending: None,
             offer_more: false,
             searching: false,
+            artist: None,
             topping_up: None,
             playing: player.read(cx).is_playing(),
             current: player.read(cx).track().map(|track| track.key.clone()),
@@ -125,6 +129,7 @@ impl Shelves {
     /// A history row the source let go of leaves its shelf at once.
     fn drop_removed(&mut self, marks: Entity<CatalogMarks>, cx: &mut Context<Self>) {
         let mut lists = Vec::new();
+        let artist = self.artist.as_deref();
         let marks = marks.read(cx);
         for view in &mut self.views {
             let before = view.shelf.items.len();
@@ -138,7 +143,7 @@ impl Shelves {
             if view.shelf.items.len() != before
                 && let Some(list) = view.list.clone()
             {
-                lists.push((list, songs(&view.shelf)));
+                lists.push((list, billed(&view.shelf, artist)));
             }
         }
         for (list, rows) in lists {
@@ -154,6 +159,11 @@ impl Shelves {
 
     pub fn searching(mut self, searching: bool) -> Self {
         self.searching = searching;
+        self
+    }
+
+    pub fn artist(mut self, key: String) -> Self {
+        self.artist = Some(key);
         self
     }
 
@@ -205,13 +215,14 @@ impl Shelves {
         cx: &mut Context<Self>,
     ) {
         CatalogMarks::global(cx).update(cx, |marks, _| marks.note(&items));
+        let artist = self.artist.clone();
         let Some(view) = self.page_view_mut(index) else {
             return;
         };
         view.shelf.items.extend(items);
         view.shelf.continuation = continuation;
         if let Some(list) = view.list.clone() {
-            let rows = songs(&view.shelf);
+            let rows = billed(&view.shelf, artist.as_deref());
             list.update(cx, |list, cx| list.set_rows(rows, cx));
         }
         cx.notify();
@@ -275,17 +286,11 @@ impl Shelves {
     }
 
     fn track_list(&mut self, shelf: &CatalogShelf, cx: &mut Context<Self>) -> Entity<TrackList> {
-        let rows = songs(shelf);
+        let rows = billed(shelf, self.artist.as_deref());
+        let options = list_options(&rows, self.artist.as_deref());
         let list = cx.new(|cx| {
             let mut list = TrackList::new(cx)
-                .with_options(TrackListOptions {
-                    show_index: true,
-                    show_cover: true,
-                    show_album: false,
-                    track_numbers: false,
-                    selectable: false,
-                    ..TrackListOptions::default()
-                })
+                .with_options(options)
                 .with_actions(TrackActions::default());
             list.set_rows(rows, cx);
             list
@@ -906,6 +911,29 @@ fn songs(shelf: &CatalogShelf) -> Vec<api::TrackInfo> {
         .iter()
         .filter_map(|item| item.track.clone())
         .collect()
+}
+
+/// A shelf's songs, billed without the page artist when this is an artist's page.
+fn billed(shelf: &CatalogShelf, artist: Option<&str>) -> Vec<api::TrackInfo> {
+    let rows = songs(shelf);
+    match artist {
+        Some(key) => rows.into_iter().map(|row| beside(row, key)).collect(),
+        None => rows,
+    }
+}
+
+/// The columns a shelf's list draws: an artist's page shows only what its rows carry.
+fn list_options(rows: &[api::TrackInfo], artist: Option<&str>) -> TrackListOptions {
+    let own = artist.is_some();
+    TrackListOptions {
+        show_index: true,
+        show_cover: true,
+        show_album: own && rows.iter().any(|row| !row.album.is_empty()),
+        show_artist: !own || rows.iter().any(|row| !row.artist.is_empty()),
+        track_numbers: false,
+        selectable: false,
+        ..TrackListOptions::default()
+    }
 }
 
 /// An episode never seeds a radio, and neither does a source that runs none.

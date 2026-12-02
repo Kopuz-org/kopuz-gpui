@@ -48,6 +48,8 @@ pub struct TrackListOptions {
     pub show_index: bool,
     pub show_cover: bool,
     pub show_album: bool,
+    /// False on an artist's own page when no row credits anyone else.
+    pub show_artist: bool,
     pub track_numbers: bool,
     pub selectable: bool,
     pub now_playing: NowPlaying,
@@ -59,6 +61,7 @@ impl Default for TrackListOptions {
             show_index: true,
             show_cover: true,
             show_album: true,
+            show_artist: true,
             track_numbers: false,
             selectable: true,
             now_playing: NowPlaying::ByKey,
@@ -67,6 +70,35 @@ impl Default for TrackListOptions {
 }
 
 pub use store::TrackActions;
+
+/// The columns a list draws for `options`; the artist column goes when the page has no use for it.
+pub(crate) fn page_layout(options: TrackListOptions) -> Layout {
+    columns::standard(options.show_album)
+        .iter()
+        .filter(|shown| options.show_artist || shown.spec.id != "artist")
+        .cloned()
+        .collect()
+}
+
+/// A row as its artist's own page bills it: the other credited artists only, the page artist dropped by key.
+pub fn beside(mut row: TrackInfo, artist: &str) -> TrackInfo {
+    let kept: Vec<_> = row
+        .credits
+        .iter()
+        .filter(|credit| credit.key.as_deref() != Some(artist))
+        .cloned()
+        .collect();
+    if kept.len() == row.credits.len() {
+        return row;
+    }
+    row.artist = kept
+        .iter()
+        .map(|credit| credit.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    row.credits = kept;
+    row
+}
 
 /// A two-line row is never shorter than the media row, whatever the density.
 pub fn row_height(stacked: bool, window: &Window) -> Pixels {
@@ -560,7 +592,7 @@ impl TrackList {
 
     /// The columns the rows draw, for a page's header to sit over them.
     pub fn layout(&self) -> Layout {
-        let standard = columns::standard(self.options.show_album);
+        let standard = page_layout(self.options);
         match self.available {
             Some(available) => columns::fit(&standard, available, self.rem),
             None => standard,
@@ -569,9 +601,8 @@ impl TrackList {
 
     /// Whether the list is too narrow for columns and draws two-line rows instead.
     pub fn stacked(&self) -> bool {
-        self.available.is_some_and(|width| {
-            columns::should_stack(&columns::standard(self.options.show_album), width, self.rem)
-        })
+        self.available
+            .is_some_and(|width| columns::should_stack(&page_layout(self.options), width, self.rem))
     }
 
     fn row(
@@ -769,7 +800,71 @@ impl Render for TrackList {
 
 #[cfg(test)]
 mod tests {
-    use super::NowPlaying;
+    use super::{NowPlaying, TrackListOptions, beside, page_layout};
+    use crate::columns;
+    use api::{ArtistCredit, TrackInfo};
+
+    fn credit(name: &str, key: Option<&str>) -> ArtistCredit {
+        ArtistCredit {
+            name: name.into(),
+            key: key.map(Into::into),
+        }
+    }
+
+    fn row(credits: Vec<ArtistCredit>) -> TrackInfo {
+        let artist = credits
+            .iter()
+            .map(|credit| credit.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        TrackInfo {
+            artist,
+            credits,
+            ..TrackInfo::default()
+        }
+    }
+
+    fn ids(layout: &columns::Layout) -> Vec<&'static str> {
+        layout.iter().map(|shown| shown.spec.id).collect()
+    }
+
+    #[test]
+    fn beside_drops_the_page_artist_by_key() {
+        let row = beside(
+            row(vec![credit("A", Some("a")), credit("B", Some("b"))]),
+            "a",
+        );
+        assert_eq!(row.artist, "B");
+        assert_eq!(row.credits, vec![credit("B", Some("b"))]);
+    }
+
+    #[test]
+    fn beside_leaves_a_sole_artist_row_blank() {
+        let row = beside(row(vec![credit("A", Some("a"))]), "a");
+        assert_eq!(row.artist, "");
+        assert!(row.credits.is_empty());
+    }
+
+    #[test]
+    fn beside_never_matches_by_name() {
+        let before = row(vec![credit("a", None)]);
+        let after = beside(before.clone(), "a");
+        assert_eq!(after.artist, before.artist);
+        assert_eq!(after.credits, before.credits);
+    }
+
+    #[test]
+    fn page_layout_hides_artist_only_when_asked() {
+        let hidden = TrackListOptions {
+            show_artist: false,
+            ..TrackListOptions::default()
+        };
+        assert_eq!(ids(&page_layout(hidden)), ["title", "album", "duration"]);
+        assert_eq!(
+            ids(&page_layout(TrackListOptions::default())),
+            ids(&columns::standard(true))
+        );
+    }
 
     #[test]
     fn a_listing_waiting_for_its_queue_stays_dark_until_it_plays() {

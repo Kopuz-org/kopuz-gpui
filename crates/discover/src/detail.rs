@@ -208,9 +208,9 @@ pub struct CatalogArtist {
 impl CatalogArtist {
     pub fn new(key: String, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
+            shelves: cx.new(|cx| Shelves::new(cx).artist(key.clone())),
             key,
             detail: None,
-            shelves: cx.new(Shelves::new),
             loading: false,
             error: None,
             generation: 0,

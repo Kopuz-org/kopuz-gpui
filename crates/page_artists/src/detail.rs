@@ -8,6 +8,7 @@ use api::{
 };
 use components::album_collection::available_fields;
 use components::format::{t, t_with, total_duration};
+use components::track_list::beside;
 use components::track_sort::{Column, next_sort, sort_tracks};
 use components::{
     AlbumCollection, DetailActions, DetailHeader, EmptyState, GridMode, HeaderLayout, Loading,
@@ -201,20 +202,25 @@ impl ArtistDetail {
     }
 
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
-        let options = TrackListOptions {
-            show_index: true,
-            show_cover: true,
-            show_album: true,
-            track_numbers: false,
-            selectable: true,
-            ..TrackListOptions::default()
-        };
         let row_actions = TrackActions {
             remove_from_playlist: false,
             delete: capabilities(cx).delete_from_disk,
             reorder: false,
         };
-        let rows = self.rows(cx);
+        let rows: Vec<TrackInfo> = self
+            .rows(cx)
+            .into_iter()
+            .map(|row| beside(row, &self.key))
+            .collect();
+        let options = TrackListOptions {
+            show_index: true,
+            show_cover: true,
+            show_album: true,
+            show_artist: rows.iter().any(|row| !row.artist.is_empty()),
+            track_numbers: false,
+            selectable: true,
+            ..TrackListOptions::default()
+        };
         self.keys = rows.iter().map(|row| row.key.clone()).collect();
         self.total_ms = api::total_duration_secs(&rows).map(|secs| secs * 1000);
         self.refresh_offline(cx);
